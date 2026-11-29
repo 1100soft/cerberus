@@ -31,6 +31,20 @@ fn file(repository:&Path,area:&str,name:&str,id:&str)->Result<PathBuf,String>{
     if !valid_id(id){return Err("Invalid handoff emission ID.".into());}
     Ok(folder(repository,area,name)?.join(format!("{id}.txt")))
 }
+pub fn architecture_revision(repository: &Path, id: &str) -> Result<String, String> {
+    let path = file(repository, "claimed", "architecture-reviewed", id)?;
+    let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() > 2_000_000 {
+        return Err("Invalid architecture handoff".into());
+    }
+    let bytes = fs::read(path).map_err(|error| error.to_string())?;
+    let value: serde_json::Value = serde_json::from_slice(&bytes).map_err(|error| error.to_string())?;
+    let sha = value["reviewedSha"].as_str().ok_or("Architecture handoff has no reviewed SHA")?;
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Architecture handoff has an invalid reviewed SHA".into());
+    }
+    Ok(sha.into())
+}
 pub fn output_path(repository:&Path,name:&str,run_id:&str)->Result<String,String>{
     let path=file(repository,"outgoing",name,run_id)?;
     if path.symlink_metadata().is_ok_and(|meta|meta.file_type().is_symlink()){return Err("Handoff output is a symbolic link.".into());}

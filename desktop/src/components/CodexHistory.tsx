@@ -1,3 +1,4 @@
+import {ArchitectConversation} from './ArchitectConversation';
 import {AgentComposer} from './AgentComposer';
 import {repositoryAccountKey} from '../lib/chatgptAccounts';
 import {ActivityTime} from './ActivityTime';
@@ -415,6 +416,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     }).catch(error=>setMenuError(String(error)));
   };
   return <>
+    {active&&<ArchitectConversation key={repository.id} repositoryId={repository.id} accountKey={repositoryAccountKey(repository)} onSetup={onSetup}/>}
     {activity.error&&<p className="config-error" role="status">Automation history unavailable: {activity.error}</p>}
     {listError && <details className="config-error provider-errors"><summary>A configured provider is unavailable · retry or adjust its setup</summary><p role="alert">{listError}</p></details>}
     {menuError && <p className="config-error" role="alert">{menuError}</p>}

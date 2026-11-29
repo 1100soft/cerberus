@@ -281,6 +281,32 @@
           "emailPriority": {
             "type": "integer",
             "minimum": 1
+          },
+          "architecturePaths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "minItems": 1
+          },
+          "commitContent": {
+            "enum": [
+              "ordinary",
+              "architecture",
+              "architectureInvalid"
+            ]
+          },
+          "reuseSession": {
+            "type": "boolean"
+          },
+          "architectureReview": {
+            "type": "boolean"
+          },
+          "sessionGroup": {
+            "type": "string"
+          },
+          "architectureProducerId": {
+            "type": "string"
           }
         },
         "anyOf": [

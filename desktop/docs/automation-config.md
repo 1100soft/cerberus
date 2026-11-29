@@ -110,3 +110,42 @@ Email triggers accept an optional `emailRecipient` address. The
 rules. Supply a positive integer for each overlapping rule. The lowest matching
 rank wins and equal ranks allow multiple rules to run. The editor compacts ranks
 to a consecutive sequence beginning at 1.
+
+## Architect workflows
+
+**Talk to architect** in the Agent pane keeps a separate Codex conversation
+for each project. Its editable role instructions apply when a session starts.
+Use Restore default to restore the supplied role and Start new session to use
+the edited role in a fresh conversation.
+
+The following workflow fields are available in the JSON editor:
+
+- `architectureReview: true` on Review emits `architecture-reviewed` after
+  a successful run emits `publish` or `integrate` for a known commit. Add
+  `architecturePaths` with exact repository-relative paths. Cerberus skips
+  the additional handoff when the commit touches only those files.
+- Use a handoff condition with `handoffName: "architecture-reviewed"` for
+  the automated architect. Cerberus passes the reviewed SHA to its checkout.
+  Give this agent instructions to keep architecture notes and AGENTS.md
+  current. Instruct it to commit only substantive changes to these files.
+- `reuseSession: true` keeps the automation conversation per project and
+  configured in-app account. Optional `sessionGroup` lets the architect and
+  repair rule use the same conversation. The checkout advances only when
+  Git can fast-forward it without overwriting edits. A blocked checkout
+  requires reconciliation before the next turn.
+- For the same path list, `commitContent: "ordinary"` selects mixed or
+  non-architecture commits, `"architecture"` selects architecture-only
+  commits passing Git's diff checks, and `"architectureInvalid"` selects
+  architecture-only commits failing those checks. Merge or unclassified
+  commits stay on the ordinary route. Use these with an on-commit condition.
+  Repair agent prompts receive the diff diagnostics.
+
+For Float Desk, start with AGENTS.md, docs/architect-handoff.md, and
+docs/stability-plan.md. Keep publication and integration authorization in the
+existing workflow. Git's diff check catches whitespace and conflict markers,
+but it does not validate links or the meaning of a changed instruction.
+
+Set `architectureProducerId` on all three commit routes if the fast route should
+accept only commits recorded from a particular architect automation. Cerberus
+checks the tracked run and exact SHA. A commit message alone cannot satisfy
+that condition.

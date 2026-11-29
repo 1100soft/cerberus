@@ -5,7 +5,7 @@ import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
-const fields=['emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
+const fields=['architectureProducerId','sessionGroup','architectureReview','reuseSession','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 const triggers=new Set(['feedback','manual','interval','afterIdle','fileChange','changeCount','commit','ciPass','ciFail','handoff','idleTime','push','pullRequest']);
 const exclusive=new Set(['commit','ciPass','ciFail','feedback']);
@@ -31,7 +31,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
  if(!['codex','cursor','copilot','claude'].includes(String(row.provider)))fail('unsupported provider.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
- for(const key of ['includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
+ for(const key of ['architectureReview','reuseSession','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if((row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
@@ -39,8 +39,10 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  const sets=row.conditionSets===undefined?[row.conditions]:row.conditionSets;
  if(!Array.isArray(sets)||!sets.length||!sets.every(set=>Array.isArray(set)&&set.length&&set.every(t=>typeof t==='string'&&triggers.has(t))&&new Set(set).size===set.length&&!(set.includes('manual')&&set.length>1)&&set.filter(t=>exclusive.has(t)).length<=1))fail('invalid condition sets; use AND inside each set and OR between sets. Manual must stand alone.');
  for(const key of ['minutes','debounceSeconds','changeThreshold'])if(row[key]!==undefined&&(typeof row[key]!=='number'||!Number.isFinite(row[key])||(row[key] as number)<(key==='minutes'?1:0)))fail(`${key} must be a valid positive number (zero allowed for debounce/threshold).`);
- for(const key of ['commitBranch','handoffName','model','reasoningEffort','feedbackFolder'])if(row[key]!==undefined&&typeof row[key]!=='string')fail(`${key} must be text.`);
+ for(const key of ['architectureProducerId','sessionGroup','commitBranch','handoffName','model','reasoningEffort','feedbackFolder'])if(row[key]!==undefined&&typeof row[key]!=='string')fail(`${key} must be text.`);
  if(row.emailRecipient!==undefined&&(typeof row.emailRecipient!=='string'||!validEmailRecipient(row.emailRecipient)))fail('invalid emailRecipient.');
+ if(row.commitContent!==undefined&&(!['ordinary','architecture','architectureInvalid'].includes(String(row.commitContent))||!(sets as string[][]).some(set=>set.includes('commit'))||!Array.isArray(row.architecturePaths)||!row.architecturePaths.length))fail('Commit routing requires an on-commit condition and architecture paths.');
+ if(row.architecturePaths!==undefined&&(!Array.isArray(row.architecturePaths)||!row.architecturePaths.every(path=>typeof path==='string'&&path.length>0&&!path.startsWith('/')&&!/[\\\x00-\x1f]/.test(path)&&path.split('/').every(part=>part&&part!=='.'&&part!=='..'))))fail('Architecture paths must be exact repository-relative paths.');
  if(row.emailPriority!==undefined&&(!Number.isSafeInteger(row.emailPriority)||Number(row.emailPriority)<1))fail('emailPriority must be a positive integer.');
  if(row.mode!==undefined&&!['analyze','edit'].includes(String(row.mode)))fail('mode must be analyze or edit.');
  if(row.gitAction!==undefined&&!['fetch','pull','push','stage','unstage','commit'].includes(String(row.gitAction)))fail('unsupported gitAction.');

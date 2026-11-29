@@ -11,7 +11,7 @@ import { matchesShortcut } from '../lib/shortcuts';
 import type { CodexMessage } from '../types';
 import type { Provider } from './ProviderSetup';
 const drafts = new Map<string,string>();
-export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void}) {
+export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup, initialInstruction, conversationName}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void;initialInstruction?:string;conversationName?:string}) {
   const accountState=useChatgptAccounts();
   const assignedId=assignedChatgpt(accountState.settings,accountKey);
   const assignedProfile=accountState.profiles.find(profile=>profile.id===assignedId);
@@ -69,7 +69,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     if (!profile || !draft.trim() || active || sending || (continuing && !resumeStatus)) return;
     setSending(true); setError('');
     try {
-      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, undefined, profile.subscription ? effort : undefined);
+      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction);
       drafts.delete(draftKey); setDraft(''); onSelect(!startNew && conversationKey && historyResumeTarget(conversationKey) ? conversationKey : `app:${id}`);
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }

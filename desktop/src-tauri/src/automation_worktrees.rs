@@ -240,6 +240,18 @@ pub fn prepare(
     )?;
     existing(root, repository, repository_id, run_id)
 }
+pub fn advance_session_checkout(checkout: &Path, revision: &str) -> Result<(), String> {
+    let target = resolve_commit(checkout, revision)?;
+    if git(checkout, &["rev-parse", "HEAD"])? == target {
+        return Ok(());
+    }
+    if !git(checkout, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+        return Err("The architect checkout contains pending edits. Resolve them before continuing.".into());
+    }
+    git(checkout, &["merge", "--ff-only", "--no-edit", &target])?;
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

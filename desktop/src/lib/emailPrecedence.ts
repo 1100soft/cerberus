@@ -19,6 +19,9 @@ export function triggerCompetitors(job: SavedPrompt, jobs: SavedPrompt[]) {
       if (left.includes('manual') || right.includes('manual')) return false;
       const shared = arrival(left).filter(trigger => right.includes(trigger));
       if (!shared.length && !(left.every(trigger => timing.has(trigger)) && right.every(trigger => timing.has(trigger)))) return false;
+      if (shared.length === 1 && shared[0] === 'commit' && job.commitContent && other.commitContent &&
+          job.commitContent !== other.commitContent && job.architectureProducerId === other.architectureProducerId &&
+          JSON.stringify([...(job.architecturePaths || [])].sort()) === JSON.stringify([...(other.architecturePaths || [])].sort())) return false;
       if (shared.includes('handoff') && job.handoffName?.toLowerCase() !== other.handoffName?.toLowerCase()) return false;
       if (shared.includes('feedback') && folder(job) && folder(other) && folder(job) !== folder(other)) return false;
       const github = ['commit', 'push', 'pullRequest', 'ciPass', 'ciFail'];

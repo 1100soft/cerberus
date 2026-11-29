@@ -183,6 +183,8 @@ export const api = {
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
   },
+  async architectureHandoffRevision(repositoryId:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,id});},
+  async inspectAutomationCommit(repositoryId:string,sha:string):Promise<{paths:string[];diagnostics:string}>{return invoke('inspect_automation_commit',{repositoryId,sha});},
   async repositoryCommitOrigins(repositoryId:string):Promise<Record<string,string[]>>{return inTauri()?invoke('repository_commit_origins',{repositoryId}):{};},
   async repositoryAutomationLogs(repositoryId:string):Promise<AutomationLogSummary[]>{
     if(!inTauri())return [...demoAutomationLogs.values()].filter(item=>item.repositoryId===repositoryId).map(item=>({...item,conversationId:item.conversation?.id}));

@@ -1397,9 +1397,14 @@ input[type="number"] { text-align: right; }
 
 .automation-priority-row {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) calc(9ch + 44px);
+  grid-template-columns: calc(7ch + 27px) minmax(0, 1fr);
   align-items: center;
   gap: 14px;
 }
 .automation-priority-row > span { overflow-wrap: anywhere; }
+.automation-priority-row .app-select { gap: 4px; padding-inline: 4px; }
 .automation-priority-row .app-select > svg { flex-shrink: 0; }
+
+.architect-conversation { flex: none; margin-block: 4px; }
+.architect-conversation textarea { display: block; width: 100%; box-sizing: border-box; }
+.architect-messages { max-height: 24vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
