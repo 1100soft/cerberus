@@ -5,8 +5,24 @@ import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
-const fields=['architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
+const fields=['architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
+export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
+ return canonical(exportAutomationDefinitions(jobs));
+}
+
+export function mergeValidatedAutomationRuntime(next:SavedPrompt[], current:SavedPrompt[]) {
+ const byId=new Map(current.map(job=>[job.id,job]));
+ return next.map(job=>{
+  const live=byId.get(job.id);
+  if(!live)return job;
+  if(automationConfigurationRevision([job])===automationConfigurationRevision([live]))return live;
+  return {...job,nextAt:live.nextAt,lastAt:live.lastAt,lastResult:live.lastResult,
+    state:live.state,errorUnread:live.errorUnread,sawWorking:live.sawWorking,
+    feedbackSince:live.feedbackSince,ciSince:live.ciSince};
+ });
+}
+
 const triggers=new Set(['feedback','manual','interval','afterIdle','fileChange','changeCount','commit','ciPass','ciFail','handoff','idleTime','push','pullRequest']);
 const exclusive=new Set(['commit','ciPass','ciFail','feedback']);
 export function exportAutomationDefinitions(jobs:SavedPrompt[]){return jobs.map(job=>{
@@ -41,8 +57,9 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  for(const key of ['minutes','debounceSeconds','changeThreshold'])if(row[key]!==undefined&&(typeof row[key]!=='number'||!Number.isFinite(row[key])||(row[key] as number)<(key==='minutes'?1:0)))fail(`${key} must be a valid positive number (zero allowed for debounce/threshold).`);
  for(const key of ['architectureProducerId','sessionGroup','commitBranch','handoffName','model','reasoningEffort','feedbackFolder'])if(row[key]!==undefined&&typeof row[key]!=='string')fail(`${key} must be text.`);
  if(row.emailRecipient!==undefined&&(typeof row.emailRecipient!=='string'||!validEmailRecipient(row.emailRecipient)))fail('invalid emailRecipient.');
- if(row.commitContent!==undefined&&(!['ordinary','architecture','architectureInvalid'].includes(String(row.commitContent))||!(sets as string[][]).some(set=>set.includes('commit'))||!Array.isArray(row.architecturePaths)||!row.architecturePaths.length))fail('Commit routing requires an on-commit condition and architecture paths.');
+ if(row.commitContent!==undefined&&(!['ordinary','architecture','architectureInvalid'].includes(String(row.commitContent))||!(sets as string[][]).some(set=>set.includes('commit'))))fail('Commit routing requires an on-commit condition.');
  if(row.architecturePaths!==undefined&&(!Array.isArray(row.architecturePaths)||!row.architecturePaths.every(path=>typeof path==='string'&&path.length>0&&!path.startsWith('/')&&!/[\\\x00-\x1f]/.test(path)&&path.split('/').every(part=>part&&part!=='.'&&part!=='..'))))fail('Architecture paths must be exact repository-relative paths.');
+ if(row.architectureRole!==undefined&&(row.kind!=='prompt'||!['maintain','review','repair'].includes(String(row.architectureRole))))fail('Architecture roles require an agent workflow.');
  if(row.emailPriority!==undefined&&(!Number.isSafeInteger(row.emailPriority)||Number(row.emailPriority)<1))fail('emailPriority must be a positive integer.');
  if(row.mode!==undefined&&!['analyze','edit'].includes(String(row.mode)))fail('mode must be analyze or edit.');
  if(row.gitAction!==undefined&&!['fetch','pull','push','stage','unstage','commit'].includes(String(row.gitAction)))fail('unsupported gitAction.');
@@ -60,9 +77,35 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  delete runtime.profile;delete runtime.route;delete runtime.accountsByRepository;
  if(existing&&canonical(row)===canonical(exportAutomationDefinitions([existing])[0]))return existing;
  // Runtime state and per-project account assignments are never accepted from files.
- return {...runtime,...definition,id:row.id,title:row.title,prompt:row.prompt,enabled:row.enabled,kind:row.kind,provider:row.provider,conditions:(sets as Trigger[][])[0],conditionSets:sets,trigger:(sets as Trigger[][])[0][0],repositoryId:(row.repositoryIds as string[])[0]||'',repositoryIds:row.repositoryIds,threadId:'',target:'new',editor:existing?.editor||'vscode',minutes:row.minutes??60,nextAt:existing?.nextAt??Date.now(),profile,route:accountId===undefined||accountId===existing?.profile?.id?existing?.route:'profile',accountsByRepository:existing?.provider===row.provider&&(accountId===undefined||accountId===existing?.profile?.id)?existing?.accountsByRepository:undefined,lastAt:existing?.lastAt,lastResult:existing?.lastResult,errorUnread:existing?.errorUnread,state:existing?.state} as SavedPrompt;
+ return {...runtime,...definition,id:row.id,title:row.title,prompt:row.prompt,enabled:row.enabled,kind:row.kind,provider:row.provider,conditions:(sets as Trigger[][])[0],conditionSets:row.conditionSets===undefined?undefined:sets,trigger:(sets as Trigger[][])[0][0],repositoryId:(row.repositoryIds as string[])[0]||'',repositoryIds:row.repositoryIds,threadId:'',target:'new',editor:existing?.editor||'vscode',minutes:row.minutes??60,nextAt:existing?.nextAt??Date.now(),profile,route:accountId===undefined||accountId===existing?.profile?.id?existing?.route:'profile',accountsByRepository:existing?.provider===row.provider&&(accountId===undefined||accountId===existing?.profile?.id)?existing?.accountsByRepository:undefined,lastAt:existing?.lastAt,lastResult:existing?.lastResult,errorUnread:existing?.errorUnread,state:existing?.state} as SavedPrompt;
  });
  if(next.some(job=>!jobs.includes(job)&&triggerConflict(job,next)))throw Error('Confirm priorities for overlapping automations.');
  return next;
 }
 export function workflowDiff(before:SavedPrompt[],after:SavedPrompt[]){const b=new Map(exportAutomationDefinitions(before).map(x=>[x.id,canonical(x)]));const a=new Map(exportAutomationDefinitions(after).map(x=>[x.id,canonical(x)]));return {added:after.filter(x=>!b.has(x.id)),changed:after.filter(x=>b.has(x.id)&&b.get(x.id)!==a.get(x.id)),removed:before.filter(x=>!a.has(x.id))};}
+
+
+// A submitted patch carries the previous definition of each affected workflow.
+// Unrelated configuration and changes in run state do not invalidate it.
+export function prepareSubmittedWorkflowUpdate(text:string,jobs:SavedPrompt[]) {
+ const request:unknown=JSON.parse(text);
+ if(!object(request)||request.schemaVersion!==1||request.apply!==true||
+    typeof request.id!=='string'||!request.id||!Array.isArray(request.changes)||!request.changes.length)
+  throw Error('Expected a submitted workflow update with a request ID and changes.');
+ const current:WorkflowDocument={schemaVersion:1,revision:request.id,automations:exportAutomationDefinitions(jobs)};
+ const definitions=new Map(current.automations.map(row=>[row.id,row]));
+ const seen=new Set<string>();
+ for(const change of request.changes){
+  if(!object(change)||typeof change.id!=='string'||seen.has(change.id)||
+     !(change.before===null||object(change.before)&&change.before.id===change.id)||
+     !(change.after===null||object(change.after)&&change.after.id===change.id))
+   throw Error('Invalid submitted workflow change.');
+  seen.add(change.id);
+  const actual=definitions.get(change.id)??null;
+  if(canonical(actual)===canonical(change.after))continue;
+  if(canonical(actual)!==canonical(change.before))throw Error(`Workflow ${change.id} changed since this update was prepared.`);
+  if(change.after===null)definitions.delete(change.id);
+  else definitions.set(change.id,change.after);
+ }
+ return {current,proposal:JSON.stringify({...current,automations:[...definitions.values()]})};
+}

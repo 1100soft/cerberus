@@ -6,6 +6,7 @@ use std::{path::Path, process::Command};
 pub struct CommitChange {
     paths: Vec<String>,
     diagnostics: String,
+    parent_sha: Option<String>,
 }
 
 pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
@@ -30,6 +31,7 @@ pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
         return Ok(CommitChange {
             paths: Vec::new(),
             diagnostics: String::new(),
+            parent_sha: None,
         });
     }
     let parent = revisions[1];
@@ -62,7 +64,11 @@ pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
             String::from_utf8_lossy(&text).into_owned()
         }
     };
-    Ok(CommitChange { paths, diagnostics })
+    Ok(CommitChange {
+        paths,
+        diagnostics,
+        parent_sha: Some(parent.into()),
+    })
 }
 
 #[cfg(test)]

@@ -21,13 +21,14 @@ in Cerberus separately; this feature does not install an AI service.
    together. No manual run starts; enabled rules resume at the next scheduler check, including
    matching pending events and retained handoffs. A workflow whose exported definition
    is unchanged keeps its pending events. Removed workflows drop saved CI deduplication.
-   Active automations must finish first. Invalid/unapplied files never execute.
+   Active automations keep the configuration they started with. Invalid and
+   unapplied drafts never execute.
 4. If revision changed, merge edits into latest current.json, preserving its
    revision. Never blindly replace the revision without reconciling changes.
    Reload preserves external edits; the in-app editor does not overwrite the
    proposal file. Update that file separately before your next Reload if needed.
 
-These files are a review workspace, not an automatic execution channel. The last 20 exported revisions are kept in backups/. Snapshots
+The editable draft is a review workspace. The last 20 exported revisions are kept in backups/. Snapshots
 refresh when the dialog opens/reloads; they are not live while the dialog is closed.
 Runtime state, logs and per-project account assignments are not editable here.
 Account references contain no passwords/API keys; existing routing is preserved
@@ -122,14 +123,14 @@ The following workflow fields are available in the JSON editor:
 
 - `architectureReview: true` on Review emits `architecture-reviewed` after
   a successful run emits `publish` or `integrate` for a known commit. Add
-  `architecturePaths` with exact repository-relative paths. Cerberus skips
+  optional `architecturePaths` with exact repository-relative paths. Cerberus skips
   the additional handoff when the commit touches only those files.
 - Use a handoff condition with `handoffName: "architecture-reviewed"` for
   the automated architect. Cerberus passes the reviewed SHA to its checkout.
   Give this agent instructions to keep architecture notes and AGENTS.md
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
-  configured in-app account. Optional `sessionGroup` lets the architect and
+  configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
   repair rule use the same conversation. The checkout advances only when
   Git can fast-forward it without overwriting edits. A blocked checkout
   requires reconciliation before the next turn.
@@ -151,3 +152,43 @@ Set `architectureProducerId` on all three commit routes if the fast route should
 accept only commits recorded from a particular architect automation. Cerberus
 checks the tracked run and exact SHA. A commit message alone cannot satisfy
 that condition.
+
+
+### Live configuration updates
+
+Apply works while workflows are running. The editor detects concurrent changes to
+definitions, while updates to run status, logs and scheduling timestamps can
+continue normally. Future runs see the new definitions.
+
+Trusted local tools can submit an already approved update to
+`automation-config/apply-request.json`. Write to a temporary file and rename
+it into place once complete. Wait for the inbox to clear before submitting a
+second update. Cerberus compares each affected definition against its expected
+value and applies the patch atomically using the same validation as the editor.
+The separate `workflows.json` file remains an editable proposal.
+
+The submission is a JSON object with `schemaVersion: 1`, a unique string `id`,
+`apply: true`, and a `changes` array. Each entry has the workflow `id` and the
+complete exported `before` and `after` definitions. Use null for a missing
+definition when creating or removing a workflow. `apply-result.json` records
+the result and the processed request is moved to `updates/`. Only trusted
+processes should have write access to approved requests.
+
+Architecture roles can cover all local projects with
+`includeFutureRepositories: true`. Without a custom list, architecture paths
+default to AGENTS.md, ARCHITECTURE.md, and text documentation under docs/.
+Cerberus carries the approved remote and branch from Review, so there is no
+project-specific branch name to configure. The workflow needs an available
+agent account. Publishing still needs a valid configured Git remote and
+an approval for its branch.
+
+
+Review can emit conditional `architecture-local-approved` with the exact
+`reviewedSha` when it approves a change for local architecture follow-up and
+has no authorized publication destination. Local-only documentation
+commits remain available in their automation checkout.
+
+
+The critical reviewer returns a disposition and findings using read-only access.
+Cerberus uses the verified commit and destination to create the integration or
+repair handoff. It leaves local-only approvals in the automation checkout.

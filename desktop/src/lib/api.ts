@@ -11,7 +11,7 @@ export const inTauri = () => "__TAURI_INTERNALS__" in window;
 export type BranchListEntry={name:string;latestTag?:string;kind:'permanent'|'used'|'retained';worktree?:string;cleanupAt?:number;cleanupNote?:string};
 export type BranchSyncStatus={upstream?:string;ahead:number;behind:number;safe:boolean;reason:string};
 export type AutomationLogEvent={at:number;stream:'stdout'|'stderr'|'response'|'activity'|'status';text:string};
-export type AutomationLog={feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
+export type AutomationLog={architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
 export type AutomationLogSummary=Pick<AutomationLog,'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
 export type GithubCiRun={id:number;runAttempt:number;name:string;headBranch?:string|null;headSha:string;conclusion?:string|null;updatedAt:string;htmlUrl:string};
 export type GithubRepositoryEvent={id:string;kind:'push'|'pullRequest';branch:string;sha?:string|null;action?:string|null;createdAt:string;htmlUrl:string};
@@ -37,6 +37,8 @@ export type RepositoryCommitState={head:string;branch:string;reflog:string;refs?
 export const api = {
   async workflowConfigSync(automations:Record<string,unknown>[],catalog:unknown):Promise<import('./automationConfig').WorkflowWorkspace>{return invoke('workflow_config_sync',{automations,catalog});},
   async workflowConfigRead():Promise<import('./automationConfig').WorkflowWorkspace>{return invoke('workflow_config_read');},
+  async pendingWorkflowUpdate():Promise<string|null>{return invoke('workflow_config_pending_update');},
+  async acknowledgeWorkflowUpdate(submitted:string,error?:string):Promise<void>{return invoke('workflow_config_acknowledge_update',{submitted,error});},
   async workflowConfigOpen():Promise<void>{return invoke('workflow_config_open');},
 
   async cleanupAutomationCheckout(repositoryId:string,runId:string):Promise<boolean>{if(!inTauri())return false;return invoke('cleanup_automation_checkout',{repositoryId,runId});},
@@ -183,9 +185,10 @@ export const api = {
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
   },
-  async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
+  async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
+  async architectureHandoffTarget(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_handoff_target',{repositoryId,name,id});},
   async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
-  async inspectAutomationCommit(repositoryId:string,sha:string):Promise<{paths:string[];diagnostics:string}>{return invoke('inspect_automation_commit',{repositoryId,sha});},
+  async inspectAutomationCommit(repositoryId:string,sha:string):Promise<{paths:string[];diagnostics:string;parentSha?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha});},
   async repositoryCommitOrigins(repositoryId:string):Promise<Record<string,string[]>>{return inTauri()?invoke('repository_commit_origins',{repositoryId}):{};},
   async repositoryAutomationLogs(repositoryId:string):Promise<AutomationLogSummary[]>{
     if(!inTauri())return [...demoAutomationLogs.values()].filter(item=>item.repositoryId===repositoryId).map(item=>({...item,conversationId:item.conversation?.id}));

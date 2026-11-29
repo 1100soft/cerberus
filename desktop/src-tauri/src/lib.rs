@@ -253,6 +253,18 @@ async fn workflow_config_read(state:State<'_,AppState>)->Result<workflow_config:
  let root=state.data_dir.clone(); tauri::async_runtime::spawn_blocking(move||workflow_config::read(&root)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+async fn workflow_config_pending_update(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || workflow_config::pending_update(&root))
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn workflow_config_acknowledge_update(submitted:String,error:Option<String>,state:State<'_,AppState>)->Result<(),String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||workflow_config::acknowledge_update(&root,&submitted,error))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn workflow_config_open(state:State<'_,AppState>)->Result<(),String>{
  let path=state.data_dir.join("automation-config"); tauri::async_runtime::spawn_blocking(move||open_url::that(path.to_string_lossy().into_owned()).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
 }
@@ -985,9 +997,14 @@ async fn feedback_folder_batch(repository_id:String,config:feedback::Config,pass
 #[tauri::command]
 async fn feedback_request(repository_id:String,request:feedback::Request,state:State<'_,AppState>)->Result<serde_json::Value,String>{state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||feedback::execute(&root,&repository_id,request)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
-async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<String,String>{
+async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval_revision(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn architecture_handoff_target(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_target(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn architecture_handoff_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<String,String>{
@@ -1337,7 +1354,7 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![workflow_config_sync,workflow_config_read,workflow_config_open,
+        .invoke_handler(tauri::generate_handler![workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
             provider_setup_status, set_provider_path,
             chatgpt_settings, assign_chatgpt_account, begin_chatgpt_login, poll_chatgpt_login, cancel_chatgpt_login, disconnect_chatgpt,
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,
@@ -1374,7 +1391,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target,
             sync_email_senders,
             project_item_activity,
             issue_feedback_settings,

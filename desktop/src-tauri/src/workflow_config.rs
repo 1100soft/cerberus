@@ -116,6 +116,30 @@ pub fn read(root: &Path) -> Result<Workspace, String> {
 mod tests {
     use super::*;
     #[test]
+    fn submitted_update_is_distinct_from_the_editable_draft() {
+        let dir = tempfile::tempdir().unwrap();
+        sync(dir.path(), json!([]), json!({})).unwrap();
+        assert_eq!(pending_update(dir.path()).unwrap(), None);
+        let workspace = dir.path().join("automation-config");
+        let submitted = r#"{"id":"request","apply":true}"#;
+        write(&workspace.join("apply-request.json"), submitted).unwrap();
+        assert_eq!(
+            pending_update(dir.path()).unwrap().as_deref(),
+            Some(submitted)
+        );
+        assert!(acknowledge_update(dir.path(), "different request", None).is_err());
+        acknowledge_update(dir.path(), submitted, None).unwrap();
+        let receipt: Value = serde_json::from_str(
+            &std::fs::read_to_string(workspace.join("apply-result.json")).unwrap(),
+        )
+        .unwrap();
+        assert_eq!(receipt["applied"], true);
+        assert_eq!(receipt["requestId"], "request");
+        assert_eq!(pending_update(dir.path()).unwrap(), None);
+        assert!(workspace.join("workflows.json").exists());
+    }
+
+    #[test]
     fn preserves_external_edits_and_advances_revision() {
         let dir = tempfile::tempdir().unwrap();
         let a = sync(dir.path(), json!([]), json!({})).unwrap();
@@ -166,4 +190,46 @@ mod tests {
         let b = sync(dir.path(), json!([{"id":"new"}]), json!({})).unwrap();
         assert_eq!(serde_json::from_str::<Value>(&b.draft).unwrap(), b.current);
     }
+}
+
+/// Explicitly submitted changes are distinct from the editable workflow draft.
+pub fn pending_update(root: &Path) -> Result<Option<String>, String> {
+    let path = root.join("automation-config/apply-request.json");
+    let metadata = match std::fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error.to_string()),
+    };
+    if !metadata.is_file() || metadata.len() > 8 * 1024 * 1024 {
+        return Err(
+            "The submitted workflow update must be a regular JSON file of at most 8 MiB.".into(),
+        );
+    }
+    std::fs::read_to_string(path)
+        .map(Some)
+        .map_err(|error| error.to_string())
+}
+
+pub fn acknowledge_update(
+    root: &Path,
+    submitted: &str,
+    error: Option<String>,
+) -> Result<(), String> {
+    if pending_update(root)?.as_deref() != Some(submitted) {
+        return Err("The submitted workflow update changed before acknowledgement.".into());
+    }
+    let workspace = root.join("automation-config");
+    let applied = error.is_none();
+    let receipts = workspace.join("updates");
+    std::fs::create_dir_all(&receipts).map_err(|error| error.to_string())?;
+    let request_id = serde_json::from_str::<Value>(submitted)
+        .ok()
+        .and_then(|request| request["id"].as_str().map(str::to_owned));
+    let outcome = json!({"requestId":request_id,"applied":applied,"error":error});
+    write(&workspace.join("apply-result.json"), &outcome.to_string())?;
+    std::fs::rename(
+        workspace.join("apply-request.json"),
+        receipts.join(format!("{}.json", uuid::Uuid::new_v4())),
+    )
+    .map_err(|error| error.to_string())
 }
