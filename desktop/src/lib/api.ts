@@ -82,10 +82,10 @@ export const api = {
     if (!inTauri()) throw new Error('Automatic delivery requires the desktop app.');
     return invoke('submit_saved_prompt',{repositoryId,provider,threadId,prompt});
   },
-  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string},trackingRunId?:string):Promise<{text:string;sessionId?:string}>{
+  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string):Promise<{text:string;sessionId?:string}>{
     if (!inTauri()) throw new Error('Agent execution requires the desktop app.');
     const output=new Channel<Record<string,unknown>>();output.onmessage=onOutput||(()=>{});
-    return invoke('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,trackingRunId:trackingRunId||automationContext?.runId||null,output});
+    return invoke('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,output});
   },
   async cancelDraft(requestId:string):Promise<void>{
     if (!inTauri()) return;
@@ -183,7 +183,8 @@ export const api = {
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
   },
-  async architectureHandoffRevision(repositoryId:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,id});},
+  async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
+  async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
   async inspectAutomationCommit(repositoryId:string,sha:string):Promise<{paths:string[];diagnostics:string}>{return invoke('inspect_automation_commit',{repositoryId,sha});},
   async repositoryCommitOrigins(repositoryId:string):Promise<Record<string,string[]>>{return inTauri()?invoke('repository_commit_origins',{repositoryId}):{};},
   async repositoryAutomationLogs(repositoryId:string):Promise<AutomationLogSummary[]>{

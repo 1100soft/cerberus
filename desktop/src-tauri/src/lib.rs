@@ -308,7 +308,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     tauri::async_runtime::spawn_blocking(move||prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -316,7 +316,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let mut repo=state.db.repository_path(&repository_id)?;
     let key=prompt_repository_key(&record);
     let root=state.data_dir.clone();
-    if let Some(ref run_id)=automation_run_id{let worktree_root=root.clone();let path=repo.clone();let id=repository_id.clone();let run_id=run_id.clone();repo=tauri::async_runtime::spawn_blocking(move||automation_worktrees::prepare(&worktree_root,&path,&id,&run_id,automation_commit.as_deref())).await.map_err(|error|error.to_string())??;}
+    if let Some(ref run_id)=automation_run_id{let worktree_root=root.clone();let path=repo.clone();let id=repository_id.clone();let run_id=run_id.clone();repo=tauri::async_runtime::spawn_blocking(move||{let checkout=automation_worktrees::prepare(&worktree_root,&path,&id,&run_id,automation_commit.as_deref())?;if refresh_checkout==Some(true){if let Some(revision)=automation_commit.as_deref(){automation_worktrees::advance_session_checkout(&checkout,revision)?;}}Ok::<_,String>(checkout)}).await.map_err(|error|error.to_string())??;}
     let mut tracking = tracking_run_id
         .as_deref()
         .or(automation_run_id.as_deref())
@@ -985,9 +985,14 @@ async fn feedback_folder_batch(repository_id:String,config:feedback::Config,pass
 #[tauri::command]
 async fn feedback_request(repository_id:String,request:feedback::Request,state:State<'_,AppState>)->Result<serde_json::Value,String>{state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||feedback::execute(&root,&repository_id,request)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
-async fn architecture_handoff_revision(repository_id:String,id:String,state:State<'_,AppState>)->Result<String,String>{
+async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<String,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_revision(&db.repository_path(&repository_id)?,&id)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval_revision(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn architecture_handoff_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<String,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_revision(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn inspect_automation_commit(repository_id:String,sha:String,state:State<'_,AppState>)->Result<architecture_commit::CommitChange,String>{
@@ -1369,7 +1374,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision,
             sync_email_senders,
             project_item_activity,
             issue_feedback_settings,

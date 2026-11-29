@@ -307,6 +307,12 @@
           },
           "architectureProducerId": {
             "type": "string"
+          },
+          "architectureProjectIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
           }
         },
         "anyOf": [

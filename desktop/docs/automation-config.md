@@ -113,7 +113,7 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
-**Talk to architect** in the Agent pane keeps a separate Codex conversation
+**Talk to architect** in the Agent pane opens a separate Codex or Cursor conversation to the right of the current conversation
 for each project. Its editable role instructions apply when a session starts.
 Use Restore default to restore the supplied role and Start new session to use
 the edited role in a fresh conversation.
@@ -139,6 +139,8 @@ The following workflow fields are available in the JSON editor:
   architecture-only commits failing those checks. Merge or unclassified
   commits stay on the ordinary route. Use these with an on-commit condition.
   Repair agent prompts receive the diff diagnostics.
+
+Set `architectureProjectIds` to limit Review follow-up to selected projects. Review approval handoffs must include the exact top-level `reviewedSha`.
 
 For Float Desk, start with AGENTS.md, docs/architect-handoff.md, and
 docs/stability-plan.md. Keep publication and integration authorization in the

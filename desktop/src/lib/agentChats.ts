@@ -188,7 +188,7 @@ export function waitForAgentChat(id:string,timeoutMs=960_000):Promise<string>{
 export async function runExternalAutomation(repositoryId:string,profile:AgentProfile,prompt:string,mode:'analyze'|'edit'|'full',conversationName?:string,automationContext?:AutomationAgentContext,onStarted?:(chatId:string)=>void,retryChatId?:string,trackingRunId?:string):Promise<{text:string;chatId:string}>{
   const existing=retryChatId?getAgentChat(retryChatId):undefined;
   if(existing&&existing.profile.id!==profile.id)throw new Error("Retry requires the original agent account.");
-  automationContext=existing?.automationContext||automationContext;
+  automationContext=automationContext||existing?.automationContext;
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new Error('A task is already running in this checkout.');
   const id=existing?.id||crypto.randomUUID();
   const messages:CodexMessage[]=[{id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];

@@ -31,8 +31,22 @@ fn file(repository:&Path,area:&str,name:&str,id:&str)->Result<PathBuf,String>{
     if !valid_id(id){return Err("Invalid handoff emission ID.".into());}
     Ok(folder(repository,area,name)?.join(format!("{id}.txt")))
 }
-pub fn architecture_revision(repository: &Path, id: &str) -> Result<String, String> {
-    let path = file(repository, "claimed", "architecture-reviewed", id)?;
+pub fn architecture_revision(repository: &Path, name: &str, id: &str) -> Result<String, String> {
+    if !matches!(name, "architecture-reviewed" | "architecture-repair") {
+        return Err("Unknown architecture handoff".into());
+    }
+    let path = file(repository, "claimed", name, id)?;
+    reviewed_revision(&path)
+}
+
+pub fn architecture_approval_revision(repository: &Path, name: &str, id: &str) -> Result<String, String> {
+    if !matches!(name, "publish" | "integrate") {
+        return Err("Expected a publish or integrate approval".into());
+    }
+    reviewed_revision(&file(repository, "outgoing", name, id)?)
+}
+
+fn reviewed_revision(path: &Path) -> Result<String, String> {
     let metadata = fs::symlink_metadata(&path).map_err(|error| error.to_string())?;
     if !metadata.is_file() || metadata.len() > 2_000_000 {
         return Err("Invalid architecture handoff".into());

@@ -1405,6 +1405,8 @@ input[type="number"] { text-align: right; }
 .automation-priority-row .app-select { gap: 4px; padding-inline: 4px; }
 .automation-priority-row .app-select > svg { flex-shrink: 0; }
 
-.architect-conversation { flex: none; margin-block: 4px; }
+.codex-panel .codex-conversations.with-architect { grid-template-columns: minmax(100px, .65fr) minmax(0, 1fr) minmax(0, 1fr); }
+.architect-conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; border-inline-start: 1px solid var(--border-control); padding-inline-start: 10px; }
+.architect-conversation > header { display: flex; justify-content: space-between; align-items: center; }
 .architect-conversation textarea { display: block; width: 100%; box-sizing: border-box; }
-.architect-messages { max-height: 24vh; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.architect-messages { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
