@@ -17,12 +17,18 @@ fn cli_args(provider:&str,id:&str,prompt:&str)->Vec<String>{
 fn valid_id(id: &str) -> bool {
     id.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric) && id.len() <= 128 && id.bytes().all(|c| c.is_ascii_alphanumeric() || c == b'-' || c == b'_')
 }
-fn assigned_cli_identity(root:&Path,provider:&str,repository_key:&str)->Result<String,String>{
+fn assigned_cli_identity(root:&Path,provider:&str,repository_key:&str)->Result<(String,Vec<crate::external_identities::ExternalIdentity>),String>{
     let identities=crate::external_identities::identities(root);
     let settings=crate::external_identities::settings_for(root,&identities)?;
     let assigned=settings.repositories.get(provider).and_then(|items|items.get(repository_key)).cloned().unwrap_or_else(||settings.default_accounts.get(provider).cloned().unwrap_or(None));
     let Some(id)=assigned else{return Err(format!("Assign a {provider} identity to this repository before scheduling prompts."));};
-    if identities.iter().any(|identity|identity.provider==provider&&identity.id==id&&identity.connected){Ok(id)}
+    if provider == "cursor" && identities.iter().any(|identity| identity.provider == provider && !identity.connected) {
+        return Err(crate::external_identities::CURSOR_RECONNECT.into());
+    }
+    let connected=identities.iter().filter(|identity|identity.provider==provider&&identity.connected).count();
+    if identities.iter().any(|identity|identity.provider==provider&&identity.id==id&&identity.connected)
+        || (connected==1 && id.starts_with(&format!("{provider}:")) && id.len()>provider.len()+1)
+    {Ok((id,identities))}
     else{Err(format!("The assigned {provider} identity is not the active CLI account. Reconnect it before sending."))}
 }
 static ACTIVE:OnceLock<Mutex<HashSet<String>>>=OnceLock::new();
@@ -59,8 +65,10 @@ pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:&str,provider:&
     if !matches!(provider,"cursor"|"claude")||!matches!(mode,"analyze"|"edit"|"full") {return Err("Unsupported provider or permission mode".into());}
     if prompt.trim().is_empty()||prompt.len()>100_000{return Err("Enter a prompt of at most 100,000 characters".into());}
     if session_id.is_some_and(|id|!valid_id(id)){return Err("Invalid session ID".into());}
-    let assigned=assigned_cli_identity(root,provider,repository_key)?;
-    if assigned!=identity_id{return Err("The selected account is no longer assigned to this repository".into());}
+    let (assigned,identities)=assigned_cli_identity(root,provider,repository_key)?;
+    if !crate::external_identities::same_cli_session(provider,&assigned,identity_id,&identities){
+        return Err("The selected account is no longer assigned to this repository".into());
+    }
     let tool=if provider=="cursor"{"cursor-agent"}else{"claude"};
     let program=provider_paths::resolve(root,tool)?.ok_or_else(||format!("Install {tool} in provider setup first"))?;
     let mut command=Command::new(program);
@@ -86,10 +94,20 @@ pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:&str,provider:&
         std::thread::sleep(Duration::from_millis(250));
     };
     let output=stdout.join().unwrap_or_default();let diagnostic=stderr.join().unwrap_or_default();
-    if !status.success(){return Err(format!("{tool} exited with {status}. {diagnostic}"));}
+    if !status.success(){
+        if crate::external_identities::cursor_auth_rejected(root,provider,&diagnostic)
+            || crate::external_identities::cursor_auth_rejected(root,provider,&output) {
+            return Err(crate::external_identities::CURSOR_RECONNECT.into());
+        }
+        return Err(format!("{tool} exited with {status}. {diagnostic}"));
+    }
     let parsed:Value=serde_json::from_str(&output).map_err(|_|format!("{tool} completed but returned unreadable JSON. Check its conversation before retrying."))?;
     if parsed["is_error"].as_bool()==Some(true) || parsed["isError"].as_bool()==Some(true) {
-        return Err(format!("{tool} reported an error: {}",parsed["result"].as_str().or_else(||parsed["message"].as_str()).unwrap_or("unknown error")));
+        let detail = response_text(&parsed).unwrap_or("unknown error");
+        if crate::external_identities::cursor_auth_rejected(root,provider,detail) {
+            return Err(crate::external_identities::CURSOR_RECONNECT.into());
+        }
+        return Err(format!("{tool} reported an error: {detail}"));
     }
     let text=response_text(&parsed).ok_or_else(||format!("{tool} completed without a text response. Inspect its conversation and try again."))?;
     let session_id=parsed["session_id"].as_str().or_else(||parsed["sessionId"].as_str());
@@ -152,6 +170,9 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
                 if let Some(status)=child.try_wait().map_err(|e|e.to_string())? {
                     let detail=diagnostic.join().unwrap_or_default();
                     if status.success() {return Ok(format!("{tool} completed the selected session turn."));}
+                    if crate::external_identities::cursor_auth_rejected(root,provider,&detail) {
+                        return Err(crate::external_identities::CURSOR_RECONNECT.into());
+                    }
                     return Err(format!("{tool} exited with {status}. {}",if detail.is_empty(){"Inspect the selected conversation before retrying.".into()}else{detail}));
                 }
                 if deadline.expired() {let _=child.kill();let _=child.wait();let _=diagnostic.join();return Err(format!("{tool} timed out after 15 minutes; inspect the conversation before retrying."));}
@@ -189,6 +210,11 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
         assert!(SessionLock::acquire("codex","session-42").is_err());
         drop(first);
         assert!(SessionLock::acquire("codex","session-42").is_ok());
+    }
+    #[test] fn cursor_cli_aliases_count_as_the_same_assigned_account(){
+        let live=crate::external_identities::ExternalIdentity{id:"cursor:cursor account".into(),provider:"cursor".into(),label:"Cursor account".into(),connected:true,detail:String::new()};
+        assert!(crate::external_identities::same_cli_session("cursor","cursor:cursor account","cursor:eric.holt.930@gmail.com",&[live.clone()]));
+        assert!(!crate::external_identities::same_cli_session("cursor","cursor:cursor account","claude:eric.holt.930@gmail.com",&[live]));
     }
     #[test] fn extracts_text_from_cli_response_shapes(){
         assert_eq!(response_text(&json!({"result":"script"})),Some("script"));

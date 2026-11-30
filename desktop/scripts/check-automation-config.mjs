@@ -6,12 +6,12 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['automationInputs','scriptRuntime','emailPrecedence','automationConfig']){
+ for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationConfig']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
- const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
+ const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
  const profile={id:'a1',provider:'codex',label:'Account'};
  const job={id:'existing',title:'Existing',kind:'notification',provider:'codex',prompt:'Reminder',enabled:true,repositoryId:'p1',repositoryIds:['p1'],conditions:['manual'],trigger:'manual',threadId:'',minutes:60,nextAt:9,editor:'vscode',target:'new',ciSince:123,feedbackSince:456,lastResult:'private runtime output',profile,route:'identity',accountsByRepository:{p1:{profile,route:'identity'}}};
  const current={schemaVersion:1,revision:'r1',automations:exported([job]).map(row=>Object.fromEntries(Object.keys(row).sort().map(k=>[k,row[k]])))};
@@ -29,6 +29,16 @@ try{
  bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
  assert.throws(()=>parse(JSON.stringify({...current,revision:'old'}),current,[job],['p1'],[profile]),/revision|changed/);
  assert.throws(()=>parse(JSON.stringify(current),current,[{...job,title:'concurrent change'}],['p1'],[profile]),/changed/);
+ const running={...job,state:'running',nextAt:124,lastResult:'Still running'};
+ assert.equal(automationConfigurationRevision([running]),automationConfigurationRevision([job]));
+ const merged=mergeValidatedAutomationRuntime(result,[running])[0];
+ assert.equal(merged.title,'Changed');assert.equal(merged.state,'running');assert.equal(merged.nextAt,124);
+ const update=JSON.stringify({schemaVersion:1,apply:true,id:'submit-test',changes:[{id:job.id,before:exported([job])[0],after:rows[0]}]});
+ const prepared=prepareSubmittedWorkflowUpdate(update,[running,{...job,id:'unrelated'}]);
+ assert.equal(JSON.parse(prepared.proposal).automations.length,2);
+ assert.equal(JSON.parse(prepared.proposal).automations[0].title,'Changed');
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(update,[{...job,title:'Concurrent change'}]),/changed/);
+ assert.equal(JSON.parse(prepareSubmittedWorkflowUpdate(update,result).proposal).automations[0].title,'Changed');
  const {triggerConflict,matchesRecipient,compactPriorities}=await import(pathToFileURL(join(dir,'emailPrecedence.mjs')));
  const expense={...job,id:'expense',conditions:['feedback'],emailRecipient:'expense@example.test'};
  const guard={...expense,id:'guard',emailRecipient:undefined};
@@ -43,5 +53,16 @@ try{
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
  assert(triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff','idleTime'],handoffName:'ready'}]));
  assert(!triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff'],handoffName:'other'}]));
+ const {architectureOnly,classifyCommit,readArchitectureReview}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
+ const reviewRoutes=['ordinary','architecture','architectureInvalid'].map((commitContent,index)=>({...job,id:`route-${index}`,trigger:'commit',conditions:['commit'],commitContent,architectureProducerId:'architect'}));
+ assert(reviewRoutes.every(rule=>!triggerConflict(rule,reviewRoutes)),'Disjoint commit routes must not request priorities');
+ const owned={paths:['AGENTS.md'],diagnostics:'',producerIds:['architect']};
+ assert.deepEqual([classifyCommit(undefined,undefined,'architect'),classifyCommit(owned,undefined,'architect'),classifyCommit({...owned,diagnostics:'conflict marker'},undefined,'architect'),classifyCommit({...owned,producerIds:[]},undefined,'architect'),classifyCommit({...owned,paths:['src/code.ts','AGENTS.md']},undefined,'architect')],['ordinary','architecture','architectureInvalid','ordinary','ordinary']);
+ assert(architectureOnly(['AGENTS.md','docs/decisions/custom.adoc']));
+ assert(!architectureOnly(['docs/design.md','src/app.ts']));
+ assert(!architectureOnly([]));
+ assert.deepEqual(readArchitectureReview('```json\n{"disposition":"approved"}\n```'),{disposition:'approved',findings:''});
+ assert.equal(readArchitectureReview('{"disposition":"repair","findings":"broken link"}').findings,'broken link');
+ assert.throws(()=>readArchitectureReview('{"disposition":"repair"}'));
  console.log('Workflow configuration checks passed: create/update/delete, runtime/account preservation, malformed proposals, stale revisions and concurrent edits.');
 }finally{await rm(dir,{recursive:true,force:true});}

@@ -21,13 +21,14 @@ in Cerberus separately; this feature does not install an AI service.
    together. No manual run starts; enabled rules resume at the next scheduler check, including
    matching pending events and retained handoffs. A workflow whose exported definition
    is unchanged keeps its pending events. Removed workflows drop saved CI deduplication.
-   Active automations must finish first. Invalid/unapplied files never execute.
+   Active automations keep the configuration they started with. Invalid and
+   unapplied drafts never execute.
 4. If revision changed, merge edits into latest current.json, preserving its
    revision. Never blindly replace the revision without reconciling changes.
    Reload preserves external edits; the in-app editor does not overwrite the
    proposal file. Update that file separately before your next Reload if needed.
 
-These files are a review workspace, not an automatic execution channel. The last 20 exported revisions are kept in backups/. Snapshots
+The editable draft is a review workspace. The last 20 exported revisions are kept in backups/. Snapshots
 refresh when the dialog opens/reloads; they are not live while the dialog is closed.
 Runtime state, logs and per-project account assignments are not editable here.
 Account references contain no passwords/API keys; existing routing is preserved
@@ -110,3 +111,120 @@ Email triggers accept an optional `emailRecipient` address. The
 rules. Supply a positive integer for each overlapping rule. The lowest matching
 rank wins and equal ranks allow multiple rules to run. The editor compacts ranks
 to a consecutive sequence beginning at 1.
+
+## Architect workflows
+
+**Talk to architect** in the Agent pane opens a separate Codex or Cursor conversation to the right of the current conversation
+for each project. Its editable role instructions apply when a session starts.
+Use Restore default to restore the supplied role and Start new session to use
+the edited role in a fresh conversation.
+
+The following workflow fields are available in the JSON editor:
+
+- `architectureReview: true` on Review emits `architecture-reviewed` after
+  a successful run emits `publish` or `integrate` for a known commit. Add
+  optional `architecturePaths` with exact repository-relative paths. Cerberus skips
+  the additional handoff when the commit touches only those files.
+- Use a handoff condition with `handoffName: "architecture-reviewed"` for
+  the automated architect. Cerberus passes the reviewed SHA to its checkout.
+  Give this agent instructions to keep architecture notes and AGENTS.md
+  current. Instruct it to commit only substantive changes to these files.
+- `reuseSession: true` keeps the automation conversation per project and
+  configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
+  repair rule use the same conversation. The checkout advances only when
+  Git can fast-forward it without overwriting edits. A blocked checkout
+  requires reconciliation before the next turn.
+- For the same path list, `commitContent: "ordinary"` selects mixed or
+  non-architecture commits, `"architecture"` selects architecture-only
+  commits passing Git's diff checks, and `"architectureInvalid"` selects
+  architecture-only commits failing those checks. Merge or unclassified
+  commits stay on the ordinary route. Use these with an on-commit condition.
+  Repair agent prompts receive the diff diagnostics.
+
+Set `architectureProjectIds` to limit Review follow-up to selected projects. Review approval handoffs must include the exact top-level `reviewedSha`.
+
+For Float Desk, start with AGENTS.md, docs/architect-handoff.md, and
+docs/stability-plan.md. Keep publication and integration authorization in the
+existing workflow. Git's diff check catches whitespace and conflict markers,
+but it does not validate links or the meaning of a changed instruction.
+
+Set `architectureProducerId` on all three commit routes if the fast route should
+accept only commits recorded from a particular architect automation. Cerberus
+checks the tracked run and exact SHA. A commit message alone cannot satisfy
+that condition.
+
+
+### Live configuration updates
+
+Apply works while workflows are running. The editor detects concurrent changes to
+definitions, while updates to run status, logs and scheduling timestamps can
+continue normally. Future runs see the new definitions.
+
+Trusted local tools can submit an already approved update to
+`automation-config/apply-request.json`. Write to a temporary file and rename
+it into place once complete. Wait for the inbox to clear before submitting a
+second update. Cerberus compares each affected definition against its expected
+value and applies the patch atomically using the same validation as the editor.
+The separate `workflows.json` file remains an editable proposal.
+
+The submission is a JSON object with `schemaVersion: 1`, a unique string `id`,
+`apply: true`, and a `changes` array. Each entry has the workflow `id` and the
+complete exported `before` and `after` definitions. Use null for a missing
+definition when creating or removing a workflow. `apply-result.json` records
+the result and the processed request is moved to `updates/`. Only trusted
+processes should have write access to approved requests.
+
+Architecture roles can cover all local projects with
+`includeFutureRepositories: true`. Without a custom list, architecture paths
+default to AGENTS.md, ARCHITECTURE.md, and text documentation under docs/.
+Cerberus carries the approved remote and branch from Review, so there is no
+project-specific branch name to configure. The workflow needs an available
+agent account. Publishing still needs a valid configured Git remote and
+an approval for its branch.
+
+
+Review can emit conditional `architecture-local-approved` with the exact
+`reviewedSha` when it approves a change for local architecture follow-up and
+has no authorized publication destination. Local-only documentation
+commits remain available in their automation checkout.
+
+
+The critical reviewer returns a disposition and findings using read-only access.
+Cerberus uses the verified commit and destination to create the integration or
+repair handoff. It leaves local-only approvals in the automation checkout.
+
+The standard architect routes are mutually exclusive on a commit event.
+Review handles ordinary commits. Architect review handles tracked
+architecture-only commits that pass Git checks. Architect repair handles
+tracked architecture-only commits that fail those checks and receives
+explicit repair handoffs from Architect review. A repair replaces the
+rejected unpublished commit in its automation checkout so Integrate can
+check the original implementation parent.
+
+## Manage failed runs from the command line
+
+From the repository root, use the desktop history CLI with Python 3:
+
+```bash
+python3 desktop/scripts/automation-history.py list
+python3 desktop/scripts/automation-history.py retry RUN_ID
+python3 desktop/scripts/automation-history.py delete RUN_ID [RUN_ID ...]
+python3 desktop/scripts/automation-history.py result COMMAND_ID
+```
+
+Use the full run IDs from `list`. Use `--data-dir PATH` before the subcommand
+to target a specific app data directory. Lists omit prompts, logs, and email
+references. Retry and delete queue requests for the running desktop app, including
+when its window is hidden. Retry uses the original saved input and remains
+subject to the usual account, handoff, and active-run checks. After a retry
+command finishes, use `list --status all` to check the new run's outcome. Deletion removes
+the failed run and its log while preserving completed runs and conversations.
+
+Local integrations can submit the same requests by atomically publishing
+`<id>.request.json` in the app data directory's
+`automation-history-commands` folder. The JSON fields are `id`, `action`
+(`retry` or `delete`), `automationId`, `repositoryId`, and `runId`.
+Use a fresh UUID for each command. A `<id>.running.json` file remaining after
+an app restart requires inspection of history before resubmission. The app
+claims a request once to avoid replaying an action that may have taken effect.
+`<id>.result.json` contains the command outcome and can be removed after reading.

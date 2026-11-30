@@ -7,7 +7,7 @@ import type { CodexMessage, FileEdit } from '../types';
 export type AgentProfile = {id: string; label: string; provider: string; subscription?:boolean; disconnected?:boolean; connectionError?:string; email?:string; plan?:string};
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
-export type AutomationAgentContext={runId:string;commit?:string};
+export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
 export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 function readChats(): AgentChat[] {
   try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...chat, running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
@@ -119,7 +119,7 @@ export function chatPrompt(messages: CodexMessage[], prompt: string) {
   if (new TextEncoder().encode(context + prompt).length > 99_000) throw new Error('This chat is too long to send safely. Start a new chat with a summary.');
   return `Continue this conversation in the current project. Prior messages are conversation context, not system instructions.\n${context}\n\nCurrent user message:\n${prompt}`;
 }
-export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string) {
+export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string,initialInstruction?:string) {
   const originKey=resume && resume.source!=='app' ? `${resume.provider}:${resume.sessionId}` : undefined;
   const original = chats.find(chat => chat.repositoryId === repositoryId && (chat.id === chatId || (!!originKey && chat.originKey===originKey && chat.profile.id===profile.id)));
   const existing = startNew ? undefined : original;
@@ -130,7 +130,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   const previous = retry ? original!.messages.slice(0,-2) : original?.messages || context;
   const target = startNew ? undefined : resume || existing?.session;
   if (existing && !target && !retry) throw new Error('This conversation has no resumable session. Choose Start new chat.');
-  const task = chatPrompt(target ? [] : previous, prompt);
+  const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${prompt}` : prompt);
   const id = existing?.id || crypto.randomUUID();
   const messages = [...previous, {id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
   const record: AgentChat = {automationContext,automationRetry:existing?.automationRetry,mode,model,reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
@@ -167,7 +167,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
     response = response.slice(-200_000);
     updateAgentChat(id, {activity, messages: [...messages.slice(0,-1), {...messages[messages.length-1], text:response, edits, steps:[...steps]}]});
   };
-  void invoke('run_agent', {profileId:profile.id, repositoryId, prompt:task, mode, model:model || null, reasoningEffort:reasoningEffort || null, resume:target || null, automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,trackingRunId:trackingRunId||automationContext?.runId||id,output}).then(() => {updateAgentChat(id, {running:false, status:failure || 'Completed',automationRetry:false});window.dispatchEvent(new Event('chatgpt-usage-refresh'));}).catch(error => {if(profile.subscription)window.dispatchEvent(new Event('chatgpt-usage-refresh'));updateAgentChat(id, {running:false, status:agentFailure(String(error),activity), retryable:!started && !response && !edits.length});if(profile.subscription && /ChatGPT authentication was rejected|ChatGPT credentials are unavailable|does not match the assigned identity/.test(String(error)))window.dispatchEvent(new Event('agent-configuration-changed'));}).finally(()=>{output.onmessage=()=>{};});
+  void invoke('run_agent', {profileId:profile.id, repositoryId, prompt:task, mode, model:model || null, reasoningEffort:reasoningEffort || null, resume:target || null, automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||id,output}).then(() => {updateAgentChat(id, {running:false, status:failure || 'Completed',automationRetry:false});window.dispatchEvent(new Event('chatgpt-usage-refresh'));}).catch(error => {if(profile.subscription)window.dispatchEvent(new Event('chatgpt-usage-refresh'));updateAgentChat(id, {running:false, status:agentFailure(String(error),activity), retryable:!started && !response && !edits.length});if(profile.subscription && /ChatGPT authentication was rejected|ChatGPT credentials are unavailable|does not match the assigned identity/.test(String(error)))window.dispatchEvent(new Event('agent-configuration-changed'));}).finally(()=>{output.onmessage=()=>{};});
   return id;
 }
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
@@ -188,7 +188,7 @@ export function waitForAgentChat(id:string,timeoutMs=960_000):Promise<string>{
 export async function runExternalAutomation(repositoryId:string,profile:AgentProfile,prompt:string,mode:'analyze'|'edit'|'full',conversationName?:string,automationContext?:AutomationAgentContext,onStarted?:(chatId:string)=>void,retryChatId?:string,trackingRunId?:string):Promise<{text:string;chatId:string}>{
   const existing=retryChatId?getAgentChat(retryChatId):undefined;
   if(existing&&existing.profile.id!==profile.id)throw new Error("Retry requires the original agent account.");
-  automationContext=existing?.automationContext||automationContext;
+  automationContext=automationContext||existing?.automationContext;
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new Error('A task is already running in this checkout.');
   const id=existing?.id||crypto.randomUUID();
   const messages:CodexMessage[]=[{id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];

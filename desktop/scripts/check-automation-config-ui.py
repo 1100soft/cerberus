@@ -15,7 +15,8 @@ script = r"""
 (async()=>{
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
- const wait=async(fn)=>{for(let i=0;i<120;i++){if(fn())return;await pause(40);}throw Error('UI timed out: '+document.body.innerText.slice(-1200));};
+ let stage="load";
+ const wait=async(fn)=>{for(let i=0;i<120;i++){if(fn())return;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200));};
  const source=await(await fetch('/src/components/AutomationConfigDialog.tsx')).text();
  const lib=name=>source.match(new RegExp('from "([^"\\n]*/'+name+'\\.ts[^"\\n]*)"'))[1];
  const {api}=await import(lib('api'));const saved=await import(lib('savedPrompts'));
@@ -25,17 +26,40 @@ script = r"""
  const {AutomationConfigDialog}=await import('/src/components/AutomationConfigDialog.tsx');
  const original=document.getElementById('root');original.style.display='none';const mount=document.createElement('div');document.body.append(mount);
  let current={schemaVersion:1,revision:'fixture-r1',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
- let draft=JSON.stringify({...current,automations:[...current.automations,{id:'fixture-rule',title:'Fixture rule',kind:'notification',provider:'codex',prompt:'Hello',enabled:false,repositoryIds:['p1'],conditions:['manual']}]},null,2);
+ let draft=JSON.stringify({...current,automations:[...current.automations,{id:'fixture-rule',title:'Fixture rule',kind:'shell',provider:'codex',prompt:'old script',scriptRuntime:{preset:'bash'},enabled:false,repositoryIds:['p1'],conditions:['manual']}]},null,2);
  api.workflowConfigSync=async(rows)=>{current={...current,automations:rows};return {path:'/tmp/fixture-workflows',current,draft,guide:'Fixture guide',schema:{}};};
  api.workflowConfigOpen=async()=>{};
  const root=createRoot(mount);root.render(React.createElement(AutomationConfigDialog,{repositories:[{id:'p1',displayName:'Fixture',localPath:'/tmp/fixture'}],profiles:[{id:'account',provider:'cursor',label:'Fixture account'}],onClose:()=>{}}));
  await wait(()=>[...mount.querySelectorAll('textarea')].some(t=>t.value.includes('fixture-rule')));
- const button=text=>[...mount.querySelectorAll('button')].find(b=>b.textContent===text);
+ const button=text=>[...mount.querySelectorAll('button')].find(b=>b.textContent.trim()===text);
  assert(button('Apply').disabled,'Apply enabled before validation');
  button('Validate').click();await wait(()=>!button('Apply').disabled);
  assert(mount.innerText.includes('1 added'),'Missing change summary');
  button('Apply').click();await wait(()=>mount.innerText.includes('Applied.'));
  assert(saved.savedPrompts().some(j=>j.id==='fixture-rule'&&!j.enabled),'Proposal not applied or enabled unexpectedly');
+ const jsonEditor=mount.querySelector('.automation-dialog-content > .automation-config-editor textarea');
+ stage='edit external proposal';
+ await wait(()=>!button('Validate').disabled);
+ const edited=JSON.parse(jsonEditor.value);
+ edited.automations[0].prompt='new script';
+ draft=JSON.stringify(edited);
+ button('Reload').click();
+ await wait(()=>jsonEditor.value.includes('new script')&&!button('Validate').disabled);
+ button('Validate').click();await wait(()=>!button('Apply').disabled);
+ stage='start blocked fixture';
+ let finishRun,runScript;
+ api.repositories=async()=>[{id:'p1',displayName:'Fixture',localPath:'/tmp/fixture'}];
+ api.runAutomationShell=async(_repository,script)=>{runScript=script;return new Promise(resolve=>{finishRun=resolve;});};
+ const running=saved.runSavedPrompt('fixture-rule',true,'p1');
+ await wait(()=>finishRun);
+ stage='apply during execution';
+ button('Apply').click();await wait(()=>saved.savedPrompts().find(job=>job.id==='fixture-rule')?.prompt==='new script');
+ assert(runScript==='old script','Applying changed an active execution');
+ assert(saved.currentAutomationRuns().some(run=>run.automationId==='fixture-rule'),'Apply stopped the active run');
+ finishRun({result:'finished',stdout:'',stderr:''});await running;
+ assert(saved.savedPrompts().find(job=>job.id==='fixture-rule')?.prompt==='new script','Run completion overwrote configuration');
+ stage='reject stale edits';
+ await wait(()=>!button('Validate').disabled);
  button('Validate').click();await wait(()=>!button('Apply').disabled);
  const existing=saved.savedPrompts().find(j=>j.id==='fixture-rule');saved.savePrompt({...existing,title:'Concurrent title'});
  button('Apply').click();await wait(()=>mount.innerText.includes('changed. Reload'));
@@ -52,7 +76,7 @@ script = r"""
  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause(40);
  }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, explicit Apply, disabled creation, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()

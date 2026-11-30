@@ -173,3 +173,8 @@ If port 3000 is occupied, identify its owner before taking action.
 - Agent start/completion hints must work independently of mounted conversation
   panes. Coalesce events, query only enabled providers, and avoid filesystem/DB
   feedback loops from history reads. Keep periodic reconciliation as a fallback.
+
+- Operate Cerberus through command-line tools or its file interfaces. When an
+  app operation lacks such an interface, expose one through the existing
+  operation before using it. Keep the interface reusable by future in-app
+  integrations and preserve the operation's runtime checks.

@@ -1,3 +1,4 @@
+mod architecture_commit;
 mod workflow_config;
 mod repository_activity;
 mod item_activity;
@@ -33,6 +34,7 @@ mod prompt_delivery;
 mod shell_automation;
 mod script_runtime;
 mod automation_logs;
+mod automation_history_cli;
 mod handoffs;
 mod repository_watcher;
 mod repository_changes;
@@ -252,6 +254,18 @@ async fn workflow_config_read(state:State<'_,AppState>)->Result<workflow_config:
  let root=state.data_dir.clone(); tauri::async_runtime::spawn_blocking(move||workflow_config::read(&root)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+async fn workflow_config_pending_update(state: State<'_, AppState>) -> Result<Option<String>, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || workflow_config::pending_update(&root))
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn workflow_config_acknowledge_update(submitted:String,error:Option<String>,state:State<'_,AppState>)->Result<(),String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||workflow_config::acknowledge_update(&root,&submitted,error))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn workflow_config_open(state:State<'_,AppState>)->Result<(),String>{
  let path=state.data_dir.join("automation-config"); tauri::async_runtime::spawn_blocking(move||open_url::that(path.to_string_lossy().into_owned()).map_err(|e|e.to_string())).await.map_err(|e|e.to_string())?
 }
@@ -262,7 +276,7 @@ fn local_activity_presence(active:bool){awake::presence(active);}
 #[tauri::command]
 async fn cleanup_automation_checkout(repository_id:String,run_id:String,state:State<'_,AppState>)->Result<bool,String>{let repo=state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_worktrees::cleanup(&root,&repo,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
-async fn run_agent(profile_id: String, repository_id: String, prompt: String, mode: String, model: Option<String>, reasoning_effort: Option<String>, resume: Option<agent_sessions::ResumeTarget>, automation_run_id:Option<String>, automation_commit:Option<String>, tracking_run_id:Option<String>, output: tauri::ipc::Channel<setup_terminal::SetupOutput>, state: State<'_, AppState>) -> Result<(), String> {
+async fn run_agent(profile_id: String, repository_id: String, prompt: String, mode: String, model: Option<String>, reasoning_effort: Option<String>, resume: Option<agent_sessions::ResumeTarget>, automation_run_id:Option<String>, automation_commit:Option<String>, refresh_checkout:Option<bool>, tracking_run_id:Option<String>, output: tauri::ipc::Channel<setup_terminal::SetupOutput>, state: State<'_, AppState>) -> Result<(), String> {
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -271,6 +285,11 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
     let codex = state.codex.clone();
     tauri::async_runtime::spawn_blocking(move || {
         if let Some(ref run_id)=automation_run_id{repo.local_path=automation_worktrees::prepare(&root,Path::new(&repo.local_path),&repository_id,&run_id,automation_commit.as_deref())?.to_string_lossy().into_owned();}
+        if refresh_checkout==Some(true)&&automation_run_id.is_some(){
+            if let Some(revision)=automation_commit.as_deref(){
+                automation_worktrees::advance_session_checkout(Path::new(&repo.local_path),revision)?;
+            }
+        }
         agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, &repo, &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
     }).await.map_err(|e| e.to_string())?
 }
@@ -302,7 +321,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     tauri::async_runtime::spawn_blocking(move||prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -310,7 +329,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let mut repo=state.db.repository_path(&repository_id)?;
     let key=prompt_repository_key(&record);
     let root=state.data_dir.clone();
-    if let Some(ref run_id)=automation_run_id{let worktree_root=root.clone();let path=repo.clone();let id=repository_id.clone();let run_id=run_id.clone();repo=tauri::async_runtime::spawn_blocking(move||automation_worktrees::prepare(&worktree_root,&path,&id,&run_id,automation_commit.as_deref())).await.map_err(|error|error.to_string())??;}
+    if let Some(ref run_id)=automation_run_id{let worktree_root=root.clone();let path=repo.clone();let id=repository_id.clone();let run_id=run_id.clone();repo=tauri::async_runtime::spawn_blocking(move||{let checkout=automation_worktrees::prepare(&worktree_root,&path,&id,&run_id,automation_commit.as_deref())?;if refresh_checkout==Some(true){if let Some(revision)=automation_commit.as_deref(){automation_worktrees::advance_session_checkout(&checkout,revision)?;}}Ok::<_,String>(checkout)}).await.map_err(|error|error.to_string())??;}
     let mut tracking = tracking_run_id
         .as_deref()
         .or(automation_run_id.as_deref())
@@ -525,6 +544,16 @@ async fn cleanup_stale_handoffs(repository_ids:Vec<String>,state:State<'_,AppSta
 }
 #[tauri::command]
 async fn delete_automation_log(automation_id:String,repository_id:String,run_id:String,state:State<'_,AppState>)->Result<(),String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::delete(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
+#[tauri::command]
+async fn automation_history_pending(state: State<'_, AppState>) -> Result<Option<automation_history_cli::Request>, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || automation_history_cli::pending(&root)).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn automation_history_finish(id: String, error: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || automation_history_cli::finish(&root, &id, error.as_deref())).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn sweep_automation_checkouts(repository_ids:Vec<String>,protected_run_ids:Vec<String>,state:State<'_,AppState>)->Result<usize,String>{let root=state.data_dir.clone();let repos=repository_ids.iter().map(|id|state.db.repository_path(id).map(|path|(id.clone(),path))).collect::<Result<Vec<_>,_>>()?;tauri::async_runtime::spawn_blocking(move||{let mut count=0;for(id,path)in repos{count+=automation_worktrees::sweep(&root,&path,&id,&protected_run_ids)?;}Ok(count)}).await.map_err(|e|e.to_string())?}
 #[tauri::command]
@@ -979,6 +1008,26 @@ async fn feedback_folder_batch(repository_id:String,config:feedback::Config,pass
 #[tauri::command]
 async fn feedback_request(repository_id:String,request:feedback::Request,state:State<'_,AppState>)->Result<serde_json::Value,String>{state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||feedback::execute(&root,&repository_id,request)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
+async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn architecture_handoff_target(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_target(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn architecture_handoff_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<String,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_revision(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn inspect_automation_commit(repository_id:String,sha:String,state:State<'_,AppState>)->Result<architecture_commit::CommitChange,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||architecture_commit::inspect(&db.repository_path(&repository_id)?,&sha)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn repository_commit_origins(repository_id:String,state:State<'_,AppState>)->Result<std::collections::HashMap<String,Vec<String>>,String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||commit_provenance::repository_commits(&root,&repository_id)).await.map_err(|e|e.to_string())}
 #[tauri::command]
 async fn repository_automation_logs(repository_id:String,state:State<'_,AppState>)->Result<Vec<automation_logs::Summary>,String>{
@@ -1316,7 +1365,7 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![workflow_config_sync,workflow_config_read,workflow_config_open,
+        .invoke_handler(tauri::generate_handler![workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
             provider_setup_status, set_provider_path,
             chatgpt_settings, assign_chatgpt_account, begin_chatgpt_login, poll_chatgpt_login, cancel_chatgpt_login, disconnect_chatgpt,
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,
@@ -1349,11 +1398,13 @@ pub fn run() {
             repository_commit_state,
             repository_commit_states_batch,
             delete_automation_log,
+            automation_history_pending,
+            automation_history_finish,
             sweep_automation_checkouts,
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target,
             sync_email_senders,
             project_item_activity,
             issue_feedback_settings,

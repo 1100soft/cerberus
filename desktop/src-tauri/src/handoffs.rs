@@ -31,6 +31,102 @@ fn file(repository:&Path,area:&str,name:&str,id:&str)->Result<PathBuf,String>{
     if !valid_id(id){return Err("Invalid handoff emission ID.".into());}
     Ok(folder(repository,area,name)?.join(format!("{id}.txt")))
 }
+pub fn architecture_revision(repository: &Path, name: &str, id: &str) -> Result<String, String> {
+    if !matches!(name, "architecture-reviewed" | "architecture-repair") {
+        return Err("Unknown architecture handoff".into());
+    }
+    let path = file(repository, "claimed", name, id)?;
+    reviewed_revision(&path)
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ArchitectureApproval {
+    reviewed_sha: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    remote_name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    upstream_ref: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    local_only: Option<bool>,
+}
+
+pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
+    if !matches!(name, "publish" | "integrate" | "architecture-local-approved") {
+        return Err("Expected a publish or integrate approval".into());
+    }
+    let value = architecture_payload(&file(repository, "outgoing", name, id)?)?;
+    let reviewed_sha = checked_reviewed_sha(&value)?;
+    if name == "architecture-local-approved" {
+        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true) });
+    }
+    let remote_name = if name == "integrate" {
+        value["targetRemote"].as_str().or_else(|| value["remoteName"].as_str())
+    } else {
+        value["remoteName"].as_str()
+    }.filter(|remote| valid_architecture_remote(remote)).ok_or("Review approval has no verified remote name")?;
+    let upstream_ref = if name == "integrate" {
+        value["targetRef"].as_str().map(str::to_owned)
+            .or_else(|| value["targetBranch"].as_str().map(|branch| if branch.starts_with("refs/heads/") { branch.to_owned() } else { format!("refs/heads/{branch}") }))
+    } else {
+        value["upstreamRef"].as_str().map(str::to_owned)
+    }.filter(|reference| reference.starts_with("refs/heads/")).ok_or("Review approval has no branch destination")?;
+    let valid_ref = Command::new("git").current_dir(repository)
+        .args(["check-ref-format", &upstream_ref]).status().map_err(|error| error.to_string())?;
+    if !valid_ref.success() {
+        return Err("Review approval has an invalid branch destination".into());
+    }
+    let configured_remote = Command::new("git").current_dir(repository)
+        .args(["remote", "get-url", "--push", "--", remote_name]).output().map_err(|error| error.to_string())?;
+    if !configured_remote.status.success() {
+        return Err("Review approval's remote is unavailable".into());
+    }
+    // The lightweight reviewer and Integrate re-check the remote and ancestry
+    // at delivery time. Preserve the approved branch rather than guessing one.
+    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote_name.into()), upstream_ref: Some(upstream_ref), local_only: None })
+}
+
+pub fn architecture_target(repository: &Path, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
+    if !matches!(name, "architecture-reviewed" | "architecture-repair") {
+        return Err("Unknown architecture handoff".into());
+    }
+    let value = architecture_payload(&file(repository, "claimed", name, id)?)?;
+    let reviewed_sha = checked_reviewed_sha(&value)?;
+    if value["localOnly"] == true {
+        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true) });
+    }
+    let remote = value["remoteName"].as_str().filter(|remote| valid_architecture_remote(remote))
+        .ok_or("Architecture handoff has no verified remote")?;
+    let reference = value["upstreamRef"].as_str().filter(|reference| reference.starts_with("refs/heads/"))
+        .ok_or("Architecture handoff has no verified branch")?;
+    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None })
+}
+
+fn valid_architecture_remote(remote: &str) -> bool {
+    !remote.is_empty() && !remote.starts_with('-') && remote.len() <= 256 &&
+        !remote.chars().any(|character| character.is_whitespace() || character.is_control())
+}
+
+fn architecture_payload(path: &Path) -> Result<serde_json::Value, String> {
+    let metadata = fs::symlink_metadata(path).map_err(|error| error.to_string())?;
+    if !metadata.is_file() || metadata.len() > 2_000_000 {
+        return Err("Invalid architecture handoff".into());
+    }
+    serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
+        .map_err(|error| error.to_string())
+}
+
+fn reviewed_revision(path: &Path) -> Result<String, String> {
+    checked_reviewed_sha(&architecture_payload(path)?)
+}
+
+fn checked_reviewed_sha(value: &serde_json::Value) -> Result<String, String> {
+    let sha = value["reviewedSha"].as_str().ok_or("Architecture handoff has no reviewed SHA")?;
+    if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+        return Err("Architecture handoff has an invalid reviewed SHA".into());
+    }
+    Ok(sha.into())
+}
 pub fn output_path(repository:&Path,name:&str,run_id:&str)->Result<String,String>{
     let path=file(repository,"outgoing",name,run_id)?;
     if path.symlink_metadata().is_ok_and(|meta|meta.file_type().is_symlink()){return Err("Handoff output is a symbolic link.".into());}
@@ -228,6 +324,29 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn architecture_approval_uses_the_review_destination_or_explicit_local_scope() {
+        let root = tempfile::tempdir().unwrap();
+        let run_git = |args: &[&str]| {
+            assert!(Command::new("git").current_dir(root.path()).args(args).status().unwrap().success());
+        };
+        run_git(&["init", "-q"]);
+        run_git(&["remote", "add", "company.git", "/tmp/architecture-test-remote"]);
+        let sha = "1".repeat(40);
+        let approval = serde_json::json!({
+            "reviewedSha":sha, "targetRemote":"company.git", "targetBranch":"development/xr"
+        });
+        write_payload(root.path(),"integrate","review-run",&approval.to_string()).unwrap();
+        let target = architecture_approval(root.path(),"integrate","review-run").unwrap();
+        assert_eq!(target.remote_name.as_deref(),Some("company.git"));
+        assert_eq!(target.upstream_ref.as_deref(),Some("refs/heads/development/xr"));
+        let local = serde_json::json!({"reviewedSha":sha});
+        write_payload(root.path(),"architecture-local-approved","local-review",&local.to_string()).unwrap();
+        let target = architecture_approval(root.path(),"architecture-local-approved","local-review").unwrap();
+        assert_eq!(target.local_only,Some(true));
+        assert!(target.remote_name.is_none());
+    }
+
     #[test]
     fn tied_subscribers_have_independent_claims() {
         let root = tempfile::tempdir().unwrap();
