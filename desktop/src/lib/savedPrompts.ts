@@ -11,6 +11,7 @@ import { resolveInputValues, inputEnvironment, type AutomationInput, type Automa
 import { conversationFromLog } from './conversationRecovery';
 import { beginAutomationLog, updateAutomationLog, finishAutomationLog, currentAutomationLogs, deleteSavedAutomationLog, saveDismissedAutomationLog, notifyAutomationLogViews } from './automationLogs';
 import { api, inTauri, type GithubCiRun, type GithubRepositoryEvent, type AutomationLog } from './api';
+import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 import { addAutomationNotice, currentAutomationNotices } from './automationNotifications';
@@ -1020,6 +1021,40 @@ async function applySubmittedWorkflowUpdate(){
     else console.warn('Submitted workflow update:',error);
   }finally{workflowUpdateInProgress=false;}
 }
+type HistoryCommand = Pick<AutomationLog,'automationId'|'repositoryId'|'runId'> & {id:string;action:'retry'|'delete'};
+let processingHistoryCommand=false;
+async function processHistoryCommands(){
+  if(processingHistoryCommand)return;
+  processingHistoryCommand=true;
+  try {
+    let needsCleanup=false;
+    try {
+      for(let count=0;count<64;count++){
+        const request=await invoke<HistoryCommand|null>('automation_history_pending');
+        if(!request)break;
+        let error:string|null=null;
+        try {
+          const log=await api.readAutomationLog(request.automationId,request.repositoryId,request.runId);
+          if(log.status!=='error')throw new Error('Only failed runs can be managed through this command.');
+          if(request.action==='retry'){
+            if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
+            if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
+            await retryBlockedAutomation(log);
+          }else{
+            await deleteAutomationRun(log,false);
+            needsCleanup=true;
+            if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
+          }
+        }catch(reason){error=String(reason);}
+        await invoke('automation_history_finish',{id:request.id,error});
+      }
+    }finally{
+      if(needsCleanup)await cleanupRetainedAutomationCheckouts();
+    }
+  }catch(error){console.warn('Automation history command:',error);}
+  finally{processingHistoryCommand=false;}
+}
+
 export function startSavedPromptScheduler(){
   installInboxTriage();
   void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(recoverAutomationConversations).then(refreshBlockedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
@@ -1031,6 +1066,7 @@ export function startSavedPromptScheduler(){
   if(inTauri())void listen<{repositoryId:string}>('automation-git-change',event=>void recordAutomationCommit(event.payload.repositoryId).catch(error=>console.warn('Commit automation:',error))).then(stop=>{if(stopped)stop();else unlistenGit=stop;});
   void syncFileWatchers();
   void applySubmittedWorkflowUpdate();
+  const historyCommandTimer=inTauri()?window.setInterval(()=>void processHistoryCommands(),2000):undefined;
   const workflowUpdateTimer=window.setInterval(()=>void applySubmittedWorkflowUpdate(),3000);
   let watcherScope=JSON.stringify(jobs.map(job=>[job.id,job.trigger,job.repositoryIds,job.repositoryId,job.includeFutureRepositories]));
   const unsubscribe=subscribeSavedPrompts(()=>{const next=JSON.stringify(jobs.map(job=>[job.id,job.trigger,job.repositoryIds,job.repositoryId,job.includeFutureRepositories]));if(next!==watcherScope){watcherScope=next;void syncFileWatchers();}});
@@ -1040,5 +1076,5 @@ export function startSavedPromptScheduler(){
   const ciTimer=window.setInterval(()=>void pollAutomationCi(),60_000);
   const githubEventTimer=window.setInterval(()=>void pollGithubEvents(),60_000);
   const handoffTimer=window.setInterval(()=>{if(jobs.some(job=>job.enabled&&automationConditions(job).includes('handoff')))void tick();},2000);
-  return()=>{stopped=true;window.clearInterval(workflowUpdateTimer);window.clearInterval(feedbackTimer);window.removeEventListener('feedback-config-changed',feedbackChanged);unlisten?.();unlistenGit?.();unsubscribe();window.clearInterval(timer);window.clearInterval(ciTimer);window.clearInterval(githubEventTimer);window.clearInterval(handoffTimer);for(const timeout of debounceTimers.values())window.clearTimeout(timeout);debounceTimers.clear();changeCountReads.clear();};
+  return()=>{stopped=true;window.clearInterval(historyCommandTimer);window.clearInterval(workflowUpdateTimer);window.clearInterval(feedbackTimer);window.removeEventListener('feedback-config-changed',feedbackChanged);unlisten?.();unlistenGit?.();unsubscribe();window.clearInterval(timer);window.clearInterval(ciTimer);window.clearInterval(githubEventTimer);window.clearInterval(handoffTimer);for(const timeout of debounceTimers.values())window.clearTimeout(timeout);debounceTimers.clear();changeCountReads.clear();};
 }

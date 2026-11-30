@@ -34,6 +34,7 @@ mod prompt_delivery;
 mod shell_automation;
 mod script_runtime;
 mod automation_logs;
+mod automation_history_cli;
 mod handoffs;
 mod repository_watcher;
 mod repository_changes;
@@ -543,6 +544,16 @@ async fn cleanup_stale_handoffs(repository_ids:Vec<String>,state:State<'_,AppSta
 }
 #[tauri::command]
 async fn delete_automation_log(automation_id:String,repository_id:String,run_id:String,state:State<'_,AppState>)->Result<(),String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::delete(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
+#[tauri::command]
+async fn automation_history_pending(state: State<'_, AppState>) -> Result<Option<automation_history_cli::Request>, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || automation_history_cli::pending(&root)).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn automation_history_finish(id: String, error: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || automation_history_cli::finish(&root, &id, error.as_deref())).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn sweep_automation_checkouts(repository_ids:Vec<String>,protected_run_ids:Vec<String>,state:State<'_,AppState>)->Result<usize,String>{let root=state.data_dir.clone();let repos=repository_ids.iter().map(|id|state.db.repository_path(id).map(|path|(id.clone(),path))).collect::<Result<Vec<_>,_>>()?;tauri::async_runtime::spawn_blocking(move||{let mut count=0;for(id,path)in repos{count+=automation_worktrees::sweep(&root,&path,&id,&protected_run_ids)?;}Ok(count)}).await.map_err(|e|e.to_string())?}
 #[tauri::command]
@@ -1387,6 +1398,8 @@ pub fn run() {
             repository_commit_state,
             repository_commit_states_batch,
             delete_automation_log,
+            automation_history_pending,
+            automation_history_finish,
             sweep_automation_checkouts,
             write_automation_log,
             list_automation_logs,

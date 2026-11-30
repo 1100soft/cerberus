@@ -200,3 +200,31 @@ tracked architecture-only commits that fail those checks and receives
 explicit repair handoffs from Architect review. A repair replaces the
 rejected unpublished commit in its automation checkout so Integrate can
 check the original implementation parent.
+
+## Manage failed runs from the command line
+
+From the repository root, use the desktop history CLI with Python 3:
+
+```bash
+python3 desktop/scripts/automation-history.py list
+python3 desktop/scripts/automation-history.py retry RUN_ID
+python3 desktop/scripts/automation-history.py delete RUN_ID [RUN_ID ...]
+python3 desktop/scripts/automation-history.py result COMMAND_ID
+```
+
+Use the full run IDs from `list`. Use `--data-dir PATH` before the subcommand
+to target a specific app data directory. Lists omit prompts, logs, and email
+references. Retry and delete queue requests for the running desktop app, including
+when its window is hidden. Retry uses the original saved input and remains
+subject to the usual account, handoff, and active-run checks. After a retry
+command finishes, use `list --status all` to check the new run's outcome. Deletion removes
+the failed run and its log while preserving completed runs and conversations.
+
+Local integrations can submit the same requests by atomically publishing
+`<id>.request.json` in the app data directory's
+`automation-history-commands` folder. The JSON fields are `id`, `action`
+(`retry` or `delete`), `automationId`, `repositoryId`, and `runId`.
+Use a fresh UUID for each command. A `<id>.running.json` file remaining after
+an app restart requires inspection of history before resubmission. The app
+claims a request once to avoid replaying an action that may have taken effect.
+`<id>.result.json` contains the command outcome and can be removed after reading.
