@@ -238,3 +238,17 @@ Use a fresh UUID for each command. A `<id>.running.json` file remaining after
 an app restart requires inspection of history before resubmission. The app
 claims a request once to avoid replaying an action that may have taken effect.
 `<id>.result.json` contains the command outcome and can be removed after reading.
+
+
+**Recover a missed commit.** Cerberus remembers the last observed branch tips
+for each project. On restart it checks changed tips against Git's reflog and
+routes local commits through the enabled rules. A project's first observation
+establishes a baseline. Fast-forwarding to fetched history does not create a
+commit event. Independent commit events queued under an OR rule are handled
+separately.
+
+To recheck a tip missed before a checkpoint was recorded, use
+`python3 desktop/scripts/automation-history.py recheck-commit PROJECT_ID BRANCH FULL_SHA`.
+The running app verifies the local commit and branch, checks for an existing run
+and applies normal routing and priorities. This does not replay historic
+commits or override branch exclusions.

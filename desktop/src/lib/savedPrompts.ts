@@ -142,6 +142,18 @@ const pendingChanges=new Map<string,{changedAt:number}>();
 const debounceTimers=new Map<string,number>();
 const lastTriggeredCounts=new Map<string,{head:string;count:number}>();
 const commitHeads=new Map<string,Map<string,string>>();
+const commitCheckpointKey=(repositoryId:string)=>`gitcerberus.commitCheckpoint.v1:${repositoryId}`;
+function savedCommitHeads(repositoryId:string){
+  try{
+    const entries=JSON.parse(localStorage.getItem(commitCheckpointKey(repositoryId))||'null');
+    if(Array.isArray(entries)&&entries.every(entry=>Array.isArray(entry)&&entry.length===2&&entry.every(value=>typeof value==='string')))return new Map<string,string>(entries);
+  }catch(error){console.warn('Could not read commit checkpoint:',error);}
+}
+function rememberCommitHeads(repositoryId:string,heads:Map<string,string>){
+  commitHeads.set(repositoryId,heads);
+  try{localStorage.setItem(commitCheckpointKey(repositoryId),JSON.stringify([...heads]));}
+  catch(error){console.warn('Could not save commit checkpoint:',error);}
+}
 const commitChecks=new Map<string,Promise<void>>();
 const pendingCommits=new Map<string,{branch:string;sha:string}[]>();
 const pendingCi=new Map<string,{jobId:string;repositoryId:string;run:GithubCiRun}>();
@@ -172,7 +184,8 @@ export function recordConditionEvent(repositoryId:string,condition:Trigger,at=Da
     if(details.branch&&!matchesCommitBranch(details.branch,job.commitBranch||'*',job.commitAllExcept))continue;
     automationConditionSets(job).forEach((conditions,setIndex)=>{
       if(!conditions.includes(condition))return;
-      const key=`${job.id}:${repositoryId}:${setIndex}`,pending=pendingConditionEvents.get(key)||{jobId:job.id,repositoryId,setIndex,events:{}};
+      const eventKey=condition==='commit'&&conditions.length===1&&details.sha?JSON.stringify([details.branch,details.sha]):'';
+      const key=`${job.id}:${repositoryId}:${setIndex}:${eventKey}`,pending=pendingConditionEvents.get(key)||{jobId:job.id,repositoryId,setIndex,events:{}};
       pending.events[condition]={at,...details};pendingConditionEvents.set(key,pending);
       if(condition!=='idleTime'&&conditions.includes('idleTime'))pending.events.idleTime={at};
     });
@@ -660,7 +673,11 @@ async function tick(now=Date.now()){
           if(!original)claimed.set(key,claim);
         }catch(error){console.warn('Could not claim handoff:',error);continue;}
       }
-        for(const [pendingKey,item] of pendingConditionEvents)if(item.jobId===job.id&&item.repositoryId===pending.repositoryId)pendingConditionEvents.delete(pendingKey);
+        for(const [pendingKey,item] of pendingConditionEvents){
+          if(item.jobId!==job.id||item.repositoryId!==pending.repositoryId)continue;
+          const commit=pending.events.commit, other=item.events.commit;
+          if(item===pending||(!commit&&!other)||commit&&other&&commit.sha===other.sha&&commit.branch===other.branch)pendingConditionEvents.delete(pendingKey);
+        }
         if(conditions.includes('changeCount')){try{const summary=await api.repositoryChangeSummary(pending.repositoryId);lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`,{head:summary.head,count:summary.changedLines});}catch{/* Retry from the last known count on the next change. */}}
         if(event)try{markCiHandled(job.id,pending.repositoryId,event);}catch(error){console.warn('Could not save handled CI run:',error);if(claim)await api.releaseHandoff(claim.repositoryId,claim.name,claim.id);continue;}
         const commitEvent=conditions.includes('commit')?pending.events.commit:undefined;
@@ -802,43 +819,50 @@ export function recordAutomationFileChange(repositoryId:string,occurredAt=Date.n
 }
 type CommitSnapshot=Awaited<ReturnType<typeof api.repositoryCommitState>>;
 function commitRefs(state:CommitSnapshot){return state.refs??[{key:'HEAD',...state}];}
+async function routeLocalCommit(repositoryId:string,ref:ReturnType<typeof commitRefs>[number]){
+  const commitChange=jobs.some(job=>job.enabled&&job.commitContent&&scopedTo(job,repositoryId))
+    ?await api.inspectAutomationCommit(repositoryId,ref.head).catch(error=>{console.warn('Commit classification:',error);return undefined;})
+    :undefined;
+  let routedChange:ConditionEvent['commitChange']=commitChange;
+  if(commitChange&&jobs.some(job=>job.architectureProducerId&&scopedTo(job,repositoryId))){
+    const origins=await api.repositoryCommitOrigins(repositoryId).catch(()=>({} as Record<string,string[]>));
+    const runs=Object.entries(origins).filter(([,shas])=>shas.includes(ref.head)).map(([id])=>id);
+    const producers=[...new Set(jobs.map(job=>job.architectureProducerId).filter((id):id is string=>!!id))];
+    const matches=await Promise.all(producers.map(async id=>{
+      const producerJobs=jobs.filter(job=>job.id===id||job.reuseSession&&job.sessionGroup===id);
+      for(const producer of producerJobs)for(const run of runs)try{
+        await api.readAutomationLog(producer.id,repositoryId,run);
+        return id;
+      }catch{/* The run belongs to a different automation. */}
+      return undefined;
+    }));
+    routedChange={...commitChange,producerIds:matches.filter((id):id is string=>!!id)};
+  }
+  recordConditionEvent(repositoryId,'commit',Date.now(),{branch:ref.branch,sha:ref.head,commitChange:routedChange});
+  for(const job of jobs){
+    if(!job.enabled||composite(job)||!automationConditions(job).includes('commit')||!matchesCommitBranch(ref.branch,job.commitBranch||'',job.commitAllExcept))continue;
+    if(!scopedTo(job,repositoryId))continue;
+    const key=`${job.id}:${repositoryId}`,queue=pendingCommits.get(key)||[];
+    if(!queue.some(commit=>commit.branch===ref.branch&&commit.sha===ref.head))queue.push({branch:ref.branch,sha:ref.head});
+    pendingCommits.set(key,queue);
+  }
+}
 export async function recordAutomationCommit(repositoryId:string,state?:CommitSnapshot){
   const previousCheck=commitChecks.get(repositoryId)||Promise.resolve();
   const check=previousCheck.catch(()=>{}).then(async()=>{
     const current=state||await api.repositoryCommitState(repositoryId);
-    const refs=commitRefs(current),previous=commitHeads.get(repositoryId);
-    commitHeads.set(repositoryId,new Map(refs.map(ref=>[ref.key,ref.head])));
-    if(!previous)return;
+    const refs=commitRefs(current),previous=commitHeads.get(repositoryId)||savedCommitHeads(repositoryId);
+    const heads=new Map(refs.map(ref=>[ref.key,ref.head]));
+    if(!previous){rememberCommitHeads(repositoryId,heads);return;}
+    if(heads.size===previous.size&&[...heads].every(([key,head])=>previous.get(key)===head)){
+      commitHeads.set(repositoryId,previous);
+      return;
+    }
     for(const ref of refs){
       if(previous.get(ref.key)===ref.head||!ref.head||!createsLocalCommit(ref.reflog))continue;
-      const at=Date.now();
-      const commitChange=jobs.some(job=>job.enabled&&job.commitContent&&scopedTo(job,repositoryId))
-        ?await api.inspectAutomationCommit(repositoryId,ref.head).catch(error=>{console.warn('Commit classification:',error);return undefined;})
-        :undefined;
-      let routedChange:ConditionEvent['commitChange']=commitChange;
-      if(commitChange&&jobs.some(job=>job.architectureProducerId&&scopedTo(job,repositoryId))){
-        const origins=await api.repositoryCommitOrigins(repositoryId).catch(()=>({} as Record<string,string[]>));
-        const runs=Object.entries(origins).filter(([,shas])=>shas.includes(ref.head)).map(([id])=>id);
-        const producers=[...new Set(jobs.map(job=>job.architectureProducerId).filter((id):id is string=>!!id))];
-        const matches=await Promise.all(producers.map(async id=>{
-          const producerJobs=jobs.filter(job=>job.id===id||job.reuseSession&&job.sessionGroup===id);
-          for(const producer of producerJobs)for(const run of runs)try{
-            await api.readAutomationLog(producer.id,repositoryId,run);
-            return id;
-          }catch{/* The run belongs to a different automation. */}
-          return undefined;
-        }));
-        routedChange={...commitChange,producerIds:matches.filter((id):id is string=>!!id)};
-      }
-      recordConditionEvent(repositoryId,'commit',at,{branch:ref.branch,sha:ref.head,commitChange:routedChange});
-      for(const job of jobs){
-        if(!job.enabled||composite(job)||!automationConditions(job).includes('commit')||!matchesCommitBranch(ref.branch,job.commitBranch||'',job.commitAllExcept))continue;
-        const targets=job.repositoryIds?.length?job.repositoryIds:[job.repositoryId];
-        if(job.includeFutureRepositories?watchedRepositoryIds.has(repositoryId):targets.includes(repositoryId)){
-          {const key=`${job.id}:${repositoryId}`,queue=pendingCommits.get(key)||[];queue.push({branch:ref.branch,sha:ref.head});pendingCommits.set(key,queue);}
-        }
-      }
+      await routeLocalCommit(repositoryId,ref);
     }
+    rememberCommitHeads(repositoryId,heads);
     void tick();
   });
   commitChecks.set(repositoryId,check);
@@ -850,7 +874,14 @@ async function syncFileWatchers(){
   const ids=repositories.filter(repo=>repo.localPresent!==false&&repo.localPath).map(repo=>repo.id);
   watchedRepositoryIds=new Set(ids);
   const fresh=ids.filter(id=>!commitHeads.has(id));
-  if(fresh.length){const states=await api.repositoryCommitStatesBatch(fresh);for(const [id,state] of Object.entries(states))commitHeads.set(id,new Map(commitRefs(state).map(ref=>[ref.key,ref.head])));}
+  if(fresh.length){
+    const recovering=fresh.filter(id=>savedCommitHeads(id));
+    const states=await api.repositoryCommitStatesBatch(fresh.filter(id=>!recovering.includes(id)));
+    await Promise.allSettled([
+      ...recovering.map(id=>recordAutomationCommit(id)),
+      ...Object.entries(states).filter(([id])=>!commitHeads.has(id)).map(([id,state])=>recordAutomationCommit(id,state)),
+    ]);
+  }
   for(const id of commitHeads.keys())if(!watchedRepositoryIds.has(id))commitHeads.delete(id);
   const errors=await api.watchAutomationRepositories(ids);
   await Promise.allSettled(ids.filter(id=>!fresh.includes(id)).map(id=>recordAutomationCommit(id)));
@@ -1023,7 +1054,25 @@ async function applySubmittedWorkflowUpdate(){
     else console.warn('Submitted workflow update:',error);
   }finally{workflowUpdateInProgress=false;}
 }
-type HistoryCommand = Pick<AutomationLog,'automationId'|'repositoryId'|'runId'> & {id:string;action:'retry'|'delete'};
+type HistoryCommand = {id:string;repositoryId:string} & (
+  | {action:'retry'|'delete';automationId:string;runId:string}
+  | {action:'recheckCommit';commitSha:string;branch:string}
+);
+async function recheckLocalCommit(repositoryId:string,branch:string,sha:string){
+  const repositories=await api.repositories();
+  if(!repositories.some(repo=>repo.id===repositoryId&&repo.localPresent!==false&&repo.localPath))throw Error('Project has no local checkout.');
+  const ref=commitRefs(await api.repositoryCommitState(repositoryId)).find(ref=>ref.branch===branch&&ref.head===sha);
+  if(!ref||!createsLocalCommit(ref.reflog))throw Error('The requested commit must be the locally committed branch tip.');
+  watchedRepositoryIds.add(repositoryId);
+  const rules=jobs.filter(job=>job.enabled&&scopedTo(job,repositoryId)&&automationConditionSets(job).some(set=>set.length===1&&set[0]==='commit')&&matchesCommitBranch(branch,job.commitBranch||'*',job.commitAllExcept));
+  if(!rules.length)throw Error('No enabled commit rule matches this project and branch.');
+  for(const rule of rules){
+    if((await api.listAutomationLogs(rule.id)).some(log=>log.repositoryId===repositoryId&&log.commitSha===sha&&log.branch===branch))throw Error('A matching automation already recorded a run for this commit.');
+  }
+  await routeLocalCommit(repositoryId,ref);
+  await tick();
+}
+
 let processingHistoryCommand=false;
 async function processHistoryCommands(){
   if(processingHistoryCommand)return;
@@ -1036,16 +1085,20 @@ async function processHistoryCommands(){
         if(!request)break;
         let error:string|null=null;
         try {
-          const log=await api.readAutomationLog(request.automationId,request.repositoryId,request.runId);
-          if(log.status!=='error')throw new Error('Only failed runs can be managed through this command.');
-          if(request.action==='retry'){
-            if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
-            if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
-            await retryBlockedAutomation(log);
+          if(request.action==='recheckCommit'){
+            await recheckLocalCommit(request.repositoryId,request.branch,request.commitSha);
           }else{
-            await deleteAutomationRun(log,false);
-            needsCleanup=true;
-            if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
+            const log=await api.readAutomationLog(request.automationId,request.repositoryId,request.runId);
+            if(log.status!=='error')throw new Error('Only failed runs can be managed through this command.');
+            if(request.action==='retry'){
+              if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
+              if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
+              await retryBlockedAutomation(log);
+            }else{
+              await deleteAutomationRun(log,false);
+              needsCleanup=true;
+              if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
+            }
           }
         }catch(reason){error=String(reason);}
         await invoke('automation_history_finish',{id:request.id,error});

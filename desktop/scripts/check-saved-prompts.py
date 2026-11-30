@@ -342,6 +342,19 @@ script = r"""
  await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  assert(shellCalls.at(-1).context.CERBERUS_COMMIT_SHA==='fresh-after-interruption','Stale aggregate state lost the new context');
  assert(savedPrompts().find(job=>job.id==='commit-scope-fixture').enabled,'Recovery disabled the automation');
+ window.__automationStage='distinct commits in an OR trigger';
+ const beforeQueuedComposite=shellCalls.length;
+ await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','queued-first'),branchRef('agent/second','queued-second')]));
+ await waitCommitRuns(beforeQueuedComposite+2);
+ assert(shellCalls.slice(-2).map(call=>call.context.CERBERUS_COMMIT_SHA).sort().join(',')==='queued-first,queued-second','An OR trigger discarded a separate commit context');
+ await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
+ const recoveredRepo=targetIds[0];
+ localStorage.setItem('gitcerberus.commitCheckpoint.v1:'+recoveredRepo,JSON.stringify([['refs/heads/wip','before-restart']]));
+ const beforeCheckpoint=shellCalls.length;
+ await recordAutomationCommit(recoveredRepo,state([branchRef('wip','after-restart')]));
+ await waitCommitRuns(beforeCheckpoint+1);
+ assert(shellCalls.at(-1).context.CERBERUS_COMMIT_SHA==='after-restart','A persisted branch checkpoint was treated as a first observation');
+ await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  savePrompt({...savedPrompts().find(job=>job.id==='commit-scope-fixture'),enabled:false});
  window.__automationStage='interval project scope';
  // Drop the original interval rule from competition so this fixture stays on the simple per-project schedule path.
