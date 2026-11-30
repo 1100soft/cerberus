@@ -38,6 +38,8 @@ try{
  assert(matchesRecipient(expense,['EXPENSE@example.test']));
  assert(!matchesRecipient(expense,['example@example.test']));
  assert(!triggerConflict({...expense,emailPriority:1},[{...guard,emailPriority:1}]));
+ assert(!triggerConflict(expense,[expense,{...guard,enabled:false}]));
+ assert(!triggerConflict({...expense,feedbackPath:['INBOX'],emailPriority:1},[{...expense,id:'w0',feedbackPath:['INBOX'],emailPriority:1},{...expense,id:'w1',feedbackPath:['INBOX'],emailPriority:1}]));
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
  assert(triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff','idleTime'],handoffName:'ready'}]));
  assert(!triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff'],handoffName:'other'}]));

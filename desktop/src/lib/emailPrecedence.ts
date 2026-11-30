@@ -32,7 +32,7 @@ export function triggerCompetitors(job: SavedPrompt, jobs: SavedPrompt[]) {
 }
 
 export function triggerConflict(job: SavedPrompt, jobs: SavedPrompt[]) {
-  return triggerCompetitors(job, jobs).some(other =>
+  return triggerCompetitors(job, jobs).filter(other => other.enabled).some(other =>
     job.emailPriority === undefined || other.emailPriority === undefined);
 }
 
