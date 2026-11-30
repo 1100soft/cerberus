@@ -51,7 +51,11 @@ try{
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
  assert(triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff','idleTime'],handoffName:'ready'}]));
  assert(!triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff'],handoffName:'other'}]));
- const {architectureOnly,readArchitectureReview}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
+ const {architectureOnly,classifyCommit,readArchitectureReview}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
+ const reviewRoutes=['ordinary','architecture','architectureInvalid'].map((commitContent,index)=>({...job,id:`route-${index}`,trigger:'commit',conditions:['commit'],commitContent,architectureProducerId:'architect'}));
+ assert(reviewRoutes.every(rule=>!triggerConflict(rule,reviewRoutes)),'Disjoint commit routes must not request priorities');
+ const owned={paths:['AGENTS.md'],diagnostics:'',producerIds:['architect']};
+ assert.deepEqual([classifyCommit(undefined,undefined,'architect'),classifyCommit(owned,undefined,'architect'),classifyCommit({...owned,diagnostics:'conflict marker'},undefined,'architect'),classifyCommit({...owned,producerIds:[]},undefined,'architect'),classifyCommit({...owned,paths:['src/code.ts','AGENTS.md']},undefined,'architect')],['ordinary','architecture','architectureInvalid','ordinary','ordinary']);
  assert(architectureOnly(['AGENTS.md','docs/decisions/custom.adoc']));
  assert(!architectureOnly(['docs/design.md','src/app.ts']));
  assert(!architectureOnly([]));

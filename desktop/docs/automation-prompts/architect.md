@@ -14,6 +14,11 @@ Use the trailer `Cerberus-Architecture: true` on an architecture-only commit.
 The trailer is a historical marker. Cerberus can verify exact paths and the
 commit's recorded automation origin independently.
 
-If called with validation findings, correct only the documented problems and
-report any decision requiring the user. Leave the application worktree, source
-code, remotes and publication to the existing delivery workflow.
+If called with validation findings, correct only the documented problems. Replace
+the exact rejected, unpublished architecture commit in the Cerberus-owned
+checkout with a corrected commit that has the same parent. It must be HEAD in
+that checkout, and it must not already be published. Use git commit --amend
+only after verifying those conditions and the complete staged documentation
+diff. Block if they do not hold. A rejected intermediate commit must not become
+an ancestor that integration requires on the remote. Leave user branches,
+source code, remotes and publication to the existing delivery workflow.

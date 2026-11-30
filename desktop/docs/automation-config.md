@@ -192,3 +192,11 @@ commits remain available in their automation checkout.
 The critical reviewer returns a disposition and findings using read-only access.
 Cerberus uses the verified commit and destination to create the integration or
 repair handoff. It leaves local-only approvals in the automation checkout.
+
+The standard architect routes are mutually exclusive on a commit event.
+Review handles ordinary commits. Architect review handles tracked
+architecture-only commits that pass Git checks. Architect repair handles
+tracked architecture-only commits that fail those checks and receives
+explicit repair handoffs from Architect review. A repair replaces the
+rejected unpublished commit in its automation checkout so Integrate can
+check the original implementation parent.

@@ -18,7 +18,7 @@ import type { Provider } from './conversationCache';
 import { getAgentChat, currentAgentChats, initializeAgentChats, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, type AgentProfile } from './agentChats';
 import { automationConfigurationRevision, exportAutomationDefinitions, mergeValidatedAutomationRuntime, prepareSubmittedWorkflowUpdate, workflowDiff } from './automationConfig';
 import {validateWorkflowProposal} from './automationConfigValidation';
-import {architectureOnly, readArchitectureReview, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
+import {architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { automationAccount } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
 import { isGithubRemote } from './repositories';
@@ -144,7 +144,7 @@ const commitHeads=new Map<string,Map<string,string>>();
 const commitChecks=new Map<string,Promise<void>>();
 const pendingCommits=new Map<string,{branch:string;sha:string}[]>();
 const pendingCi=new Map<string,{jobId:string;repositoryId:string;run:GithubCiRun}>();
-type ConditionEvent={commitChange?:{paths:string[];diagnostics:string;producerIds?:string[]};feedback?:MailRef;at:number;branch?:string;sha?:string;ciRun?:GithubCiRun};
+type ConditionEvent={commitChange?:ReviewedCommitChange;feedback?:MailRef;at:number;branch?:string;sha?:string;ciRun?:GithubCiRun};
 type PendingConditions={jobId:string;repositoryId:string;setIndex:number;events:Partial<Record<Trigger,ConditionEvent>>};
 const pendingConditionEvents=new Map<string,PendingConditions>();
 const githubEventKey='gitcerberus.automationGithubEvents.v1';
@@ -152,12 +152,8 @@ const githubEventSeen:Record<string,string[]>=(()=>{try{return JSON.parse(localS
 let checkingGithubEvents=false;
 function composite(job:SavedPrompt){const conditions=automationConditions(job);return !!job.reuseSession||!!job.commitContent||conditions.includes('feedback')||conditions.includes('handoff')||triggerCompetitors(job,jobs).length>0||!!job.conditionSets?.length||!!job.conditions?.length&&(conditions.length>1||conditions.some(condition=>condition==='fileChange'||condition==='changeCount'||condition==='idleTime'||condition==='push'||condition==='pullRequest'));}
 function scopedTo(job:SavedPrompt,repositoryId:string){return job.includeFutureRepositories?watchedRepositoryIds.has(repositoryId)||!inTauri():(job.repositoryIds?.length?job.repositoryIds:[job.repositoryId]).includes(repositoryId);}
-function commitContentMatches(job:SavedPrompt,change?:ConditionEvent['commitChange']){
-  if(!job.commitContent)return true;
-  const qualified=!!change&&architectureOnly(change.paths,job.architecturePaths)&&
-    (!job.architectureProducerId||change.producerIds?.includes(job.architectureProducerId));
-  if(job.commitContent==='ordinary')return !qualified;
-  return qualified&&(job.commitContent==='architectureInvalid'?!!change?.diagnostics:!change?.diagnostics);
+function commitContentMatches(job:SavedPrompt,change?:ReviewedCommitChange){
+  return !job.commitContent||job.commitContent===classifyCommit(change,job.architecturePaths,job.architectureProducerId);
 }
 async function architectureCommitTarget(repositoryId:string,sha:string,producerGroup:string):Promise<ArchitectureTarget|undefined>{
   const origins=await api.repositoryCommitOrigins(repositoryId);
