@@ -89,7 +89,7 @@ impl Database {
 
     pub fn identities(&self) -> Result<Vec<Identity>, String> {
         let conn = self.connection.lock().map_err(|e| e.to_string())?;
-        let mut stmt = conn.prepare("SELECT id,label,git_name,git_email,provider_username FROM identities ORDER BY label COLLATE NOCASE").map_err(|e| e.to_string())?;
+        let mut stmt = conn.prepare("SELECT id,label,git_name,git_email,CASE WHEN provider_type='azure' THEN NULL ELSE provider_username END,CASE WHEN provider_type='azure' THEN provider_username END FROM identities ORDER BY label COLLATE NOCASE").map_err(|e| e.to_string())?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(Identity {
@@ -99,6 +99,7 @@ impl Database {
                     git_email: row.get(3)?,
                     color: Some("#8b7cf6".into()),
                     provider_username: row.get(4)?,
+                    azure_organization: row.get(5)?,
                     connected: false, connection_error: None,
                 })
             })
@@ -132,8 +133,18 @@ impl Database {
             git_email: email.into(),
             color: Some("#8b7cf6".into()),
             provider_username: Some(login.into()),
+            azure_organization: None,
             connected: true, connection_error: None,
         })
+    }
+
+    pub fn save_azure_identity(&self, id: &str, organization: &str) -> Result<Identity, String> {
+        let mut conn = self.connection.lock().map_err(|e| e.to_string())?;
+        let tx = conn.transaction().map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO identities(id,label,git_name,git_email,provider_type,provider_username) VALUES(?1,?2,'','','azure',?2)", params![id,organization]).map_err(|e| e.to_string())?;
+        tx.execute("INSERT INTO device_identity_bindings(identity_id,device_id,credential_reference) VALUES(?1,?2,?3)", params![id,self.device_id,format!("keyring:azure:{id}")]).map_err(|e| e.to_string())?;
+        tx.commit().map_err(|e| e.to_string())?;
+        Ok(Identity { id:id.into(), label:organization.into(), git_name:String::new(), git_email:String::new(), color:None, provider_username:None, azure_organization:Some(organization.into()), connected:true, connection_error:None })
     }
 
     pub fn assign_identity(&self, repository_id: &str, identity_id: &str) -> Result<(), String> {
@@ -176,7 +187,7 @@ impl Database {
             return Err("Display name is required".into());
         }
         let host_type = match update.host_type.as_str() {
-            value @ ("github" | "gitlab" | "bitbucket" | "local" | "custom") => value,
+            value @ ("github" | "azure" | "gitlab" | "bitbucket" | "local" | "custom") => value,
             _ => return Err("Unsupported host type".into()),
         };
         let root = git.root(Path::new(&update.local_path)).map_err(|e| e.to_string())?;
@@ -274,7 +285,7 @@ impl Database {
     pub fn list(&self) -> Result<Vec<Repository>, String> {
         let conn = self.connection.lock().map_err(|e| e.to_string())?;
         let mut repositories = {
-            let mut stmt = conn.prepare("SELECT r.id,r.display_name,d.local_path,r.canonical_remote,r.host_type,r.default_branch,r.manual_order,s.branch,COALESCE(s.detached,0),COALESCE(s.staged_count,0),COALESCE(s.modified_count,0),COALESCE(s.untracked_count,0),COALESCE(s.ahead,0),COALESCE(s.behind,0),s.last_commit_summary,s.last_commit_at,i.id,i.label,i.git_name,i.git_email,i.provider_username FROM repositories r JOIN repository_devices d ON d.repository_id=r.id AND d.device_id=?1 LEFT JOIN repository_snapshots s ON s.repository_id=r.id LEFT JOIN repository_identity ri ON ri.repository_id=r.id LEFT JOIN identities i ON i.id=ri.identity_id ORDER BY r.manual_order,r.display_name").map_err(|e| e.to_string())?;
+            let mut stmt = conn.prepare("SELECT r.id,r.display_name,d.local_path,r.canonical_remote,r.host_type,r.default_branch,r.manual_order,s.branch,COALESCE(s.detached,0),COALESCE(s.staged_count,0),COALESCE(s.modified_count,0),COALESCE(s.untracked_count,0),COALESCE(s.ahead,0),COALESCE(s.behind,0),s.last_commit_summary,s.last_commit_at,i.id,i.label,i.git_name,i.git_email,CASE WHEN i.provider_type='azure' THEN NULL ELSE i.provider_username END,CASE WHEN i.provider_type='azure' THEN i.provider_username END FROM repositories r JOIN repository_devices d ON d.repository_id=r.id AND d.device_id=?1 LEFT JOIN repository_snapshots s ON s.repository_id=r.id LEFT JOIN repository_identity ri ON ri.repository_id=r.id LEFT JOIN identities i ON i.id=ri.identity_id ORDER BY r.manual_order,r.display_name").map_err(|e| e.to_string())?;
             let rows = stmt
                 .query_map([&self.device_id], |row| {
                     let identity_id: Option<String> = row.get(16)?;
@@ -303,6 +314,7 @@ impl Database {
                             git_email: row.get(19).unwrap_or_default(),
                             color: None,
                             provider_username: row.get(20).ok(),
+                            azure_organization: row.get(21).ok(),
                             connected: false, connection_error: None,
                         }),
                         identity_mismatch: false,

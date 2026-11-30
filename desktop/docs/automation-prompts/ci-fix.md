@@ -1,6 +1,6 @@
 Resolve the detected CI failure without confusing a tag, execution worktree, source branch or integration destination.
 
-Verify the GitHub workflow run, run attempt, exact failed SHA, ref name and whether it is a branch or a tag. Fetch the exact commit if necessary, without moving local branches. Inspect failed-job logs first and classify the failure. For a source-code correction, reproduce at the failed commit in an isolated worktree; never modify the original worktree or substitute a clone.
+Verify the CI run with the hosting provider, the run attempt, the exact failed SHA, ref name and whether it is a branch or a tag. Fetch the exact commit if necessary, without moving local branches. Inspect failed-job logs first and classify the failure. For a source-code correction, reproduce at the failed commit in an isolated worktree; never modify the original worktree or substitute a clone.
 
 Before making a correction, establish the authorized integration target and distinguish ordinary branch failures from release/tag failures:
 - Ordinary persistent branch: the verified failed workflow's actual refs/heads/<branch> is sufficient authorization to correct that same branch when its configured publication remote and merge ref match the verified repository/remote branch. An absent cerberus.ciTarget or AGENTS.md policy is NOT a blocker for this case. Record the workflow, failed SHA, configured upstream, remote URL and current target tip as evidence. Never infer the target from the execution worktree's checkout. A newer target tip is normal: reproduce the exact failed SHA, retain the observed target tip, and let Review/Integrate verify/reconcile advancement without overwriting it.
@@ -15,7 +15,7 @@ For an ordinary branch failure, base the correction on the exact failed commit. 
 Create a uniquely named local correction/* branch and linked worktree. Before committing, record the verified integration contract in shared Git configuration:
 - branch.<correction>.cerberus-target = <verified local development branch>
 - branch.<correction>.cerberus-remote = <verified remote name>
-- branch.<correction>.cerberus-failed-run = <verified GitHub run URL>
+- branch.<correction>.cerberus-failed-run = <verified CI run URL>
 - branch.<correction>.cerberus-failed-commit = <full failed SHA>
 These are workflow-authorized integration metadata, not an upstream configuration. Verify the remote URL, target ref refs/heads/<target>, and target tip; retain them in the report. Do not invent or change an ordinary publication upstream.
 

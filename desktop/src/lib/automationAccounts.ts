@@ -14,7 +14,7 @@ export function automationAccount(repository:Repository,provider:Provider,profil
   }
   if(provider==='copilot'){
     const id=repository.identity?.id;
-    if(!id)return undefined;
+    if(!id||repository.identity?.azureOrganization)return undefined;
     const identity=identities.find(item=>item.id===id)||repository.identity;
     return {profile:{id,label:identity?.label||id,provider},route:'identity'};
   }

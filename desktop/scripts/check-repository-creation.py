@@ -60,7 +60,20 @@ script = r"""
  await choose('GitHub repository visibility','private');await openSelect('Identity');document.querySelector('.repo-config h2').dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));await wait(()=>!document.querySelector('[role="listbox"]'));setInput('Repository name','new-project');await choose('GitHub owner','example-org');await pause();const identities=await openSelect('Identity');assert(accounts.every(account=>identities.textContent.includes(account.label)),'Choosing an organization removed accounts');identities.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await pause();
  document.querySelector('.repo-config button[type="submit"]').click();await wait(()=>received);assert(received.githubCreate.private===true&&received.identityId===accounts[0].id&&received.canonicalRemote==='https://github.com/example-org/new-project.git','Creation request lost identity, visibility or organization');await wait(()=>!document.querySelector('.repo-config'));
  const row=await wait(()=>[...document.querySelectorAll('.repo-row')].find(row=>row.textContent.includes('New Project')));row.click();await wait(()=>row.querySelector('button.identity'));row.querySelector('button.identity').click();await wait(()=>document.querySelector('[aria-label="GitHub account"]'));const list=await openSelect('GitHub account');assert(accounts.every(account=>list.textContent.includes('@'+account.providerUsername)),'New project account assignment lost accounts after reload');
- window.__savedPromptCheck={passed:true,checks:'new remote defaults, generated destination, organization creation payload, identities without catalog matches, and creation dropdown zoom'};
+ list.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));
+ document.querySelector('[aria-label="Close account settings"]').click();
+ accounts.push({id:'azure-fixture',label:'Azure Fixture',azureOrganization:'azure-org',connected:true});
+ api.azureProjects=async id=>{assert(id==='azure-fixture','Incorrect Azure identity');return ['First Project','Second Project'];};
+ received=undefined;
+ document.querySelector('[aria-label="Add project"]').click();await wait(()=>document.querySelector('.chooser-actions'));
+ [...document.querySelectorAll('.chooser-actions button')].find(button=>button.textContent.includes('Create new project')).click();
+ await wait(()=>document.querySelector('.repo-config'));setInput('Display name','Azure Fixture Project');setInput('Local path','/tmp/fixture-azure-project');
+ await choose('Host type','azure');await wait(()=>document.querySelector('[aria-label="Azure project"]')?.textContent.includes('First Project'));
+ await choose('Azure project','Second Project');setInput('Repository name','App Repository');
+ await wait(()=>remoteInput().value==='https://dev.azure.com/azure-org/Second%20Project/_git/App%20Repository');
+ document.querySelector('.repo-config button[type="submit"]').click();
+ await wait(()=>received);assert(received.azureCreate&&received.identityId==='azure-fixture'&&received.hostType==='azure'&&received.canonicalRemote==='https://dev.azure.com/azure-org/Second%20Project/_git/App%20Repository','Azure creation request lost its destination or identity');
+ window.__savedPromptCheck={passed:true,checks:'new remote defaults, generated destination, GitHub and Azure creation payloads, identities without catalog matches, and creation dropdown zoom'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()
@@ -106,6 +119,6 @@ def loaded(webview,event):
 
 view.connect('load-changed',loaded)
 view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(35,lambda:(Gtk.main_quit(),False)[1])
+GLib.timeout_add_seconds(50,lambda:(Gtk.main_quit(),False)[1])
 Gtk.main()
 sys.exit(exit_code)

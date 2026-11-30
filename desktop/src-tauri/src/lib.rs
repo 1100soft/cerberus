@@ -33,6 +33,8 @@ mod claude_history;
 mod prompt_delivery;
 mod shell_automation;
 mod script_runtime;
+mod azure;
+pub use azure::cli_main as azure_cli_main;
 mod automation_logs;
 mod automation_history_cli;
 mod handoffs;
@@ -134,8 +136,8 @@ fn scan(git: &GitService, mut repository: Repository) -> Result<Repository, Stri
         let email = git
             .text(path, &["config", "--get", "user.email"])
             .unwrap_or_default();
-        repository.identity_mismatch = (!name.is_empty() && name != identity.git_name)
-            || (!email.is_empty() && email != identity.git_email);
+        repository.identity_mismatch = (!identity.git_name.is_empty() && !name.is_empty() && name != identity.git_name)
+            || (!identity.git_email.is_empty() && !email.is_empty() && email != identity.git_email);
     }
     if git.root(path).is_ok() {
         let origin = git.remote_url(path);
@@ -580,6 +582,49 @@ async fn link_repository_folder(expected_remote: String, path: String, repositor
 }
 
 #[tauri::command]
+async fn azure_connect(identity_id: Option<String>, organization: String, token: String, state: State<'_, AppState>) -> Result<Identity, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || azure::connect(&db, identity_id, &organization, &token)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn open_azure_token_settings(organization: String) -> Result<(), String> {
+    open_url::that(azure::token_settings_url(&organization)?.into()).map_err(|error| error.to_string())
+}
+
+#[tauri::command]
+async fn azure_disconnect(identity_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || azure::disconnect(&azure::find_identity(&db, &identity_id)?)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn azure_projects(identity_id: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || azure::projects(&db, &identity_id)).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn azure_repositories(state: State<'_, AppState>) -> Result<azure::Catalog, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { let catalog = azure::catalog(&db)?; catalog.assign_unambiguous_identities(&db)?; Ok(catalog) }).await.map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn clone_azure_repository(identity_id: String, remote: String, parent: String, state: State<'_, AppState>) -> Result<ImportResult, String> {
+    let db = state.db.clone();
+    let git = state.git.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let remote = azure::remote(&remote).ok_or("Choose an Azure Repos URL.")?;
+        azure::clone_repository(&db, &git, &identity_id, remote, Path::new(&parent))
+    }).await.map_err(|e| e.to_string())?
+}
+
+fn is_azure_repository(db: &db::Database, id: &str) -> Result<bool, String> {
+    Ok(db.list()?.into_iter().find(|repo| repo.id == id).and_then(|repo| repo.canonical_remote).is_some_and(|remote| azure::remote(&remote).is_some()))
+}
+
+#[tauri::command]
 async fn github_organizations(identity_id: String, state: State<'_, AppState>) -> Result<Vec<String>, String> {
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || github::organizations(&db, &identity_id)).await.map_err(|e| e.to_string())?
@@ -592,12 +637,18 @@ async fn github_repositories(state: State<'_, AppState>) -> Result<github::Catal
 #[tauri::command]
 async fn github_ci_runs(repository_id: String, state: State<'_, AppState>) -> Result<Vec<github::CiRun>, github::CiPollError> {
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || github::ci_runs(&db, &repository_id)).await.map_err(|e| github::CiPollError::from(e.to_string()))?
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_azure_repository(&db, &repository_id)? { azure::ci_runs(&db, &repository_id) }
+        else { github::ci_runs(&db, &repository_id) }
+    }).await.map_err(|e| github::CiPollError::from(e.to_string()))?
 }
 #[tauri::command]
 async fn github_repository_events(repository_id:String,state:State<'_,AppState>)->Result<Vec<github::RepositoryEvent>,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||github::repository_events(&db,&repository_id)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move || {
+        if is_azure_repository(&db, &repository_id)? { azure::repository_events(&db, &repository_id).map_err(|e| e.message) }
+        else { github::repository_events(&db, &repository_id) }
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn clone_github_repository(identity_id: String, full_name: String, parent: String, state: State<'_, AppState>) -> Result<ImportResult, String> {
@@ -772,7 +823,7 @@ async fn list_identities(state: State<'_,AppState>) -> Result<Vec<Identity>, Str
     let connected = std::thread::scope(|scope| {
         let checks = identities.iter().map(|identity| {
             let id = identity.id.clone();
-            scope.spawn(move || oauth::github_connection(&id))
+            scope.spawn(move || if identity.azure_organization.is_some() { azure::connection(identity) } else { oauth::github_connection(&id) })
         }).collect::<Vec<_>>();
         checks.into_iter().map(|check| check.join().unwrap_or((false,Some("Account verification failed; retry the check.".into())))).collect::<Vec<_>>()
     });
@@ -850,7 +901,11 @@ async fn assign_repository_identity(
                 .into_iter()
                 .find(|repo| repo.id == repository_id)
                 .and_then(|repo| repo.canonical_remote);
-            github::ensure_identity_access(&identity_id, remote.as_deref())?;
+            if let Some(azure_remote) = remote.as_deref().and_then(azure::remote) {
+                azure::check_access(&db, &identity_id, &azure_remote)?;
+            } else {
+                github::ensure_identity_access(&identity_id, remote.as_deref())?;
+            }
         }
         db.assign_identity(&repository_id, &identity_id)
     })
@@ -1181,7 +1236,7 @@ fn open_external_url(url: String) -> Result<(), String> {
 }
 
 fn permitted_external_url(url:&str)->bool{
-    permitted_github_url(url) || permitted_github_issue_url(url) || feedback::documentation_url(url) || matches!(url, "https://help.gnome.org/seahorse/keyring-unlock.html" | "https://docs.kde.org/stable_kf6/en/kwalletmanager/kwalletmanager/introduction.html" | "https://platform.openai.com/settings/organization/billing/" | "https://platform.openai.com/api-keys" | "https://cursor.com/dashboard" | "https://cursor.com/dashboard/spending" | "https://claude.ai/settings/usage" | "https://developers.openai.com/codex/cli/" | "https://cursor.com/docs/cli/installation" | "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli" | "https://code.claude.com/docs/en/setup")
+    azure::permitted_url(url) || permitted_github_url(url) || permitted_github_issue_url(url) || feedback::documentation_url(url) || matches!(url, "https://learn.microsoft.com/en-us/azure/devops/organizations/accounts/use-personal-access-tokens-to-authenticate" | "https://help.gnome.org/seahorse/keyring-unlock.html" | "https://docs.kde.org/stable_kf6/en/kwalletmanager/kwalletmanager/introduction.html" | "https://platform.openai.com/settings/organization/billing/" | "https://platform.openai.com/api-keys" | "https://cursor.com/dashboard" | "https://cursor.com/dashboard/spending" | "https://claude.ai/settings/usage" | "https://developers.openai.com/codex/cli/" | "https://cursor.com/docs/cli/installation" | "https://docs.github.com/en/copilot/how-tos/copilot-cli/set-up-copilot-cli/install-copilot-cli" | "https://code.claude.com/docs/en/setup")
 }
 
 #[cfg(test)]
@@ -1446,6 +1501,7 @@ pub fn run() {
             codex_update_thread,
             list_repositories, sync_repository_remotes,
             github_repositories,
+            azure_connect, open_azure_token_settings, azure_disconnect, azure_projects, azure_repositories, clone_azure_repository,
             github_organizations,
             github_ci_runs,
             github_repository_events,

@@ -235,7 +235,7 @@ impl Agents {
                 }
                 Ok(())
             });
-            if let Some(identity) = &repo.identity {
+            if let Some(identity) = repo.identity.as_ref().filter(|identity| !identity.git_name.is_empty() && !identity.git_email.is_empty()) {
                 command
                     .env("GIT_AUTHOR_NAME", &identity.git_name)
                     .env("GIT_COMMITTER_NAME", &identity.git_name)

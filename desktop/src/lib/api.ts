@@ -73,6 +73,16 @@ export const api = {
       { id: 104, name: "garden", fullName: "alex/garden", owner: "alex", private: false, htmlUrl: "https://github.com/alex/garden", defaultBranch: "main", identityId: "personal" }
     ], warnings: [] };
   },
+  async azureRepositories():Promise<GithubCatalog>{return inTauri()?invoke('azure_repositories'):{repositories:[],warnings:[]};},
+  async azureProjects(identityId:string):Promise<string[]>{return inTauri()?invoke('azure_projects',{identityId}):[];},
+  async connectAzure(organization:string,token:string,identityId?:string):Promise<Identity>{
+    return invoke('azure_connect',{organization,token,identityId:identityId||null});
+  },
+  async openAzureTokenSettings(organization:string):Promise<void>{return invoke('open_azure_token_settings',{organization});},
+  async disconnectAzure(identityId:string):Promise<void>{return invoke('azure_disconnect',{identityId});},
+  async cloneAzureRepository(identityId:string,remote:string,parent:string):Promise<ImportResult>{
+    return invoke('clone_azure_repository',{identityId,remote,parent});
+  },
   async githubCiRuns(repositoryId:string):Promise<GithubCiRun[]> {
     if(inTauri())return invoke('github_ci_runs',{repositoryId});
     return [];

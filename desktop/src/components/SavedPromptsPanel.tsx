@@ -28,7 +28,7 @@ import { automationAccount } from '../lib/automationAccounts';
 import { sendAgentMessage, stopAgentChat, getAgentChat, waitForAgentChat } from '../lib/agentChats';
 import { api } from '../lib/api';
 import { useChatgptCapabilities } from '../lib/chatgptCapabilities';
-import { isGithubRemote } from '../lib/repositories';
+import { supportsHostedAutomation } from '../lib/repositories';
 import { useUndoableText } from '../lib/useUndoableText';
 import type { AgentProfile } from '../lib/agentChats';
 import type { Provider } from '../lib/conversationCache';
@@ -148,7 +148,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const selectedModel=capabilities.data?.models.find(item=>item.model===effectiveModel);
   const missing=kind==='prompt'&&!editingJob?.architectureRole&&!editingJob?.architectureReview?targets.filter(id=>!routes[id]):[];
   const githubTrigger=allConditions.some(condition=>condition==='ciPass'||condition==='ciFail'||condition==='push'||condition==='pullRequest');
-  const ciMissing=githubTrigger?localRepositories.filter(item=>targets.includes(item.id)&&(!isGithubRemote(item.canonicalRemote)||!item.identity?.providerUsername)):[];
+  const ciMissing=githubTrigger?localRepositories.filter(item=>targets.includes(item.id)&&!supportsHostedAutomation(item)):[];
   const draftAccount=(item:Repository)=>automationAccount(item,draftProvider,profiles,chatgptSettings,external,identities);
   const draftScope=!manualOnly?localRepositories.filter(item=>targets.includes(item.id)):localRepositories;
   const autoDraftRepository=draftScope.find(item=>draftAccount(item));
@@ -166,7 +166,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const groupKey=priorityRows.map(row=>row.id).sort().join(':');
   const priorityError=emailPeers.length>0&&priorityRows.some(row=>row.emailPriority===undefined)&&confirmedPriorityGroup!==groupKey;
   const emailError=hasCondition('feedback')&&!validEmailRecipient(emailRecipient.trim())?'Enter one valid recipient address.':priorityError?'Confirm priorities for overlapping automations.':'';
-  const invalidReason=emailError||(hasCondition('feedback')&&(/[\r\n\0]/.test(feedbackFolder))?'Enter a email folder.':'')||inputDefinitionsError(manualInputs)||(new Set(emitsHandoffs.map(value=>emittedHandoff(value).name)).size!==emitsHandoffs.length?'List each outgoing handoff name only once.':kind==='notification'&&emitsHandoffs.some(value=>emittedHandoff(value).conditional)?'Conditional handoffs need an Agent or Script action.':(conditionEmpty||otherSets.some(set=>!set.length))?'Add a condition to every set.':!manualOnly&&!targets.length?'Select at least one project.':!name.trim()?'Name this automation.':!prompt.trim()?(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.'):!manualOnly&&!validCommitBranchPatterns(commitBranch)?'Enter valid branch patterns separated by commas.':hasCondition('handoff')&&!validHandoffName(handoffName.trim())?'Enter a valid handoff name.':hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':emitsHandoffs.some(value=>!validEmittedHandoff(value))?'Enter valid outgoing handoff names.':kind==='shell'&&new Set(emitsHandoffs.map(value=>emittedHandoff(value).name.replace(/-/g,'_'))).size!==emitsHandoffs.length?'Outgoing handoff names must have distinct shell variables.':ciMissing.length?'GitHub conditions need projects with assigned GitHub identities.':!manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
+  const invalidReason=emailError||(hasCondition('feedback')&&(/[\r\n\0]/.test(feedbackFolder))?'Enter a email folder.':'')||inputDefinitionsError(manualInputs)||(new Set(emitsHandoffs.map(value=>emittedHandoff(value).name)).size!==emitsHandoffs.length?'List each outgoing handoff name only once.':kind==='notification'&&emitsHandoffs.some(value=>emittedHandoff(value).conditional)?'Conditional handoffs need an Agent or Script action.':(conditionEmpty||otherSets.some(set=>!set.length))?'Add a condition to every set.':!manualOnly&&!targets.length?'Select at least one project.':!name.trim()?'Name this automation.':!prompt.trim()?(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.'):!manualOnly&&!validCommitBranchPatterns(commitBranch)?'Enter valid branch patterns separated by commas.':hasCondition('handoff')&&!validHandoffName(handoffName.trim())?'Enter a valid handoff name.':hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':emitsHandoffs.some(value=>!validEmittedHandoff(value))?'Enter valid outgoing handoff names.':kind==='shell'&&new Set(emitsHandoffs.map(value=>emittedHandoff(value).name.replace(/-/g,'_'))).size!==emitsHandoffs.length?'Outgoing handoff names must have distinct shell variables.':ciMissing.length?'Repository events and CI need a GitHub or Azure DevOps identity for each selected project.':!manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
   const savedPairWarnings=handoffPairWarnings(jobs,localRepositories);
   const reorderCards=useCardReorder(jobs.map(job=>job.id),ids=>{try{reorderSavedPrompts(ids);setNotice('');}catch(error){setNotice(`Could not reorder automations: ${String(error)}`);}});
   void revision;
@@ -222,7 +222,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
     if(hasCondition('handoff')&&!validHandoffName(handoffName.trim())){setNotice('Enter a handoff name using letters, numbers, hyphens, or underscores.');return;}
     if(emitsHandoffs.some(name=>!validEmittedHandoff(name))){setNotice('Use letters, numbers, hyphens, or underscores; enclose optional names in parentheses.');return;}
     if(kind==='shell'&&new Set(emitsHandoffs.map(name=>emittedHandoff(name).name.replace(/-/g,'_'))).size!==emitsHandoffs.length){setNotice('These handoff names would share the same environment variable. Use distinct names.');return;}
-    if(ciMissing.length){setNotice('GitHub conditions need projects with assigned GitHub identities.');return;}
+    if(ciMissing.length){setNotice('Repository events and CI need a GitHub or Azure DevOps identity for each selected project.');return;}
     if(!manualOnly&&missing.length){setNotice(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`);return;}
     const duration=Math.max(1,Math.min(10080,Math.floor(minutes)||60));
     if(hasCondition('handoff')&&!validHandoffVariables){setNotice('Enter valid flag names separated by commas.');return;}

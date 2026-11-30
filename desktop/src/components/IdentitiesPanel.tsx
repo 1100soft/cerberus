@@ -1,3 +1,4 @@
+import { AzureIdentityDialog } from './AzureIdentityDialog';
 import { CopyButton } from './CopyButton';
 import { IdentityCard, IdentityOrderContext } from './IdentityCard';
 import { useCardReorder } from '../lib/cardReorder';
@@ -200,21 +201,32 @@ export function IdentitiesPanel({ identities, inferredOwner, pendingRepositoryId
     return () => { window.removeEventListener("keydown", onKey); previousFocus?.focus(); };
   }, [showHelp]);
 
+  const [azureDialog,setAzureDialog]=useState<Identity | true>();
+  async function disconnectAzure(identity:Identity) {
+    setBusyId(identity.id);
+    try { await api.disconnectAzure(identity.id); await onChanged(); }
+    catch (failure) { setMessage(String(failure)); }
+    finally { setBusyId(undefined); }
+  }
   return <section className="identities-page">
     <header>
       <div><p>Workspace</p><h1>Your identities</h1></div>
       <div className="header-actions">
         <button type="button" onClick={() => setShowHelp(true)}><HelpCircle size={17} />How it works</button>
-        <IdentitySignIn onExternalLogin={externalLogin} github={{onClick: () => { void connectBrowser(); }, disabled: !statusReady || !status.browserSignIn || !!flow, message: !statusReady ? 'Checking sign-in availability…' : !status.browserSignIn ? 'GitHub sign-in is unavailable because this build has no product OAuth client ID.' : undefined}} />
+        <IdentitySignIn azure={{onClick:()=>setAzureDialog(true),disabled:!inTauri()}} onExternalLogin={externalLogin} github={{onClick: () => { void connectBrowser(); }, disabled: !statusReady || !status.browserSignIn || !!flow, message: !statusReady ? 'Checking sign-in availability…' : !status.browserSignIn ? 'GitHub sign-in is unavailable because this build has no product OAuth client ID.' : undefined}} />
       </div>
     </header>
     {reconnectWarning && <p className="oauth-message" role="alert">{reconnectWarning}</p>}
     <IdentityOrderContext.Provider value={{reorder:reorderCards,position:id=>orderedCardIds.indexOf(id)}}><div className="identity-list"><ChatgptIdentityCards/><ExternalIdentityCards startLogin={startExternalLogin}/>
       {identities.map((identity) => {
         const connectedAccount = identity.connected !== false;
+        if(identity.azureOrganization)return <IdentityCard key={identity.id} icon={<ProviderIdentityBadge provider="azure" id={identity.id} label={identity.label}/>} label={identity.label}
+          detail={`Azure DevOps${identity.gitEmail?` · ${identity.gitEmail}`:''}${identity.connectionError?` · ${identity.connectionError}`:''}`} initialsId={identity.id}
+          connected={connectedAccount} busy={busyId===identity.id} onConnect={()=>setAzureDialog(identity)} onDisconnect={()=>void disconnectAzure(identity)}/>;
         return <IdentityCard key={identity.id} icon={<ProviderIdentityBadge provider="github" id={identity.id} label={identity.label}/>} label={identity.label} detail={`${identity.providerUsername ? `@${identity.providerUsername} · ` : ""}${identity.gitEmail}`} initialsId={identity.id} connected={connectedAccount} connectionError={identity.connectionError} onRetry={()=>void onChanged().catch(error=>setMessage(String(error)))} busy={busyId === identity.id || !!flow} onConnect={()=>reconnect(identity)} onDisconnect={()=>void disconnect(identity)}><GithubUsage identity={identity}/></IdentityCard>;
       })}
     </div></IdentityOrderContext.Provider>
+    {azureDialog&&<AzureIdentityDialog identity={azureDialog===true?undefined:azureDialog} onClose={()=>setAzureDialog(undefined)} onChanged={onChanged}/>}
     <ChatgptSettings/>
     {flow && <GithubDeviceDialog flow={flow} onCancel={() => { authAttempt.current++; reconnecting.current = undefined; setFlow(undefined); setMessage('GitHub sign-in was cancelled.'); }} />}
     {message && <p className="oauth-message" role="status">{message}</p>}

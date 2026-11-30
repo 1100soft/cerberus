@@ -22,7 +22,7 @@ import {validateWorkflowProposal} from './automationConfigValidation';
 import {architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { automationAccount } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
-import { isGithubRemote } from './repositories';
+import { supportsHostedAutomation } from './repositories';
 import { repositoryHistoryWorking } from './conversationCache';
 import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
 import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
@@ -385,7 +385,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       }
       addAutomationNotice({automationId:id,repositoryId,title:`${job.title} started`,message:repositoryLabel,status:'started'});
       const outgoing:Record<string,string>={};
-      const ciContext=ciRun?`GitHub Actions ${ciRun.conclusion==='success'?'passed':'failed'}: ${ciRun.name}. Ref name: ${ciRun.headBranch||'unknown'} (may be a branch or tag; verify its type and do not infer an integration target from it). Commit: ${ciRun.headSha}. Run: ${ciRun.htmlUrl}.\n\n`:'';
+      const ciContext=ciRun?`${ciRun.htmlUrl.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub Actions'} ${ciRun.conclusion==='success'?'passed':'failed'}: ${ciRun.name}. Ref name: ${ciRun.headBranch||'unknown'} (may be a branch or tag; verify its type and do not infer an integration target from it). Commit: ${ciRun.headSha}. Run: ${ciRun.htmlUrl}.\n\n`:'';
       let stdout='',stderr='',response='',activity='',result='',failure='',agentStarted=false;
       const retryContext:AutomationRetry={feedback:mail,inputValues,job:{...job,...(executionRuntime?{scriptRuntime:executionRuntime}:{})},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions};
       let agentChatId:string|undefined;
@@ -713,19 +713,19 @@ export function recordAutomationGithubEvents(repositoryId:string,events:GithubRe
     }
   }
   githubEventSeen[repositoryId]=[...seen].slice(-200);
-  try{localStorage.setItem(githubEventKey,JSON.stringify(githubEventSeen));}catch(error){console.warn('Could not remember GitHub events:',error);}
+  try{localStorage.setItem(githubEventKey,JSON.stringify(githubEventSeen));}catch(error){console.warn('Could not remember repository events:',error);}
 }
 async function pollGithubEvents(){
   if(checkingGithubEvents||!jobs.some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')))return;
   checkingGithubEvents=true;
   try{
-    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath);
+    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo));
     for(const repo of repositories){
       if(!jobs.some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')&&scopedTo(job,repo.id)))continue;
       try{recordAutomationGithubEvents(repo.id,await api.githubRepositoryEvents(repo.id));}
-      catch(error){console.warn(`GitHub events for ${repo.displayName}:`,error);}
+      catch(error){console.warn(`Repository events for ${repo.displayName}:`,error);}
     }
-  }catch(error){console.warn('Could not list projects for GitHub events:',error);}
+  }catch(error){console.warn('Could not list projects for repository events:',error);}
   finally{checkingGithubEvents=false;}
 }
 type CiPollFailure={kind:string;message:string;retryAfterSeconds?:number|null};
@@ -744,7 +744,7 @@ export async function pollAutomationCi(now?:number){
   if(!ciJobs.length){ciPollHealth.clear();ciOutageNotified=false;return;}
   checkingCi=true;
   try{
-    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&isGithubRemote(repo.canonicalRemote)&&repo.identity?.providerUsername&&ciJobs.some(job=>job.includeFutureRepositories||(job.repositoryIds?.length?job.repositoryIds:[job.repositoryId]).includes(repo.id)));
+    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo)&&ciJobs.some(job=>job.includeFutureRepositories||(job.repositoryIds?.length?job.repositoryIds:[job.repositoryId]).includes(repo.id)));
     const ids=new Set(repositories.map(repo=>repo.id));
     for(const id of ciPollHealth.keys())if(!ids.has(id))ciPollHealth.delete(id);
     // A slow or inaccessible repository must not block checks for every other repository.
@@ -768,12 +768,12 @@ export async function pollAutomationCi(now?:number){
     const persistent=outages.filter(repo=>ciPollHealth.get(repo.id)!.failures>=3);
     if(persistent.length&&!ciOutageNotified){
       ciOutageNotified=true;
-      addAutomationNotice({automationId:'ci-monitor',title:'CI checks delayed',message:`GitHub monitoring is delayed for ${persistent.map(repo=>repo.displayName).join(', ')}. This is a monitoring problem, not a failed workflow. Checks retry automatically. ${ciPollHealth.get(persistent[0].id)!.error.message}`,status:'message'});
+      addAutomationNotice({automationId:'ci-monitor',title:'CI checks delayed',message:`CI monitoring is delayed for ${persistent.map(repo=>repo.displayName).join(', ')}. This is a monitoring problem, not a failed workflow. Checks retry automatically. ${ciPollHealth.get(persistent[0].id)!.error.message}`,status:'message'});
     }
     const denied=repositories.filter(repo=>{const health=ciPollHealth.get(repo.id);return health&&!transientCiError(health.error)&&!health.notified;});
     if(denied.length){
       for(const repo of denied)ciPollHealth.get(repo.id)!.notified=true;
-      addAutomationNotice({automationId:'ci-monitor',...ciAccessNotice(denied.map(repo=>({repository:repo.displayName,message:ciPollHealth.get(repo.id)!.error.message}))),status:'message'});
+      addAutomationNotice({automationId:'ci-monitor',...ciAccessNotice(denied.map(repo=>({repository:repo.displayName,provider:repo.identity?.azureOrganization?'Azure DevOps':'GitHub',message:ciPollHealth.get(repo.id)!.error.message}))),status:'message'});
     }
   }catch(error){console.warn('Could not list projects for CI monitoring:',error);}
   finally{checkingCi=false;}

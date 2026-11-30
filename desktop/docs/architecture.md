@@ -4,12 +4,21 @@ The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-t
 
 ## Data flow
 
-1. Rust lists local projects from SQLite and GitHub repositories through the assigned GitHub identity. `lib/repositories.ts` merges these into the visible project list.
+1. Rust lists local projects from SQLite and discovers hosted repositories through the GitHub and Azure DevOps adapters. `lib/repositories.ts` merges these into the visible project list.
 2. `components/RepositoryCard.tsx` renders project status, assigned provider badges, and available agent activity. Local app-run status comes from `lib/agentChats.ts`; loaded provider status comes from `lib/conversationCache.ts`.
 3. `components/CodexHistory.tsx` requests only enabled providers. `lib/conversationCache.ts` caches thread lists and messages, deduplicates requests, and refreshes the selected project on focus and a timer. `lib/conversationDisplay.ts` folds consecutive assistant updates under one final response; `components/AgentActivity.tsx` opens all updates with one disclosure.
-4. `components/IdentitiesPanel.tsx` renders GitHub identities and provider identity cards. `components/IdentitySignIn.tsx` is the single sign-in control used there and in the Agent header. Account initials are chosen and persisted by `lib/identityInitials.ts`, with the editor in `components/IdentityCard.tsx`.
+4. `components/IdentitiesPanel.tsx` renders connected hosting and agent identity cards. `components/IdentitySignIn.tsx` is the single sign-in control used there and in the Agent header. Account initials are chosen and persisted by `lib/identityInitials.ts`, with the editor in `components/IdentityCard.tsx`.
 5. UI colors should refer to `src/palette.css`. Dropdowns must use `components/Select.tsx` as specified in `AGENTS.md`.
 6. `lib/savedPrompts.ts` stores automation jobs and checks due triggers while the app is running. Agent jobs start new in-app conversations per selected project; shell jobs run scripts through `shell_automation.rs`. Older fixed Git jobs remain runnable, and exact-session jobs are disabled migration candidates. See [automation](saved-prompts.md) for recovery behavior.
+
+## Organizing provider actions
+
+Use the shared **Add identity** menu for connection actions. Keep the header
+stable as providers are added. Put reconnect, disconnect, and other
+account-specific actions on each identity card. Show a provider where its
+account is useful. Azure DevOps belongs in the Identities menu because it
+connects repository hosting. The Agent header uses the same chooser with
+its agent-related actions.
 
 ## Provider capabilities
 

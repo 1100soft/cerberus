@@ -9,6 +9,8 @@ pub struct Identity {
     pub git_email: String,
     pub color: Option<String>,
     pub provider_username: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub azure_organization: Option<String>,
     #[serde(default)]
     pub connected: bool,
     #[serde(default)]
@@ -74,6 +76,7 @@ pub struct GithubCreate { pub private:bool }
 #[serde(rename_all = "camelCase")]
 pub struct RepositoryUpdate {
     #[serde(default)] pub github_create:Option<GithubCreate>,
+    #[serde(default)] pub azure_create: bool,
     pub display_name: String,
     pub local_path: String,
     pub canonical_remote: Option<String>,

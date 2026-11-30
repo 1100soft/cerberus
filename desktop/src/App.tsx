@@ -173,11 +173,16 @@ export function App() {
     const generation = ++catalogGeneration.current;
     setSyncingGithub(true);
     try {
-      const catalog = await api.githubRepositories();
+      const [github, azure] = await Promise.allSettled([api.githubRepositories(), api.azureRepositories()]);
+      const providers = [{result:github, provider:'github'}, {result:azure, provider:'azure'}];
+      const catalogs = providers.flatMap(({result}) => result.status === 'fulfilled' && result.value ? [result.value] : []);
+      const catalog = {repositories:catalogs.flatMap(item=>item.repositories),warnings:catalogs.flatMap(item=>item.warnings),
+        failedIdentityIds:catalogs.flatMap(item=>item.failedIdentityIds||[])};
+      for (const {result, provider} of providers) if (result.status === 'rejected') catalog.warnings.push(`${provider}: ${String(result.reason)}`);
       const refreshed = await api.repositories();
       if (generation !== catalogGeneration.current) return;
       setRepositories(refreshed);
-      setGithubRepositories(current => [...current.filter(repo => catalog.failedIdentityIds?.includes(repo.identityId)), ...catalog.repositories]); setGithubWarnings(catalog.warnings);
+      setGithubRepositories(current => [...current.filter(repo => catalog.failedIdentityIds.includes(repo.identityId) || providers.some(({result,provider})=>result.status==='rejected'&&provider===(repo.provider||'github'))), ...catalog.repositories]); setGithubWarnings(catalog.warnings);
       setGithubReady(true); lastCatalogSync.current = Date.now();
     } catch (error) { if (generation === catalogGeneration.current) setGithubWarnings([String(error)]); }
     finally {
@@ -342,7 +347,7 @@ export function App() {
       if (name === 'locate') {
         const path = await api.selectRepositoryDirectory(`Link existing checkout for ${repo.displayName}`);
         if (!path) return;
-        const result = await api.linkRepositoryFolder(repo.canonicalRemote || '', path, repo.id.startsWith('github:') ? undefined : repo.id);
+        const result = await api.linkRepositoryFolder(repo.canonicalRemote || '', path, !repo.localPath && repo.github ? undefined : repo.id);
         setRepositories(await api.repositories());
         selectControl(result.repository.id, 0, false, [...visible, result.repository]);
         setNotice(`Linked existing checkout for ${repo.displayName}`);
@@ -352,7 +357,9 @@ export function App() {
         const parent = await api.selectRepositoryDirectory(`Clone ${repo.github.fullName} — choose its parent folder`);
         if (!parent) return;
         setNotice(`Cloning ${repo.github.fullName} into ${parent}…`);
-        const result = await api.cloneGithubRepository(repo.github.identityId, repo.github.fullName, parent);
+        const result = repo.github.provider === 'azure'
+          ? await api.cloneAzureRepository(repo.github.identityId, repo.github.htmlUrl, parent)
+          : await api.cloneGithubRepository(repo.github.identityId, repo.github.fullName, parent);
         setRepositories(items => [...items.filter(item => item.id !== result.repository.id && !(item.id === repo.id && !isLocal(item))), result.repository]);
         selectControl(result.repository.id, 0, false, [...visible, result.repository]);
         setNotice(`Cloned ${repo.github.fullName}`);
@@ -509,7 +516,7 @@ export function App() {
         <Select className={`toolbar-icon sort-trigger ${listFilters.sort !== "manual" ? "armed" : ""}`} triggerContent={<ArrowDownWideNarrow size={16} />} label="Sort projects" title="Sort projects. Last updated uses local commit time or GitHub’s last push, with uncommitted work first." value={listFilters.sort} onChange={sort => setListFilters(current => ({ ...current, sort }))} options={[{ value: 'manual', label: 'Manual order' }, { value: 'name', label: 'Name A–Z' }, { value: 'updated', label: 'Last updated' }, { value: 'changes', label: 'Most changes' }, { value: 'owner', label: 'Owner A–Z' }]} />
         <button type="button" className="toolbar-icon" aria-label="Add project" title="Add a local project that GitHub did not list" onClick={() => setAddRepo("choose")}><Plus size={16} /></button>
       </section>
-      <div className="summary">{notice && <div className="app-notice" role="status">{notice}<button aria-label="Dismiss notification" onClick={() => setNotice('')}>×</button></div>}<span><b>{visible.length}</b> projects</span><span><i className="ok" />{repositories.filter(isLocal).length} local</span><span><i className="warn" />{repositories.filter(repo => !isLocal(repo)).length} without a linked folder</span>{syncingGithub && <span>Updating GitHub…</span>}{githubWarnings.length > 0 && <span className="github-warning" role="status" title={githubWarnings.join("\n")}>{githubWarnings.join(" ")}</span>}</div>
+      <div className="summary">{notice && <div className="app-notice" role="status">{notice}<button aria-label="Dismiss notification" onClick={() => setNotice('')}>×</button></div>}<span><b>{visible.length}</b> projects</span><span><i className="ok" />{repositories.filter(isLocal).length} local</span><span><i className="warn" />{repositories.filter(repo => !isLocal(repo)).length} without a linked folder</span>{syncingGithub && <span>Updating hosted projects…</span>}{githubWarnings.length > 0 && <span className="github-warning" role="status" title={githubWarnings.join("\n")}>{githubWarnings.join(" ")}</span>}</div>
       <div className="repository-workspace">
       <div className="repository-list-column">
       <section className="repo-grid" tabIndex={-1}>

@@ -2,8 +2,41 @@ import { repositoryActionKeys } from './shortcuts';
 import type { GithubRepository, Identity, Repository } from "../types";
 
 export const isLocal = (repo: Repository) => repo.localPresent ?? !!repo.localPath;
+export function azureRemote(remote?: string) {
+  if (!remote) return;
+  try {
+    const value = remote.replace(/^git@ssh\.dev\.azure\.com:/, 'ssh://git@ssh.dev.azure.com/');
+    const url = new URL(value);
+    if (url.password || url.port || url.search || url.hash) return;
+    const parts = url.pathname.slice(1).replace(/\/$/, '').split('/').map(decodeURIComponent);
+    let fields: string[] | undefined;
+    if (url.protocol === 'https:' && url.hostname === 'dev.azure.com' && parts.length === 4 && parts[2] === '_git') {
+      fields = [parts[0], parts[1], parts[3]];
+    } else if (url.protocol === 'ssh:' && url.hostname === 'ssh.dev.azure.com' && parts.length === 4 && parts[0] === 'v3') {
+      fields = parts.slice(1);
+    } else if (url.protocol === 'https:' && url.hostname.endsWith('.visualstudio.com') && parts.length === 3 && parts[1] === '_git') {
+      fields = [url.hostname.slice(0, -'.visualstudio.com'.length), parts[0], parts[2]];
+    }
+    if (!fields || !/^[a-z0-9-]{1,100}$/i.test(fields[0])) return;
+    if (fields.slice(1).some(part => !part.trim() || part.length > 256 || part === '.' || part === '..' || /[\\/\x00-\x1f\x7f]/.test(part))) return;
+    return {organization:fields[0].toLowerCase(), project:fields[1], repository:fields[2]};
+  } catch { return; }
+}
+
+export function azureRemoteUrl(organization: string, project: string, repository: string) {
+  return `https://dev.azure.com/${encodeURIComponent(organization)}/${encodeURIComponent(project)}/_git/${encodeURIComponent(repository)}`;
+}
+
+export function supportsHostedAutomation(repo: Pick<Repository,'canonicalRemote'|'identity'>) {
+  const azure = azureRemote(repo.canonicalRemote);
+  return azure ? repo.identity?.azureOrganization === azure.organization
+    : isGithubRemote(repo.canonicalRemote) && !!repo.identity?.providerUsername;
+}
+
 export function remoteKey(remote?: string): string | undefined {
   if (!remote) return undefined;
+  const azure = azureRemote(remote);
+  if (azure) return azureRemoteUrl(azure.organization, azure.project, azure.repository).slice('https://'.length).toLowerCase();
   const value = remote.replace(/^git@([^:]+):/, 'https://$1/').replace(/^ssh:\/\/git@/, 'https://');
   try {
     const url = new URL(value);
@@ -35,8 +68,8 @@ export function mergeRepositories(local: Repository[], remote: GithubRepository[
   const known = new Set(local.map(repo => remoteKey(repo.canonicalRemote)));
   for (const [key, github] of catalog) {
     if (known.has(key)) continue;
-    output.push({ id: `github:${github.id}`, displayName: github.name, localPath: '', localPresent: false,
-      canonicalRemote: github.htmlUrl, hostType: 'github', defaultBranch: github.defaultBranch,
+    output.push({ id: `${github.provider || 'github'}:${github.id}`, displayName: github.name, localPath: '', localPresent: false,
+      canonicalRemote: github.htmlUrl, hostType: github.provider || 'github', defaultBranch: github.defaultBranch,
       detached: false, stagedCount: 0, modifiedCount: 0, untrackedCount: 0, ahead: 0, behind: 0,
       identityMismatch: false, tags: [], manualOrder: output.length, github, accessibleIdentityIds: access.get(key) ?? [] });
   }
@@ -46,7 +79,10 @@ export function isGithubRemote(remote?: string): boolean {
   return !!remoteKey(remote)?.startsWith('github.com/');
 }
 export function identitiesWithRepositoryAccess(identities: Identity[], repo: { canonicalRemote?: string; github?: GithubRepository; accessibleIdentityIds?: string[]; identity?: Identity }, catalog?: GithubRepository[]): Identity[] {
-  if (!isGithubRemote(repo.canonicalRemote || repo.github?.htmlUrl)) return identities;
+  const remote = repo.canonicalRemote || repo.github?.htmlUrl;
+  const azure = azureRemote(remote);
+  if (azure) return identities.filter(identity => identity.azureOrganization === azure.organization);
+  if (!isGithubRemote(remote)) return identities;
   if (!catalog) return identities.filter(identity => identity.providerUsername);
   const key = remoteKey(repo.canonicalRemote || repo.github?.htmlUrl);
   const allowed = new Set([
@@ -62,7 +98,7 @@ export function repositoryControls(repo: Repository): RepositoryControl[] {
     { id: 'identity', label: 'Assign account', key: repositoryActionKeys.identity },
     { id: 'editor', label: 'Open in VS Code', key: repositoryActionKeys.editor },
     { id: 'cursor', label: 'Open in Cursor', key: repositoryActionKeys.cursor },
-  ] : [{ id: 'locate', label: 'Link existing folder', key: repositoryActionKeys.locate }, ...(repo.github ? [{ id: 'clone', label: 'Clone from GitHub', key: repositoryActionKeys.clone }] : [])];
+  ] : [{ id: 'locate', label: 'Link existing folder', key: repositoryActionKeys.locate }, ...(repo.github ? [{ id: 'clone', label: repo.hostType === 'azure' ? 'Clone from Azure DevOps' : 'Clone from GitHub', key: repositoryActionKeys.clone }] : [])];
   if (repo.canonicalRemote) controls.push({ id: 'hosted', label: 'Open remote repository', key: repositoryActionKeys.hosted });
   if (isLocal(repo)) controls.push({ id: 'configure', label: 'Configure project', key: repositoryActionKeys.configure });
   return controls;

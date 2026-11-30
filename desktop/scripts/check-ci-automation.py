@@ -171,6 +171,17 @@ script = r"""
  await automation.pollAutomationCi(healthNow+1900000);
  assert(monitorNotices().length===noticesAfterAccess,'Repeated account failure spammed another alert');
  automation.savePrompt({...automation.savedPrompts().find(job=>job.id===healthId),enabled:false});
+ window.__ciStage='Azure organization and CI scoping';
+ const azureRepo={...repos[0],id:'azure',canonicalRemote:'https://dev.azure.com/organization/project/_git/repo',identity:{id:'azure-account',azureOrganization:'organization'}};
+ api.repositories=async()=>[azureRepo,{...azureRepo,id:'other-organization',identity:{id:'wrong-account',azureOrganization:'other'}}];
+ automation.savePrompt({...base,id:'azure-ci',title:'Azure pipeline failure',trigger:'ciFail',includeFutureRepositories:true});
+ const azureChecks=[],beforeAzure=calls.length,azureUrl='https://dev.azure.com/organization/project/_build/results?buildId=2001';
+ api.githubCiRuns=async repo=>{azureChecks.push(repo);return [{...run(2001,'failure',1,new Date().toISOString()),htmlUrl:azureUrl}];};
+ await automation.pollAutomationCi(healthNow+2000000);
+ await wait(()=>calls.length===beforeAzure+1);
+ assert(azureChecks.includes('azure')&&!azureChecks.includes('other-organization'),'Azure polling crossed the assigned organization');
+ assert(calls.at(-1).repo==='azure'&&calls.at(-1).context.CERBERUS_CI_RUN_URL===azureUrl,'Azure failure did not deliver the correct repository context');
+ automation.savePrompt({...automation.savedPrompts().find(job=>job.id==='azure-ci'),enabled:false});
  window.__ciStage='list scrolling';
  for(let i=0;i<30;i++)automation.savePrompt({...base,id:'scroll-'+i,title:'Scroll '+i,trigger:'manual',enabled:false});
  await pause();
