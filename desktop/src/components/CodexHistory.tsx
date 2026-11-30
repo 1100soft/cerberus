@@ -23,7 +23,8 @@ import { authoredPromptText, checkpointMessages, conversationMessages, foldInter
 import { ConversationContextMenu } from './ConversationContextMenu';
 import { matchingHistoryThread } from '../lib/conversationIdentity';
 import { api } from '../lib/api';
-import { useAgentChats, renameAgentChat, archiveAgentChat, type AgentChat } from '../lib/agentChats';
+import { conversationFromLog } from '../lib/conversationRecovery';
+import { loadSavedAgentConversation, restoreAgentConversation, useAgentChats, renameAgentChat, archiveAgentChat, type AgentChat } from '../lib/agentChats';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { cursorDisplayText } from "../lib/conversationText";
@@ -74,6 +75,28 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const chats = useAgentChats(active).filter(chat => chat.repositoryId === repository.id);
   const listedChats = chats.filter(chat => enabled.includes(chat.profile.provider as Provider) && !chat.originKey && !!chat.archived === archived);
   const activity=useRepositoryActivity(repository.id,revision,active);
+  const missingRunChats=[...new Map(activity.runs
+    .filter(run=>run.kind==='agent'&&run.automationId!=='conversation'&&run.conversationId&&!chats.some(chat=>chat.id===run.conversationId))
+    .slice(0,8).map(run=>[run.conversationId!,run])).values()];
+  const missingChatKey=missingRunChats.map(run=>`${run.conversationId}:${run.status}`).join(',');
+  useEffect(()=>{
+    if(!active)return;
+    let stopped=false;
+    void (async()=>{
+      for(const run of missingRunChats){
+        if(stopped)return;
+        const saved=await loadSavedAgentConversation(repository.id,run.conversationId!).catch(()=>undefined);
+        if(saved||stopped||run.status==='running')continue;
+        try{
+          const log=await api.readAutomationLog(run.automationId,repository.id,run.runId);
+          if(!stopped&&log.conversation?.id===run.conversationId&&log.conversation?.profile){
+            restoreAgentConversation(conversationFromLog(log,log.conversation.profile,run.title||'Automation run'));
+          }
+        }catch{/* Keep the original run link available if its transcript cannot be recovered. */}
+      }
+    })();
+    return()=>{stopped=true;};
+  },[active,repository.id,revision,missingChatKey]);
   const scriptRuns=scripts&&!archived?activity.runs.filter(run=>run.kind==='shell'):[];
   const enabledKey = enabled.join(",");
   const [contextMenu,setContextMenu]=useState<{x:number;y:number;chat?:AgentChat;thread?:Thread}>();

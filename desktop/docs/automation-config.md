@@ -114,6 +114,10 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
+Architect Review gets the exact parent-to-commit diff as read-only evidence.
+The scheduler requires a single final verdict before issuing a delivery
+handoff. Conflicting verdicts or missing evidence block delivery.
+
 For an **On commit** trigger, open its settings and choose **Commit filter**.
 All commits is the default. The other options use the existing commit
 classification and Git checks. The same commit filter applies across the rule’s

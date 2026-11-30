@@ -11,6 +11,13 @@ The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-t
 5. UI colors should refer to `src/palette.css`. Dropdowns must use `components/Select.tsx` as specified in `AGENTS.md`.
 6. `lib/savedPrompts.ts` stores automation jobs and checks due triggers while the app is running. Agent jobs start new in-app conversations per selected project; shell jobs run scripts through `shell_automation.rs`. Older fixed Git jobs remain runnable, and exact-session jobs are disabled migration candidates. See [automation](saved-prompts.md) for recovery behavior.
 
+Conversation storage is read in bounded pages, newest first. The Projects pane
+also resolves missing conversations by ID from the selected project's automation
+history. Stored transcript delivery and provider visibility are independent.
+Running automation log checkpoints preserve routing metadata in the same cache
+and write queue as streamed progress, so downstream actions can read the
+verified destination while the originating agent is still running.
+
 ## Organizing provider actions
 
 Use the shared **Add identity** menu for connection actions. Keep the header

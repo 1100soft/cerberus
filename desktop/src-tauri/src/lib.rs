@@ -274,6 +274,16 @@ async fn workflow_config_open(state:State<'_,AppState>)->Result<(),String>{
 #[tauri::command]
 async fn agent_conversations(state:State<'_,AppState>)->Result<Vec<Value>,String>{let store=state.conversations.clone();tauri::async_runtime::spawn_blocking(move||store.list()).await.map_err(|e|e.to_string())?}
 #[tauri::command]
+async fn agent_conversation_page(before: Option<conversation_store::Cursor>, state: State<'_, AppState>) -> Result<conversation_store::Page, String> {
+    let store = state.conversations.clone();
+    tauri::async_runtime::spawn_blocking(move || store.page(before)).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn read_agent_conversation(repository_id: String, conversation_id: String, state: State<'_, AppState>) -> Result<Option<Value>, String> {
+    let store = state.conversations.clone();
+    tauri::async_runtime::spawn_blocking(move || store.read(&conversation_id, &repository_id)).await.map_err(|e| e.to_string())?
+}
+#[tauri::command]
 fn local_activity_presence(active:bool){awake::presence(active);}
 #[tauri::command]
 async fn cleanup_automation_checkout(repository_id:String,run_id:String,state:State<'_,AppState>)->Result<bool,String>{let repo=state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_worktrees::cleanup(&root,&repo,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
@@ -1078,9 +1088,9 @@ async fn architecture_handoff_revision(repository_id:String,name:String,id:Strin
     tauri::async_runtime::spawn_blocking(move||handoffs::architecture_revision(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
-async fn inspect_automation_commit(repository_id:String,sha:String,state:State<'_,AppState>)->Result<architecture_commit::CommitChange,String>{
+async fn inspect_automation_commit(repository_id:String,sha:String,include_diff:Option<bool>,state:State<'_,AppState>)->Result<architecture_commit::CommitChange,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||architecture_commit::inspect(&db.repository_path(&repository_id)?,&sha)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||architecture_commit::inspect(&db.repository_path(&repository_id)?,&sha,include_diff.unwrap_or(false))).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn repository_commit_origins(repository_id:String,state:State<'_,AppState>)->Result<std::collections::HashMap<String,Vec<String>>,String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||commit_provenance::repository_commits(&root,&repository_id)).await.map_err(|e|e.to_string())}
@@ -1426,7 +1436,7 @@ pub fn run() {
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,
             copilot_repository_snapshot,
             save_agent_conversation,
-            agent_conversations,
+            agent_conversations, agent_conversation_page, read_agent_conversation,
             local_activity_presence,
             cleanup_automation_checkout,
             agent_profiles,

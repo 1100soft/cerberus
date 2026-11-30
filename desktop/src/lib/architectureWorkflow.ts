@@ -28,9 +28,25 @@ export function classifyCommit(change:ReviewedCommitChange|undefined, paths?:str
 
 
 export function readArchitectureReview(text:string) {
-  const response:unknown=JSON.parse(text.trim().replace(/^```(?:json)?\s*/i,'').replace(/\s*```$/,''));
+  let response:unknown;
+  const answer=text.trim();
+  try{response=JSON.parse(answer);}
+  catch{
+    const blocks=[...answer.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)];
+    const verdicts=blocks.flatMap(block=>{
+      try{
+        const parsed:unknown=JSON.parse(block[1]);
+        return parsed&&typeof parsed==='object'&&'disposition' in parsed?[parsed]:[];
+      }catch{return [];}
+    });
+    if(verdicts.length!==1)throw Error('Expected a single JSON architecture verdict.');
+    response=verdicts[0];
+  }
   if(!response||typeof response!=='object'||!('disposition' in response))throw Error('Expected a structured architecture review result.');
-  const findings='findings' in response&&typeof response.findings==='string'?response.findings.trim():'';
+  const rawFindings='findings' in response?response.findings:undefined;
+  const findings=typeof rawFindings==='string'?rawFindings.trim()
+    :rawFindings&&typeof rawFindings==='object'&&'summary' in rawFindings&&typeof rawFindings.summary==='string'?rawFindings.summary.trim()
+    :'';
   if(response.disposition==='approved')return {disposition:'approved' as const,findings};
   if(response.disposition==='repair'&&findings)return {disposition:'repair' as const,findings};
   throw Error(findings||'The architecture review did not approve this commit or provide actionable repair findings.');

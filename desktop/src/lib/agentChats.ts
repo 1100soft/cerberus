@@ -25,19 +25,59 @@ function storageError(error:unknown,source='database'){
 }
 function clearStorageError(source:string){storageErrors.delete(source);storageStatus();}
 let restorePromise:Promise<void>|undefined;
+function mergeSavedChats(saved:AgentChat[]){
+  const merged=new Map(chats.map(chat=>[chat.id,chat]));
+  let changed=false;
+  for(const chat of saved){
+    const current=merged.get(chat.id);
+    if(dirtyChats.has(chat.id)||current?.running||current&&chat.updatedAt<current.updatedAt)continue;
+    if(current&&chat.updatedAt===current.updatedAt&&current.status===chat.status&&!legacyBackupPending.has(chat.id)){
+      legacyBackupPending.delete(chat.id);
+      continue;
+    }
+    merged.set(chat.id,{...chat,running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});
+    legacyBackupPending.delete(chat.id);
+    changed=true;
+  }
+  if(changed){chats=[...merged.values()].sort((a,b)=>b.updatedAt-a.updatedAt);emit();}
+}
 export function initializeAgentChats():Promise<void>{
   if(!restorePromise)restorePromise=(async()=>{
     if(!('__TAURI_INTERNALS__' in window)||!api.agentConversations)return;
     try{
-      const saved=await api.agentConversations();
-      const merged=new Map(chats.map(chat=>[chat.id,chat]));
-      for(const chat of saved){const current=merged.get(chat.id);if(!dirtyChats.has(chat.id)&&(!current||chat.updatedAt>=current.updatedAt))merged.set(chat.id,{...chat,running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});}
-      chats=[...merged.values()].sort((a,b)=>b.updatedAt-a.updatedAt);emit();
-      for(const chat of chats){const prior=saved.find(item=>item.id===chat.id);if(!prior||chat.updatedAt>prior.updatedAt)dirtyChats.set(chat.id,chat);else legacyBackupPending.delete(chat.id);}
+      if(api.agentConversationPage){
+        let before:{updated:number;id:string}|undefined;
+        do{
+          const page=await api.agentConversationPage(before);
+          mergeSavedChats(page.records);
+          before=page.next||undefined;
+        }while(before);
+      }else mergeSavedChats(await api.agentConversations());
+      for(const id of legacyBackupPending){
+        const chat=getAgentChat(id);
+        if(chat&&!dirtyChats.has(id))dirtyChats.set(id,chat);
+      }
       nativeStoreReady=true;clearStorageError('restore');scheduleFlush();
     }catch(error){storageError(error,'restore');restorePromise=undefined;}
   })();
   return restorePromise;
+}
+const loadingSavedChats=new Map<string,Promise<AgentChat|undefined>>();
+export function loadSavedAgentConversation(repositoryId:string,conversationId:string){
+  const existing=getAgentChat(conversationId);
+  if(existing?.repositoryId===repositoryId)return Promise.resolve(existing);
+  const key=JSON.stringify([repositoryId,conversationId]);
+  const pending=loadingSavedChats.get(key);
+  if(pending)return pending;
+  const task=Promise.resolve().then(async()=>{
+    const chat=await api.readAgentConversation(repositoryId,conversationId);
+    if(chat?.id===conversationId&&chat.repositoryId===repositoryId){
+      mergeSavedChats([chat]);
+      return getAgentChat(conversationId);
+    }
+  }).finally(()=>loadingSavedChats.delete(key));
+  loadingSavedChats.set(key,task);
+  return task;
 }
 async function flushChats(){
   if(saving||!api.saveAgentConversation||!('__TAURI_INTERNALS__' in window))return;

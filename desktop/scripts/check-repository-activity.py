@@ -100,7 +100,19 @@ script = r"""
  document.querySelector('[aria-label="Close automation details"]').click();
 
 
- window.__savedPromptCheck={passed:true,checks:'mixed activity, Script filter/persistence, live timestamped output, follow-scroll/manual scroll preservation, exact handoff/commit links in both directions and local log fallback, zoom 100/140/150'};
+ // Discover agent threads through both durable records and the saved run log.
+ document.documentElement.style.setProperty('--ui-zoom',1);
+ const profile={id:'fixture',provider:'codex',label:'Fixture'};
+ const storedPublish={id:'stored-publish',repositoryId:repo.id,profile,name:'Saved Publish fixture',messages:[{id:'published',role:'assistant',text:'Published exact commit'}],status:'Completed',running:false,activity:'',updatedAt:Date.now()};
+ api.readAgentConversation=async (id,conversationId)=>id===repo.id&&conversationId===storedPublish.id?storedPublish:null;
+ for(const [id,title,response] of [[storedPublish.id,storedPublish.name,'Published exact commit'],['log-architect','Saved Architect fixture','Documented architecture']]){
+  const entry={...review,automationId:'saved-'+id,runId:'run-'+id,title,createdAt:Date.now(),status:'completed',response,conversation:{id,profile,name:title,prompt:'Work on the verified commit'}};
+  await beginAutomationLog(entry);await finishAutomationLog(entry);
+  const row=await wait(()=>[...document.querySelectorAll('.codex-thread-list > button')].find(button=>button.textContent.includes(title)));
+  row.click();
+  await wait(()=>[...document.querySelectorAll('.conversation-markdown')].some(message=>message.textContent.includes(response)));
+ }
+ window.__savedPromptCheck={passed:true,checks:'mixed activity, Script filter/persistence, live timestamped output, follow-scroll/manual scroll preservation, exact handoff/commit links in both directions and local log fallback, stored agent rehydration, zoom 100/140/150'};
 })().catch(e=>{window.__savedPromptCheck={passed:false,error:String(e),pane:document.querySelector('.chat-message-column')?.textContent}});
 """
 
