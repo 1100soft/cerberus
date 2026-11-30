@@ -286,7 +286,7 @@ script = r"""
  (await wait(()=>document.querySelector('[aria-label="Close automation details"]'))).click();await pause();
  window.__automationStage='multi-project agent';
  const savedPath=promptPath;
- const {savePrompt,savedPrompts,runSavedPrompt,checkSavedPromptSchedule,recordAutomationFileChange,recordAutomationCommit}=await import(savedPath);
+ const {savePrompt,savedPrompts,removePrompt,runSavedPrompt,checkSavedPromptSchedule,recordAutomationFileChange,recordAutomationCommit}=await import(savedPath);
  const calls=[];api.runNewAgentConversation=async(repo,provider,identity,mode,prompt)=>{calls.push({repo,provider,identity,mode,prompt});return {text:'Fixture reply',sessionId:'session-'+repo};};
  const targetIds=jobs[0].repositoryIds.slice(0,2);
  savePrompt({id:'new-fixture',repositoryId:targetIds[0],repositoryIds:targetIds,provider:'claude',threadId:'',title:'New Claude conversation',prompt:'Summarize this project',manualInputs:[{name:'version',type:'choice',options:['major','minor','patch'],defaultValue:'patch'}],trigger:'manual',minutes:60,enabled:false,nextAt:Date.now(),editor:'vscode',target:'new',route:'identity',mode:'edit',accountsByRepository:Object.fromEntries(targetIds.map((id,index)=>[id,{profile:{id:'claude-'+index,provider:'claude',label:'Fixture'},route:'identity'}]))});
@@ -298,7 +298,7 @@ script = r"""
  assert(JSON.parse(localStorage.getItem('gitcerberus.agentChats')).some(chat=>chat.session?.sessionId==='session-'+targetIds[1]),'New chat not recorded in app history');
  assert(targetIds.every(id=>JSON.parse(localStorage.getItem('gitcerberus.agentChats')).find(chat=>chat.session?.sessionId==='session-'+id)?.name==='New Claude conversation'),'Automation title was not used as conversation name');
  window.__automationStage='file change debounce';
- savePrompt({...jobs[0],id:'file-change-fixture',title:'File change fixture',repositoryIds:[targetIds[0]],repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'fileChange',debounceSeconds:30,enabled:true,state:undefined});
+ savePrompt({...jobs[0],id:'file-change-fixture',title:'File change fixture',repositoryIds:[targetIds[0]],repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'fileChange',conditions:['fileChange'],conditionSets:undefined,debounceSeconds:30,enabled:true,state:undefined});
  const beforeFileRuns=shellCalls.length,clock=Date.now();
  recordAutomationFileChange(targetIds[0],clock+1000);
  await checkSavedPromptSchedule(clock+25000);assert(shellCalls.length===beforeFileRuns,'File automation ran before debounce');
@@ -306,7 +306,7 @@ script = r"""
  await checkSavedPromptSchedule(clock+65000);assert(shellCalls.length===beforeFileRuns+1,'File automation reran without a new file change');
  window.__automationStage='commit event project scope';
  savePrompt({...savedPrompts().find(job=>job.id==='file-change-fixture'),enabled:false});
- savePrompt({...jobs[0],id:'commit-scope-fixture',title:'Commit scope fixture',repositoryIds:targetIds,repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'commit',commitBranch:'*',enabled:true,state:'running'});
+ savePrompt({...jobs[0],id:'commit-scope-fixture',title:'Commit scope fixture',repositoryIds:targetIds,repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'commit',conditions:['commit'],conditionSets:undefined,commitBranch:'*',enabled:true,state:'running'});
  const beforeCommitRuns=shellCalls.length;
  await recordAutomationCommit(targetIds[1],{head:'commit-before',branch:'wip',reflog:'commit: baseline'});
  await recordAutomationCommit(targetIds[1],{head:'commit-after',branch:'wip',reflog:'commit: fixture'});
@@ -342,7 +342,9 @@ script = r"""
  assert(savedPrompts().find(job=>job.id==='commit-scope-fixture').enabled,'Recovery disabled the automation');
  savePrompt({...savedPrompts().find(job=>job.id==='commit-scope-fixture'),enabled:false});
  window.__automationStage='interval project scope';
- savePrompt({...jobs[0],id:'interval-scope-fixture',title:'Interval scope fixture',repositoryIds:targetIds,repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'interval',conditions:undefined,nextAt:0,enabled:true,state:undefined});
+ // Drop the original interval rule from competition so this fixture stays on the simple per-project schedule path.
+ savePrompt({...savedPrompts().find(job=>job.id===jobs[0].id),enabled:false,trigger:'manual',conditions:['manual'],conditionSets:undefined});
+ savePrompt({...jobs[0],id:'interval-scope-fixture',title:'Interval scope fixture',repositoryIds:targetIds,repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'interval',conditions:undefined,conditionSets:undefined,commitBranch:'*',nextAt:0,enabled:true,state:undefined});
  const beforeIntervalRuns=shellCalls.length;
  await checkSavedPromptSchedule();
  await wait(()=>shellCalls.length===beforeIntervalRuns+targetIds.length);
@@ -352,12 +354,14 @@ script = r"""
  window.__automationStage='changed lines threshold';
  savePrompt({...savedPrompts().find(job=>job.id==='file-change-fixture'),enabled:false});
  let changedLines=2;api.repositoryChangeSummary=async()=>({head:'fixture-head',changedLines});
- savePrompt({...jobs[0],id:'changed-lines-fixture',title:'Changed lines fixture',repositoryIds:[targetIds[0]],repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'changeCount',changeThreshold:3,debounceSeconds:30,enabled:true,state:undefined});
+ savePrompt({...jobs[0],id:'changed-lines-fixture',title:'Changed lines fixture',repositoryIds:[targetIds[0]],repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'changeCount',conditions:['changeCount'],conditionSets:undefined,changeThreshold:3,debounceSeconds:30,enabled:true,state:undefined});
  const beforeThresholdRuns=shellCalls.length,thresholdClock=Date.now();
  recordAutomationFileChange(targetIds[0],thresholdClock);await checkSavedPromptSchedule(thresholdClock+31000);
  assert(shellCalls.length===beforeThresholdRuns,'Threshold automation ran below three changed lines');
  changedLines=3;recordAutomationFileChange(targetIds[0],thresholdClock+32000);await checkSavedPromptSchedule(thresholdClock+64000);
  await wait(()=>shellCalls.length===beforeThresholdRuns+1);
+ // Priority peers include disabled rules; clear finished fixtures so the layout dialog only asks for a name.
+ for(const id of ['file-change-fixture','changed-lines-fixture','interval-scope-fixture','commit-scope-fixture'])removePrompt(id);
  window.__automationStage='dialog layout';
  document.querySelector('.automation-list-header button').click();await wait(()=>document.querySelector('.automation-dialog'));
  await choose('Condition','fileChange');await choose('Add condition','idleTime');assert(document.querySelector('[aria-label="Idle time minutes"]').value==='5','Idle time default is not five minutes');assert(document.querySelector('.automation-dialog > footer .automation-validation-hint')?.textContent.includes('Name this automation')&&document.querySelector('.automation-dialog > footer .automation-primary-action').disabled,'Missing footer validation and disabled Save');assert(document.querySelector('.automation-dialog-content').scrollHeight<=document.querySelector('.automation-dialog-content').clientHeight+2,'File change dialog requires scrolling at default size');
@@ -455,7 +459,7 @@ script = r"""
  assert(localStorage.getItem('gitcerberus.automationNotifications.v1').includes('Fixture project'),'Triggered notification omitted project name');
  window.__automationStage='failed automation actions and manual branch override';
  document.querySelector('[aria-label="Close new automation"]')?.click();await pause();
- const correction={...jobs[0],id:'manual-correction-fixture',title:'Post-commit review (correction) fixture',repositoryId:targetId,repositoryIds:[targetId],includeFutureRepositories:false,trigger:'commit',conditions:['commit'],commitBranch:'correction/*',commitAllExcept:false,kind:'shell',emitsHandoffs:[],prompt:'correction fixture',enabled:true,state:undefined};
+ const correction={...jobs[0],id:'manual-correction-fixture',title:'Post-commit review (correction) fixture',repositoryId:targetId,repositoryIds:[targetId],includeFutureRepositories:false,trigger:'commit',conditions:['commit'],conditionSets:undefined,commitBranch:'correction/*',commitAllExcept:false,kind:'shell',emitsHandoffs:[],prompt:'correction fixture',enabled:true,state:undefined};
  promptModule.savePrompt(correction);
  const originalCommitState=api.repositoryCommitState;api.repositoryCommitState=async()=>({branch:'wip',sha:'fixture',reflog:[],refs:[]});
  let correctionCalls=0;
@@ -484,7 +488,7 @@ script = r"""
  assert(disableItem.textContent.includes('Automation disabled'),'Notification did not reflect explicit disable');
  window.__automationStage='retry preserved handoff and original command';
  document.querySelector('.notification-trigger').click();await pause();
- const blockedJob={...correction,id:'blocked-handoff-fixture',title:'Blocked revision fixture',trigger:'handoff',conditions:['handoff'],handoffName:'revise',commitBranch:'*',prompt:'original revision command',enabled:true};
+ const blockedJob={...correction,id:'blocked-handoff-fixture',title:'Blocked revision fixture',trigger:'handoff',conditions:['handoff'],conditionSets:undefined,handoffName:'revise',commitBranch:'*',prompt:'original revision command',enabled:true,emailPriority:1};
  promptModule.savePrompt(blockedJob);
  const originalFinish=api.finishHandoff,originalRetry=api.retryHandoff,originalRetentionCheck=api.handoffRetained;
  api.handoffRetained=async()=>true;

@@ -197,7 +197,7 @@ script = r"""
  const realNow=Date.now;let fakeNow=realNow(),outage=true,healthyPolls=0;const oldRequest=feedback.request;Date.now=()=>fakeNow;
  feedback.request=async(id,request)=>{if(request.action==='poll'){if(id===repo.id&&outage)throw Error('Fixture mail polling outage');if(id===other.id)healthyPolls++;return [];}return oldRequest(id,request);};
  try{
-  for(let index=0;index<3;index++)scheduler.savePrompt({...job,id:'outage-'+index,title:'Watcher '+index,repositoryIds:[repo.id,other.id],includeFutureRepositories:false,feedbackPath:['\0mailbox','INBOX'],enabled:true});
+  for(let index=0;index<3;index++)scheduler.savePrompt({...job,id:'outage-'+index,title:'Watcher '+index,repositoryIds:[repo.id,other.id],includeFutureRepositories:false,feedbackPath:['\0mailbox','INBOX'],emailPriority:1,enabled:true});
   for(let round=0;round<3;round++){await scheduler.pollFeedback();fakeNow+=16*60_000;}
   let warnings=notifications.currentAutomationNotices().filter(n=>n.automationId==='email-monitor');assert(warnings.length===1,'Mailbox outage emitted a warning per watcher');assert(warnings[0].repositoryId===repo.id&&warnings[0].message.includes('INBOX'),'Warning lost project/folder context');assert(healthyPolls>=3,'Failing mailbox blocked healthy project polling');
   outage=false;await scheduler.pollFeedback();outage=true;
