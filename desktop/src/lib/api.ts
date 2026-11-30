@@ -1,4 +1,5 @@
 import { resolveScriptRuntime } from './scriptRuntime';
+import { refreshExternalIdentities } from './externalIdentities';
 import type { ScriptRuntime, RuntimeStatus } from './scriptRuntime';
 import type { AgentChat } from './agentChats';
 import type { AutomationRetry } from './savedPrompts';
@@ -6,6 +7,17 @@ import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { CodexAccount, CodexThreadPage, CodexMessagePage, Commit, GithubCatalog, GithubAuthStatus, GithubDeviceFlow, Identity, ImportResult, Repository, RepositoryUpdate } from "../types";
 import { identitiesWithRepositoryAccess } from "./repositories";
+
+function refreshIdentityOnAgentError(provider:string) {
+  return (error:unknown):never=>{
+    if(provider==='cursor' && String(error).includes('Cursor CLI authentication required.')){
+      void refreshExternalIdentities(true).then(()=>{
+        window.dispatchEvent(new Event('agent-configuration-changed'));
+      }).catch(console.error);
+    }
+    throw error;
+  };
+}
 
 export const inTauri = () => "__TAURI_INTERNALS__" in window;
 export type BranchListEntry={name:string;latestTag?:string;kind:'permanent'|'used'|'retained';worktree?:string;cleanupAt?:number;cleanupNote?:string};
@@ -82,12 +94,12 @@ export const api = {
   },
   async submitSavedPrompt(repositoryId:string,provider:string,threadId:string,prompt:string):Promise<string>{
     if (!inTauri()) throw new Error('Automatic delivery requires the desktop app.');
-    return invoke('submit_saved_prompt',{repositoryId,provider,threadId,prompt});
+    return invoke<string>('submit_saved_prompt',{repositoryId,provider,threadId,prompt}).catch(refreshIdentityOnAgentError(provider));
   },
   async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string):Promise<{text:string;sessionId?:string}>{
     if (!inTauri()) throw new Error('Agent execution requires the desktop app.');
     const output=new Channel<Record<string,unknown>>();output.onmessage=onOutput||(()=>{});
-    return invoke('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,output});
+    return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,output}).catch(refreshIdentityOnAgentError(provider));
   },
   async cancelDraft(requestId:string):Promise<void>{
     if (!inTauri()) return;

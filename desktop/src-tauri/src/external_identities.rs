@@ -33,7 +33,7 @@ fn probe(root: &Path, provider: &str) -> Result<std::process::Output, String> {
         return Command::new(&program).args(["auth", "status"]).output().map_err(|e| format!("{exe} is unavailable: {e}"));
     }
     let json = Command::new(&program).args(["status", "--format", "json"]).output().map_err(|e| format!("{exe} is unavailable: {e}"))?;
-    if json.status.success() && serde_json::from_str::<serde_json::Value>(String::from_utf8_lossy(&json.stdout).trim()).is_ok() {
+    if serde_json::from_str::<serde_json::Value>(String::from_utf8_lossy(&json.stdout).trim()).is_ok() {
         return Ok(json);
     }
     Command::new(&program).args(["status"]).output().map_err(|e| format!("{exe} is unavailable: {e}"))
@@ -90,10 +90,38 @@ pub fn same_cli_session(provider: &str, assigned: &str, requested: &str, identit
         && requested.starts_with(&prefix) && requested.len() > prefix.len()
 }
 
+fn cursor_rejection_path(root: &Path) -> std::path::PathBuf {
+    root.join("cursor-cli-auth-rejected")
+}
+
+pub fn cursor_auth_rejected(root: &Path, provider: &str, diagnostic: &str) -> bool {
+    if provider != "cursor" || !diagnostic.to_ascii_lowercase().contains("authentication required") {
+        return false;
+    }
+    if let Err(error) = std::fs::write(cursor_rejection_path(root), "") {
+        eprintln!("Could not save Cursor CLI authentication status: {error}");
+    }
+    true
+}
+
+pub const CURSOR_RECONNECT: &str = "Cursor CLI authentication required. Reconnect Cursor in Identities.";
+
+fn disconnected_cursor(remembered: Option<&str>, detail: &str) -> ExternalIdentity {
+    let id = remembered.unwrap_or("cursor:cursor account");
+    let label = if id == "cursor:cursor account" { "Cursor account" } else { &id["cursor:".len()..] };
+    ExternalIdentity { id: id.into(), provider: "cursor".into(), label: label.into(), connected: false, detail: detail.into() }
+}
+
 fn status(root: &Path, provider: &str) -> Result<Option<ExternalIdentity>, String> {
     let remembered = remembered_identity(&read_assignments(root), provider);
+    if provider == "cursor" && cursor_rejection_path(root).exists() {
+        return Ok(Some(disconnected_cursor(remembered.as_deref(), CURSOR_RECONNECT)));
+    }
     let output = probe(root, provider)?;
-    Ok(identity_from_status(provider, &String::from_utf8_lossy(&output.stdout), output.status.success(), remembered.as_deref()))
+    let identity = identity_from_status(provider, &String::from_utf8_lossy(&output.stdout), output.status.success(), remembered.as_deref());
+    Ok(identity.or_else(|| {
+        (provider == "cursor" && remembered.is_some()).then(|| disconnected_cursor(remembered.as_deref(), "Sign in to the Cursor CLI to use this account."))
+    }))
 }
 pub fn identities(root: &Path) -> Vec<ExternalIdentity> {
     std::thread::scope(|scope| {
@@ -108,7 +136,14 @@ pub fn login(root: &Path, provider: &str) -> Result<(), String> {
     let args: &[&str] = if provider == "claude" { &["auth", "login"] } else { &["login"] };
     let mut child = Command::new(&program).args(args).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).spawn()
         .map_err(|e| format!("Could not start {exe} login: {e}"))?;
-    std::thread::spawn(move || { let _ = child.wait(); });
+    let rejection = (provider == "cursor").then(|| cursor_rejection_path(root));
+    std::thread::spawn(move || {
+        if child.wait().is_ok_and(|status| status.success()) {
+            if let Some(path) = rejection {
+                let _ = std::fs::remove_file(path);
+            }
+        }
+    });
     Ok(())
 }
 pub fn logout(root: &Path, provider: &str) -> Result<(), String> {
@@ -132,7 +167,11 @@ pub fn settings_for(root:&Path,accounts:&[ExternalIdentity])->Result<ProviderAcc
     }else{ProviderAccounts::default()};
     let mut changed=false;
     for provider in ["cursor","claude"] {
-        let connected=accounts.iter().filter(|account|account.provider==provider).map(|account|account.id.clone()).collect::<Vec<_>>();
+        // Keep the selected identity while Cursor is disconnected so reconnect restores its assignment.
+        if provider == "cursor" && accounts.iter().any(|account| account.provider == provider && !account.connected) {
+            continue;
+        }
+        let connected=accounts.iter().filter(|account|account.provider==provider && account.connected).map(|account|account.id.clone()).collect::<Vec<_>>();
         changed|=crate::identity_defaults::reconcile(value.default_accounts.entry(provider.into()).or_default(),&connected);
     }
     if changed {write(root,&value)?;}
@@ -141,7 +180,7 @@ pub fn settings_for(root:&Path,accounts:&[ExternalIdentity])->Result<ProviderAcc
 pub fn assign(root: &Path, provider: &str, repository: &str, account: Option<String>, inherit: bool) -> Result<ProviderAccounts,String> {
     executable(provider)?;
     if repository.is_empty() || repository.len()>2000 { return Err("Invalid repository".into()); }
-    if let Some(ref id)=account {if !identities(root).iter().any(|item| &item.id==id && item.provider==provider) {return Err("Connect this account first".into());}}
+    if let Some(ref id)=account {if !identities(root).iter().any(|item| &item.id==id && item.provider==provider && item.connected) {return Err("Connect this account first".into());}}
     let mut value=settings(root)?;
     if inherit { value.repositories.entry(provider.into()).or_default().remove(repository); }
     else { value.repositories.entry(provider.into()).or_default().insert(repository.into(),account); }
@@ -150,7 +189,7 @@ pub fn assign(root: &Path, provider: &str, repository: &str, account: Option<Str
 }
 pub fn set_default(root:&Path,provider:&str,account:Option<String>) -> Result<ProviderAccounts,String> {
     executable(provider)?;
-    if let Some(ref id)=account {if !identities(root).iter().any(|item| &item.id==id && item.provider==provider) {return Err("Connect this account first".into());}}
+    if let Some(ref id)=account {if !identities(root).iter().any(|item| &item.id==id && item.provider==provider && item.connected) {return Err("Connect this account first".into());}}
     let mut value=settings(root)?;
     value.default_accounts.insert(provider.into(),account);
     write(root,&value)?;
@@ -166,6 +205,17 @@ fn write(root:&Path,value:&ProviderAccounts)->Result<(),String>{
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn cursor_execution_rejection_overrides_cached_cli_status() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(!cursor_auth_rejected(root.path(), "cursor", "Request timed out"));
+        assert!(!cursor_auth_rejected(root.path(), "claude", "Authentication required"));
+        assert!(cursor_auth_rejected(root.path(), "cursor", "Error: Authentication required. Please run 'agent login' first"));
+        let account = status(root.path(), "cursor").unwrap().unwrap();
+        assert!(!account.connected);
+        assert_eq!(account.detail, CURSOR_RECONNECT);
+    }
 
     #[test]
     fn authenticated_cursor_without_email_keeps_the_remembered_account() {
