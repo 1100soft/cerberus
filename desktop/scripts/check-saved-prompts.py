@@ -36,6 +36,7 @@ script = r"""
  assert(!inferredGithub,'Catalog access was treated as an assignment before persistence');
  api.codexAccount=async()=>({account:{email:'fixture@example.test'}});
  api.codexThreads=async()=>({data:[{id:'saved-fixture',name:'Saved prompt target',preview:'Target',cwd:'/tmp',updatedAt:1700000000,working:false}]});
+ api.cursorThreads=async()=>({data:[]});
  api.codexMessages=async()=>({data:[{id:'user',role:'user',text:'Start'}]});
  window.__automationStage='navigation';
  (await wait(()=>document.querySelector('[aria-label="Toggle navigation"]'))).click();
@@ -308,11 +309,12 @@ script = r"""
  savePrompt({...savedPrompts().find(job=>job.id==='file-change-fixture'),enabled:false});
  savePrompt({...jobs[0],id:'commit-scope-fixture',title:'Commit scope fixture',repositoryIds:targetIds,repositoryId:targetIds[0],includeFutureRepositories:false,runtimeTarget:false,trigger:'commit',conditions:['commit'],conditionSets:undefined,commitBranch:'*',enabled:true,state:'running'});
  const beforeCommitRuns=shellCalls.length;
+ const waitCommitRuns=async(count)=>{await wait(()=>{void checkSavedPromptSchedule();return shellCalls.length>=count;});};
  await recordAutomationCommit(targetIds[1],{head:'commit-before',branch:'wip',reflog:'commit: baseline'});
  await recordAutomationCommit(targetIds[1],{head:'commit-after',branch:'wip',reflog:'commit: fixture'});
- await wait(()=>shellCalls.length===beforeCommitRuns+1);
+ await waitCommitRuns(beforeCommitRuns+1);
  assert(shellCalls.at(-1).repo===targetIds[1],'Commit in one watched project ran in another project');
- await wait(()=>savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed');
+ await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  const branchRef=(branch,head,reflog='commit: worktree')=>({key:'refs/heads/'+branch,branch,head,reflog});
  const state=(refs)=>({head:'primary-unchanged',branch:'main',reflog:'commit: primary',refs});
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged','branch: baseline')]));
@@ -320,13 +322,13 @@ script = r"""
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','primary-unchanged','branch: Created from HEAD')]));
  await pause();assert(shellCalls.length===worktreeBefore,'Branch creation incorrectly triggered a commit automation');
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','worktree-commit')]));
- await wait(()=>shellCalls.length===worktreeBefore+1);await wait(()=>savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed');
+ await waitCommitRuns(worktreeBefore+1);await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','worktree-commit')]));
  await pause();assert(shellCalls.length===worktreeBefore+1,'Duplicate worktree events retriggered the automation');
  assert(shellCalls.at(-1).context.CERBERUS_BRANCH==='agent/new'&&shellCalls.at(-1).context.CERBERUS_COMMIT_SHA==='worktree-commit','Worktree branch and commit context was lost');
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','worktree-commit-2'),branchRef('agent/second','second-commit')]));
- await wait(()=>shellCalls.length===worktreeBefore+2);await wait(()=>savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed');
- await checkSavedPromptSchedule();await wait(()=>shellCalls.length===worktreeBefore+3);await wait(()=>savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed');
+ await waitCommitRuns(worktreeBefore+2);await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
+ await waitCommitRuns(worktreeBefore+3);await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  assert(shellCalls.slice(-2).map(call=>call.context.CERBERUS_BRANCH).sort().join(',')==='agent/new,agent/second','Concurrent branch commits overwrote a pending event');
 
  window.__automationStage='stale aggregate state with OR commit triggers';
@@ -336,8 +338,8 @@ script = r"""
  await checkSavedPromptSchedule();await pause();
  assert(shellCalls.length===beforeStaleComposite,'Catching up from remote triggered a commit automation');
  await recordAutomationCommit(targetIds[1],state([branchRef('main','primary-unchanged'),branchRef('agent/new','fresh-after-interruption'),branchRef('agent/second','second-commit')]));
- await checkSavedPromptSchedule();await wait(()=>shellCalls.length===beforeStaleComposite+1);
- await wait(()=>savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed');
+ await waitCommitRuns(beforeStaleComposite+1);
+ await wait(()=>{void checkSavedPromptSchedule();return savedPrompts().find(job=>job.id==='commit-scope-fixture')?.state==='completed';});
  assert(shellCalls.at(-1).context.CERBERUS_COMMIT_SHA==='fresh-after-interruption','Stale aggregate state lost the new context');
  assert(savedPrompts().find(job=>job.id==='commit-scope-fixture').enabled,'Recovery disabled the automation');
  savePrompt({...savedPrompts().find(job=>job.id==='commit-scope-fixture'),enabled:false});
