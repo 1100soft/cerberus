@@ -47,8 +47,12 @@ script = r"""
  const pending=[];const outputPaths=new Map();const calls=[];let claims=0,finishes=0;
  api.handoffOutputPath=async(repo,name,runId)=>`/virtual/${repo}/${name}/${runId}.txt`;
  api.publishHandoff=async(repo,name,runId)=>{const path=`/virtual/${repo}/${name}/${runId}.txt`;if(!outputPaths.has(path))return false;pending.push({id:runId,path:`/virtual/${repo}/claimed/${name}/${runId}.txt`,name,repo,payload:outputPaths.get(path),claimed:false});return true;};
- api.hasPendingHandoff=async(repo,name)=>pending.some(item=>item.repo===repo&&item.name===name&&!item.claimed);
- api.claimHandoff=async(repo,name)=>{const item=pending.find(item=>item.repo===repo&&item.name===name&&!item.claimed);if(!item)return null;item.claimed=true;claims++;return {id:item.id,path:item.path};};
+ const matchPending=(item,repo,name,variables)=>item.repo===repo&&item.name===name&&!item.claimed&&(!variables?.length||variables.every(key=>item.variables?.[key]===true));
+ api.hasPendingHandoff=async(repo,name,variables)=>pending.some(item=>matchPending(item,repo,name,variables));
+ api.listMatchingHandoffs=async(repo,name,variables)=>pending.filter(item=>matchPending(item,repo,name,variables)).map(item=>({id:item.id,preview:item.payload||item.path,retained:false}));
+ api.claimSelectedHandoff=async(repo,name,id,variables)=>{const item=pending.find(item=>item.id===id&&matchPending(item,repo,name,variables));if(!item)throw Error('Selected handoff is unavailable.');item.claimed=true;claims++;return {id:item.id,path:item.path};};
+ api.claimHandoff=async(repo,name,variables)=>{const item=pending.find(item=>matchPending(item,repo,name,variables));if(!item)return null;item.claimed=true;claims++;return {id:item.id,path:item.path};};
+ api.forkHandoffClaim=async(repo,name,id)=>{const original=pending.find(item=>item.repo===repo&&item.name===name&&item.id===id);if(!original)throw Error('Handoff claim is unavailable.');return {id:'fork-'+id,path:original.path};};
  api.finishHandoff=async(repo,name,id)=>{const index=pending.findIndex(item=>item.repo===repo&&item.name===name&&item.id===id);if(index>=0)pending.splice(index,1);finishes++;};
  api.releaseHandoff=async(repo,name,id)=>{const item=pending.find(item=>item.repo===repo&&item.name===name&&item.id===id);if(item)item.claimed=false;};
  api.codexThreads=async()=>({data:[]});api.cursorThreads=async()=>({data:[]});
@@ -71,9 +75,7 @@ script = r"""
  await module.checkSavedPromptSchedule();await pause();
  assert(calls.filter(item=>item.script==='read review').length===3,'Failed handoff was processed again');
  module.savePrompt({...module.savedPrompts().find(item=>item.id==='consumer'),handoffVariables:['v','ready']});
- const matching=(item,repo,name,variables)=>item.repo===repo&&item.name===name&&!item.claimed&&(!variables?.length||variables.every(key=>item.variables?.[key]===true));
- api.hasPendingHandoff=async(repo,name,variables)=>pending.some(item=>matching(item,repo,name,variables));
- api.claimHandoff=async(repo,name,variables)=>{const item=pending.find(item=>matching(item,repo,name,variables));if(!item)return null;item.claimed=true;claims++;return {id:item.id,path:item.path};};
+ // Variable filters reuse matchPending / listMatchingHandoffs / claimSelectedHandoff from above.
  pending.push({id:'false',path:'/virtual/false',repo:'1',name:'review',payload:'not ready',variables:{v:false,ready:true},claimed:false});
  await module.checkSavedPromptSchedule();await pause();assert(claims===3,'False variable triggered consumer');
  pending.push({id:'true',path:'/virtual/true',repo:'1',name:'review',payload:'ready',variables:{v:true,ready:true},claimed:false});
