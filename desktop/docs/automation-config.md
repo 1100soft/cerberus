@@ -114,6 +114,18 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
+For an **On commit** trigger, open its settings and choose **Commit filter**.
+All commits is the default. The other options use the existing commit
+classification and Git checks. The same commit filter applies across the rule’s
+condition sets. Architecture path and producer overrides are available in the
+workflow configuration.
+
+A reusable automation sends its full prompt when initializing the session or
+introducing changed instructions. A continuation sends the new trigger data and
+handoff paths. If a clean session checkout cannot fast-forward to the reviewed
+commit, Cerberus preserves its previous tip on a checkpoint branch and updates
+the app-owned checkout to the reviewed commit. Pending edits block the update.
+
 **Talk to architect** in the Agent pane opens a separate Codex or Cursor conversation to the right of the current conversation
 for each project. Its editable role instructions apply when a session starts.
 Use Restore default to restore the supplied role and Start new session to use
@@ -131,9 +143,7 @@ The following workflow fields are available in the JSON editor:
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
   configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
-  repair rule use the same conversation. The checkout advances only when
-  Git can fast-forward it without overwriting edits. A blocked checkout
-  requires reconciliation before the next turn.
+  repair rule use the same conversation.
 - For the same path list, `commitContent: "ordinary"` selects mixed or
   non-architecture commits, `"architecture"` selects architecture-only
   commits passing Git's diff checks, and `"architectureInvalid"` selects
