@@ -488,7 +488,7 @@ fn import_certificate(root: &Path, id: &str, source: &str) -> Result<String, Str
 }
 pub fn save(root: &Path, id: &str, mut c: Config, secret: Option<String>) -> Result<(), String> {
     let lock = mailbox_lock(root, id)?;
-    let _guard = lock.lock().map_err(|_| "Mailbox is busy")?;
+    let _guard = lock.lock().map_err(|_| "The mailbox operation queue failed inside Cerberus. Reopen the app and try again.")?;
     let snapshot=configuration_lock(root,id)?;
     let _snapshot=snapshot.lock().map_err(|_|"Mailbox settings are busy")?;
     c.sender_identity_name = c.sender_identity_name.trim().into();
@@ -1288,6 +1288,31 @@ fn folder_tree(s: &mut Session) -> Result<Vec<FolderNode>, String> {
         })
         .collect())
 }
+fn subscribe_folder(s: &mut Session, path: &str) -> Result<(), String> {
+    s.subscribe(wire_folder(path))
+        .map_err(|_| format!("The mail server could not subscribe to “{path}”."))
+}
+
+fn sync_folder_subscriptions(s: &mut Session) -> Result<serde_json::Value, String> {
+    let subscribed: std::collections::HashSet<_> = s
+        .lsub(None, Some("*"))
+        .map_err(|_| "Cannot read folder subscriptions from the mail server")?
+        .iter()
+        .map(|entry| display_folder(entry.name()))
+        .collect();
+    let mut added = 0;
+    let mut failures = Vec::new();
+    for node in folder_tree(s)? {
+        if node.selectable && !subscribed.contains(&node.path) {
+            match subscribe_folder(s, &node.path) {
+                Ok(()) => added += 1,
+                Err(error) => failures.push(error),
+            }
+        }
+    }
+    Ok(serde_json::json!({"subscribed": added, "errors": failures}))
+}
+
 fn create_child(
     s: &mut Session,
     nodes: &[FolderNode],
@@ -1647,7 +1672,7 @@ pub fn setup_batch(
     operations: Vec<FolderOperation>,
 ) -> Result<FolderBatch, String> {
     let lock = mailbox_lock(root, id)?;
-    let _guard = lock.lock().map_err(|_| "Mailbox is busy")?;
+    let _guard = lock.lock().map_err(|_| "The mailbox operation queue failed inside Cerberus. Reopen the app and try again.")?;
     validate_connection(&c)?;
     let secret = match secret.filter(|s| !s.is_empty()) {
         Some(secret) => secret,
@@ -1672,6 +1697,7 @@ pub fn setup_batch(
     let mut session = connect(&c, &secret)?;
     let result = (|| {
         let mut nodes = folder_tree(&mut session)?;
+        let confirmed_nodes = nodes.clone();
         let mut changes = Vec::new();
         let mut processed = 0;
         let mut error = None;
@@ -1692,8 +1718,30 @@ pub fn setup_batch(
         }
         if !changes.is_empty() {
             match folder_tree(&mut session) {
-                Ok(actual) => nodes = actual,
+                Ok(actual) => {
+                    let mut subscription_errors = Vec::new();
+                    for change in &changes {
+                        if change.forward.operation != "create" {
+                            continue;
+                        }
+                        let created = &change.inverse.parent;
+                        if actual.iter().any(|node| node.path == *created && node.selectable) {
+                            if let Err(reason) = subscribe_folder(&mut session, created) {
+                                subscription_errors.push(reason);
+                            }
+                        } else {
+                            subscription_errors.push(format!(
+                                "The mail server did not confirm the new folder “{created}”."
+                            ));
+                        }
+                    }
+                    if !subscription_errors.is_empty() {
+                        error = Some(error.into_iter().chain(subscription_errors).collect::<Vec<_>>().join(" "));
+                    }
+                    nodes = actual;
+                }
                 Err(reason) => {
+                    nodes = confirmed_nodes;
                     error = Some(format!(
                         "{} Folder refresh failed: {reason}",
                         error.unwrap_or_default()
@@ -1893,7 +1941,7 @@ fn connection_fingerprint(c:&Config)->String {
     format!("{}\n{}\n{}\n{}\n{}",c.imap_host,c.imap_port,c.imap_security,c.username,c.certificate_path)
 }
 fn sessions_for(id:&str)->Result<Arc<MailboxSessions>,String> {
-    let mut pools=session_pools().lock().map_err(|_|"Mailbox is busy")?;
+    let mut pools=session_pools().lock().map_err(|_| "The mailbox connection pool failed inside Cerberus. Reopen the app and try again.")?;
     Ok(pools.entry(id.to_owned()).or_insert_with(||Arc::new(MailboxSessions{slots:[Mutex::new(None),Mutex::new(None)]})).clone())
 }
 fn release_sessions(id:&str) {
@@ -1906,11 +1954,38 @@ fn release_sessions(id:&str) {
         }
     }
 }
-fn lock_session_slot(pool:&MailboxSessions,prefer:usize)->Result<std::sync::MutexGuard<'_,Option<LiveSession>>,String> {
-    let other=1-prefer;
-    if let Ok(guard)=pool.slots[prefer].try_lock() {return Ok(guard);}
-    if let Ok(guard)=pool.slots[other].try_lock() {return Ok(guard);}
-    pool.slots[prefer].lock().map_err(|_|"Mailbox is busy".into())
+fn lock_session_slot(
+    pool: &MailboxSessions,
+    prefer: usize,
+) -> std::sync::MutexGuard<'_, Option<LiveSession>> {
+    use std::sync::{LockResult, MutexGuard, TryLockError};
+
+    fn recover<'a>(
+        slot: &Mutex<Option<LiveSession>>,
+        result: LockResult<MutexGuard<'a, Option<LiveSession>>>,
+    ) -> MutexGuard<'a, Option<LiveSession>> {
+        match result {
+            Ok(guard) => guard,
+            Err(error) => {
+                let mut guard = error.into_inner();
+                // A panic may interrupt the IMAP exchange. Close that connection
+                // without issuing any more commands on it.
+                *guard = None;
+                slot.clear_poison();
+                guard
+            }
+        }
+    }
+
+    for slot in [&pool.slots[prefer], &pool.slots[1 - prefer]] {
+        match slot.try_lock() {
+            Ok(guard) => return guard,
+            Err(TryLockError::Poisoned(error)) => return recover(slot, Err(error)),
+            Err(TryLockError::WouldBlock) => {}
+        }
+    }
+    let slot = &pool.slots[prefer];
+    recover(slot, slot.lock())
 }
 fn prepare_slot(slot:&mut Option<LiveSession>,fingerprint:&str,c:&Config,secret:&str)->Result<(),String> {
     if slot.as_ref().is_some_and(|live|live.fingerprint!=fingerprint) {
@@ -1923,7 +1998,7 @@ fn prepare_slot(slot:&mut Option<LiveSession>,fingerprint:&str,c:&Config,secret:
 /// A dropped connection is discarded. Read-only work retries once; mutations do not.
 fn run_on_session<T>(id:&str,c:&Config,secret:&str,overview:bool,mut op:impl FnMut(&mut Session)->Result<T,String>)->Result<T,(String,bool)> {
     let pool=sessions_for(id).map_err(|error|(error,false))?;
-    let mut guard=lock_session_slot(&pool,usize::from(overview)).map_err(|error|(error,false))?;
+    let mut guard=lock_session_slot(&pool, usize::from(overview));
     if let Err(error)=prepare_slot(&mut guard,&connection_fingerprint(c),c,secret) {return Err((error,true));}
     let session=&mut guard.as_mut().unwrap().session;
     match op(session) {
@@ -1945,7 +2020,7 @@ fn with_session<T>(id:&str,c:&Config,secret:&str,overview:bool,read_only:bool,mu
 pub fn execute(root: &Path, id: &str, mut request: Request) -> Result<serde_json::Value, String> {
     let read_only=read_only_request(&request.action);
     let lock = mailbox_lock(root, id)?;
-    let _guard = if read_only {None}else{Some(lock.lock().map_err(|_| "Mailbox is busy")?)};
+    let _guard = if read_only {None}else{Some(lock.lock().map_err(|_| "The mailbox operation queue failed inside Cerberus. Reopen the app and try again.")?)};
     request.scope = id.into();
     let snapshot=configuration_lock(root,id)?;
     let snapshot_guard=snapshot.lock().map_err(|_|"Mailbox settings are busy")?;
@@ -1985,9 +2060,11 @@ pub fn execute(root: &Path, id: &str, mut request: Request) -> Result<serde_json
             "folderStatus" => folder_content_status(s,name),
             "moveAll" => move_folder_emails(s,&c,name,&request.destination,request.message.as_ref().ok_or("Inspect this folder before moving its emails")?),
             "flag" => update_flag(s,request.message.as_ref().ok_or("Choose an email")?,&request.flag),
+            "syncFolderSubscriptions" => sync_folder_subscriptions(s),
             "create" => {
                 folder(&request.destination)?;
                 ensure(s, &request.destination)?;
+                subscribe_folder(s, &request.destination)?;
                 Ok(serde_json::json!({"created":true}))
             }
             "list" => Ok(serde_json::to_value(list(s,name,request.message.as_ref().map(|r| r.uid))?).unwrap()),
@@ -2654,6 +2731,23 @@ mod wire_tests {
         }
     }
     #[test]
+    fn folder_subscription_sync_adds_only_missing_selectable_folders() {
+        let (root, port, server) = fixture(vec![
+            ("LSUB", "* LSUB () \"/\" \"INBOX\"\r\n".into()),
+            ("LIST", concat!(
+                "* LIST () \"/\" \"INBOX\"\r\n",
+                "* LIST (\\Noselect) \"/\" \"Folders\"\r\n",
+                "* LIST () \"/\" \"Folders/Reports\"\r\n"
+            ).into()),
+            ("SUBSCRIBE \"Folders/Reports\"", String::new()),
+        ]);
+        let mut session = connect(&config_for(root.path(), port), "fixture-secret").unwrap();
+        let result = sync_folder_subscriptions(&mut session).unwrap();
+        assert_eq!(result, serde_json::json!({"subscribed": 1, "errors": []}));
+        session.logout().unwrap();
+        server.join().unwrap();
+    }
+    #[test]
     fn proton_top_level_creation_uses_real_folder_namespace_and_canonical_undo() {
         let listing = "* LIST (\\Noselect) \"/\" \"Folders\"\r\n* LIST () \"/\" \"INBOX\"\r\n";
         let (root, port, server) = fixture(vec![
@@ -2663,6 +2757,7 @@ mod wire_tests {
                 "LIST",
                 format!("{listing}* LIST () \"/\" \"Folders/Support\"\r\n"),
             ),
+            ("SUBSCRIBE \"Folders/Support\"", String::new()),
         ]);
         let mut c = management_config(root.path(), port);
         c.provider = "proton".into();
@@ -2830,6 +2925,7 @@ mod wire_tests {
             ("LIST", parent.into()),
             ("CREATE \"Folders/Reports\"", String::new()),
             ("LIST", child),
+            ("SUBSCRIBE \"Folders/Reports\"", String::new()),
         ]);
         let mut c = config_for(root.path(), port);
         c.smtp_host = "localhost".into();
@@ -2863,6 +2959,8 @@ mod wire_tests {
             ("CREATE \"Work\"", String::new()),
             ("CREATE \"Work/Child\"", String::new()),
             ("LIST", updated),
+            ("SUBSCRIBE \"Work\"", String::new()),
+            ("SUBSCRIBE \"Work/Child\"", String::new()),
         ]);
         let ops = vec![
             FolderOperation {
@@ -2894,6 +2992,7 @@ mod wire_tests {
             ("CREATE \"Work\"", String::new()),
             ("CREATE_FAIL", String::new()),
             ("LIST", format!("{listing}* LIST () \"/\" \"Work\"\r\n")),
+            ("SUBSCRIBE \"Work\"", String::new()),
         ]);
         let result = setup_batch(
             root.path(),
@@ -3081,6 +3180,25 @@ mod wire_tests {
         assert_eq!(result["count"], 63);
         session.logout().unwrap();
         assert!(server.join().unwrap().is_empty());
+    }
+    #[test]
+    fn interrupted_session_slots_are_reusable() {
+        let pool = MailboxSessions {
+            slots: [Mutex::new(None), Mutex::new(None)],
+        };
+        for slot in &pool.slots {
+            std::thread::scope(|scope| {
+                let interrupted = scope.spawn(|| {
+                    let _guard = slot.lock().unwrap();
+                    panic!("simulated IMAP worker panic");
+                });
+                assert!(interrupted.join().is_err());
+            });
+        }
+        let first = lock_session_slot(&pool, 0);
+        let second = lock_session_slot(&pool, 0);
+        assert!(first.is_none() && second.is_none());
+        assert!(pool.slots.iter().all(|slot| !slot.is_poisoned()));
     }
     #[test]
     fn interactive_reads_do_not_share_the_mutation_queue() {
