@@ -108,13 +108,25 @@ pub fn read(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Resul
     if entry.automation_id!=automation_id||entry.repository_id!=repository_id||entry.run_id!=run_id{return Err("Automation log identifier mismatch".into());}
     Ok(entry)
 }
+/// Reserve a single automatic continuation across app instances and launches.
+pub fn claim_resume(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Result<bool,String>{
+    let entry=read(root,automation_id,repository_id,run_id)?;
+    if entry.kind!="agent"||entry.status!="error"{return Ok(false);}
+    let marker=file(root,automation_id,repository_id,run_id)?.with_extension("auto-resume");
+    match fs::OpenOptions::new().write(true).create_new(true).open(marker){
+        Ok(_)=>Ok(true),
+        Err(error) if error.kind()==std::io::ErrorKind::AlreadyExists=>Ok(false),
+        Err(error)=>Err(error.to_string()),
+    }
+}
 /// Delete saved output only; conversations and handoff payloads have independent lifetimes.
 pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Result<(),String>{
     let path=file(root,automation_id,repository_id,run_id)?;
     if !path.exists(){return Ok(());}
     let entry=read(root,automation_id,repository_id,run_id)?;
     if entry.status=="running"{return Err("An active run cannot be deleted.".into());}
-    fs::remove_file(path).map_err(|e|e.to_string())?;
+    fs::remove_file(&path).map_err(|e|e.to_string())?;
+    let _=fs::remove_file(path.with_extension("auto-resume"));
     let records=root.join("automation-commits").join(repository_id).join(run_id);
     if records.exists(){fs::remove_dir_all(records).map_err(|e|e.to_string())?;}
     Ok(())
@@ -132,6 +144,8 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
         entry.status="error".into();entry.retry=Some(serde_json::json!({"job":{"prompt":"original"},"incoming":{"name":"revise","id":"original"}}));
         write(root.path(),&entry).unwrap();
         assert_eq!(read(root.path(),"live","repo","run").unwrap().retry,entry.retry);
+        assert!(claim_resume(root.path(),"live","repo","run").unwrap());
+        assert!(!claim_resume(root.path(),"live","repo","run").unwrap());
         entry.retry=None;
         entry.status="completed".into();entry.response="done".into();write(root.path(),&entry).unwrap();
         assert_eq!(list(root.path(),"live").unwrap().len(),1);

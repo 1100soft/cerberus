@@ -8,7 +8,7 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 function readChats(): AgentChat[] {
   try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...chat, running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
 }
@@ -212,6 +212,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
 }
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
   const chat=chatId?getAgentChat(chatId):undefined;
+  if(chat?.running)updateAgentChat(chat.id,{stopRequested:true});
   if(chat?.externalAutomation&&chat.automationContext)return api.cancelDraft(chat.automationContext.runId);
   return invoke('cancel_agent',{repositoryId,automationRunId:chat?.automationContext?.runId||null});
 };

@@ -296,6 +296,9 @@
               "architectureInvalid"
             ]
           },
+          "resumeInterrupted": {
+            "type": "boolean"
+          },
           "reuseSession": {
             "type": "boolean"
           },

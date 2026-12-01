@@ -256,3 +256,16 @@ To recheck a tip missed before a checkpoint was recorded, use
 The running app verifies the local commit and branch, checks for an existing run
 and applies normal routing and priorities. This does not replay historic
 commits or override branch exclusions.
+
+
+**Resume after interruption.** An interrupted agent run with a saved provider
+session can continue from its original conversation and checkout. The Resume
+action uses the saved inputs and sends a short continuation prompt. Read-only
+agent rules can make one automatic continuation on launch. For agents with
+write access, enable **Resume after interruption** on the automation if its
+instructions check for completed effects before acting. This setting is
+`resumeInterrupted` in the workflow configuration. Explicitly stopped runs,
+dismissed runs, expired contexts, email runs, and runs that already emitted
+handoffs stay available for inspection. A failed automatic continuation
+remains open to manual recovery. A timed-out Copilot run with a saved session
+also offers Resume for manual recovery.

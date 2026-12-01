@@ -555,6 +555,11 @@ async fn cleanup_stale_handoffs(repository_ids:Vec<String>,state:State<'_,AppSta
     }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
+async fn claim_automation_resume(automation_id:String,repository_id:String,run_id:String,state:State<'_,AppState>)->Result<bool,String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||automation_logs::claim_resume(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?
+}
+#[tauri::command]
 async fn delete_automation_log(automation_id:String,repository_id:String,run_id:String,state:State<'_,AppState>)->Result<(),String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::delete(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 async fn automation_history_pending(state: State<'_, AppState>) -> Result<Option<automation_history_cli::Request>, String> {
@@ -1462,7 +1467,7 @@ pub fn run() {
             repository_change_summary,
             repository_commit_state,
             repository_commit_states_batch,
-            delete_automation_log,
+            delete_automation_log, claim_automation_resume,
             automation_history_pending,
             automation_history_finish,
             sweep_automation_checkouts,

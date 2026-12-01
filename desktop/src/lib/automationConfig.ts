@@ -5,7 +5,7 @@ import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
-const fields=['architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
+const fields=['architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
@@ -47,7 +47,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
  if(!['codex','cursor','copilot','claude'].includes(String(row.provider)))fail('unsupported provider.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
- for(const key of ['architectureReview','reuseSession','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
+ for(const key of ['architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['architectureProjectIds','repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if((row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
