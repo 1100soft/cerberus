@@ -7,9 +7,11 @@ pub struct CommitChange {
     paths: Vec<String>,
     diagnostics: String,
     parent_sha: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    diff: Option<String>,
 }
 
-pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
+pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<CommitChange, String> {
     if !matches!(sha.len(), 40 | 64) || !sha.bytes().all(|byte| byte.is_ascii_hexdigit()) {
         return Err("Expected a full commit SHA".into());
     }
@@ -32,6 +34,7 @@ pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
             paths: Vec::new(),
             diagnostics: String::new(),
             parent_sha: None,
+            diff: None,
         });
     }
     let parent = revisions[1];
@@ -64,10 +67,29 @@ pub fn inspect(repository: &Path, sha: &str) -> Result<CommitChange, String> {
             String::from_utf8_lossy(&text).into_owned()
         }
     };
+    let diff = if include_diff {
+        let patch = git(&[
+            "diff",
+            "--no-ext-diff",
+            "--no-textconv",
+            "--no-color",
+            "--no-renames",
+            parent,
+            sha,
+            "--",
+        ])?;
+        if !patch.status.success() || patch.stdout.len() > 48_000 {
+            return Err("The exact commit diff is unavailable or too large for automatic architecture review.".into());
+        }
+        Some(String::from_utf8(patch.stdout).map_err(|_| "The commit diff is not valid UTF-8.")?)
+    } else {
+        None
+    };
     Ok(CommitChange {
         paths,
         diagnostics,
         parent_sha: Some(parent.into()),
+        diff,
     })
 }
 
@@ -102,9 +124,10 @@ mod tests {
         std::fs::write(repo.join("source.rs"), "code\n").unwrap();
         git(&["add", "."]);
         git(&["commit", "-qm", "Mixed change"]);
-        let report = inspect(repo, &git(&["rev-parse", "HEAD"])).unwrap();
+        let report = inspect(repo, &git(&["rev-parse", "HEAD"]), true).unwrap();
         assert_eq!(report.paths, ["AGENTS.md", "source.rs"]);
         assert!(report.diagnostics.contains("trailing whitespace"));
-        assert!(inspect(repo, "--all").is_err());
+        assert!(report.diff.as_deref().unwrap().contains("+Changed"));
+        assert!(inspect(repo, "--all", true).is_err());
     }
 }

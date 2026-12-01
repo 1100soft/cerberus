@@ -47,3 +47,12 @@ const pendingLast=logs.finishAutomationLog({...entry,runId:'slow',status:'comple
 releaseWrite();await Promise.all([pendingFirst,pendingMiddle,pendingLast]);
 assert.deepEqual(globalThis.saved.filter(item=>item.runId==='slow').map(item=>item.stdout),['first','last']);
 console.log('Slow storage coalesces intermediate snapshots and persists the final one');
+
+const architect={...entry,runId:'architect',kind:'agent'};
+await logs.beginAutomationLog(architect);
+const target={remoteName:'origin',upstreamRef:'refs/heads/wip'};
+await logs.checkpointAutomationLog({...architect,architectureTarget:target});
+logs.updateAutomationLog(architect,{activity:'running: committed architecture update'});
+await new Promise(resolve=>setTimeout(resolve,550));
+assert.deepEqual(globalThis.saved.at(-1).architectureTarget,target,'Live progress erased the verified destination');
+console.log('Running architecture logs retain destination metadata during live progress');

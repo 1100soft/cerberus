@@ -19,6 +19,13 @@ script = r"""
  api.identities=async()=>[{id:'fixture-auth',label:'Fixture GitHub',gitName:'Fixture',gitEmail:'fixture@example.test',providerUsername:'fixture',connected:false,...(unavailable?{connectionError:'System credential store is not responding. Retry after restoring the store.'}:{})}];
  (await wait(()=>document.querySelector('[aria-label="Toggle navigation"]'))).click();
  (await wait(()=>[...document.querySelectorAll('aside nav button')].find(node=>node.textContent.includes('Identities')))).click();
+ const identityMenu=await wait(()=>document.querySelector('.identities-page [aria-label="Sign in"]'));
+ const azureAction=()=>[...document.querySelectorAll('.identities-page header button')].find(button=>button.textContent.trim()==='Connect Azure DevOps');
+ assert(!azureAction(),'Azure connection appears as a standalone header action');
+ identityMenu.click();
+ await wait(()=>azureAction()?.closest('.identity-sign-in'));
+ identityMenu.click();
+ await wait(()=>!azureAction());
  const card=await wait(()=>document.querySelector('[data-card-id="fixture-auth"]'));
  await wait(()=>card.textContent.includes('Unavailable'));
  assert(!card.querySelector('.connected'),'Unavailable identity still says Connected');
@@ -29,7 +36,7 @@ script = r"""
  assert(card.textContent.includes('Reconnect'),'Missing authentication lacks reconnect action');
  assert(document.body.innerText.includes('not authenticated'),'Account warning missing');
  for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',zoom);await pause();assert(card.getBoundingClientRect().right<=innerWidth+1,'Identity card overflows '+zoom);}
- window.__savedPromptCheck={passed:true,checks:'unavailable versus disconnected identity states, retry, warning and zoom layout'};
+ window.__savedPromptCheck={passed:true,checks:'unavailable versus disconnected identity states, retry, warning, shared Azure identity menu and zoom layout'};
 })().catch(e=>{window.__savedPromptCheck={passed:false,error:String(e)}});
 """
 

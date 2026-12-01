@@ -6,7 +6,7 @@ import {ScriptRun} from './ScriptRun';
 import {HandoffTrail} from './HandoffTrail';
 import {activityKey,useRepositoryActivity} from '../lib/repositoryActivity';
 import type {AutomationLogSummary} from '../lib/api';
-import { canRetryConversation, retryConversationAction, refreshBlockedAutomations, subscribeSavedPrompts, savedPrompts, type SavedPrompt } from '../lib/savedPrompts';
+import { blockedConversationRun, canResumeInterruptedAutomation, canRetryConversation, retryConversationAction, refreshBlockedAutomations, subscribeSavedPrompts, savedPrompts, type SavedPrompt } from '../lib/savedPrompts';
 import { CopyButton } from './CopyButton';
 import { IdentitySignIn } from './IdentitySignIn';
 import { VSCodeIcon, CursorIcon, ClaudeIcon } from './Icons';
@@ -23,7 +23,8 @@ import { authoredPromptText, checkpointMessages, conversationMessages, foldInter
 import { ConversationContextMenu } from './ConversationContextMenu';
 import { matchingHistoryThread } from '../lib/conversationIdentity';
 import { api } from '../lib/api';
-import { useAgentChats, renameAgentChat, archiveAgentChat, type AgentChat } from '../lib/agentChats';
+import { conversationFromLog } from '../lib/conversationRecovery';
+import { loadSavedAgentConversation, restoreAgentConversation, useAgentChats, renameAgentChat, archiveAgentChat, type AgentChat } from '../lib/agentChats';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import Markdown from "react-markdown";
 import { cursorDisplayText } from "../lib/conversationText";
@@ -74,6 +75,28 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const chats = useAgentChats(active).filter(chat => chat.repositoryId === repository.id);
   const listedChats = chats.filter(chat => enabled.includes(chat.profile.provider as Provider) && !chat.originKey && !!chat.archived === archived);
   const activity=useRepositoryActivity(repository.id,revision,active);
+  const missingRunChats=[...new Map(activity.runs
+    .filter(run=>run.kind==='agent'&&run.automationId!=='conversation'&&run.conversationId&&!chats.some(chat=>chat.id===run.conversationId))
+    .slice(0,8).map(run=>[run.conversationId!,run])).values()];
+  const missingChatKey=missingRunChats.map(run=>`${run.conversationId}:${run.status}`).join(',');
+  useEffect(()=>{
+    if(!active)return;
+    let stopped=false;
+    void (async()=>{
+      for(const run of missingRunChats){
+        if(stopped)return;
+        const saved=await loadSavedAgentConversation(repository.id,run.conversationId!).catch(()=>undefined);
+        if(saved||stopped||run.status==='running')continue;
+        try{
+          const log=await api.readAutomationLog(run.automationId,repository.id,run.runId);
+          if(!stopped&&log.conversation?.id===run.conversationId&&log.conversation?.profile){
+            restoreAgentConversation(conversationFromLog(log,log.conversation.profile,run.title||'Automation run'));
+          }
+        }catch{/* Keep the original run link available if its transcript cannot be recovered. */}
+      }
+    })();
+    return()=>{stopped=true;};
+  },[active,repository.id,revision,missingChatKey]);
   const scriptRuns=scripts&&!archived?activity.runs.filter(run=>run.kind==='shell'):[];
   const enabledKey = enabled.join(",");
   const [contextMenu,setContextMenu]=useState<{x:number;y:number;chat?:AgentChat;thread?:Thread}>();
@@ -422,7 +445,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     {menuError && <p className="config-error" role="alert">{menuError}</p>}
     <div className={`codex-conversations${active&&architectOpen?' with-architect':''}`}>
       <div ref={threadPane} className="codex-thread-list" aria-label="Conversations" aria-busy={loading}><ConversationSearch repositoryId={repository.id} enabled={enabled} chats={chats} onResults={receiveRepoHits} onNavigate={navigateRepoMatch} />
-        <div className="conversation-list-tools"><button type="button" aria-expanded={architectOpen} onClick={()=>setArchitectOpen(value=>!value)}>Talk to architect</button><button type="button" aria-label="New Codex conversation" title="New Codex conversation" onClick={()=>{onEnableCodex();setArchived(false);chooseConversation('new');}}><SquarePen size={16}/></button>{appChat&&canRetryConversation(appChat.id)&&<button type="button" onClick={()=>{void retryConversationAction(appChat.id).catch(error=>setMenuError(String(error)));}}>Retry blocked action</button>}<label className="codex-archive"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} />Archived</label></div>
+        <div className="conversation-list-tools"><button type="button" aria-expanded={architectOpen} onClick={()=>setArchitectOpen(value=>!value)}>Talk to architect</button><button type="button" aria-label="New Codex conversation" title="New Codex conversation" onClick={()=>{onEnableCodex();setArchived(false);chooseConversation('new');}}><SquarePen size={16}/></button>{appChat&&canRetryConversation(appChat.id)&&<button type="button" onClick={()=>{void retryConversationAction(appChat.id).catch(error=>setMenuError(String(error)));}}>{(()=>{const log=blockedConversationRun(appChat.id);return log&&canResumeInterruptedAutomation(log)?'Resume interrupted action':'Retry blocked action';})()}</button>}<label className="codex-archive"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} />Archived</label></div>
         {entries.map(entry=>entry.script ? <button type="button" key={entry.key} className={`provider-script ${selected===entry.key?'active':''}`} aria-pressed={selected===entry.key} onClick={()=>chooseConversation(entry.key)}><span className="conversation-provider-mark"><SquareTerminal size={14}/></span><b>{entry.script.title||'Script automation'}{entry.script.branch?' · '+entry.script.branch:entry.script.commitSha?' · '+entry.script.commitSha.slice(0,8):''}</b><ActivityTime timestamp={entry.time}/>{entry.script.status==='running'&&<LoaderCircle className="conversation-working" size={13} aria-label="Script running"/>}</button> : entry.chat ? <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.chat.profile.provider} ${appChat?.id === entry.chat.id ? 'active' : ''}`} aria-pressed={appChat?.id === entry.chat.id} title={`${entry.chat.profile.provider} · ${entry.chat.profile.label} · ${new Date(entry.time).toLocaleString()} · ${entry.chat.status}`} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,chat:entry.chat});}}><span className="conversation-provider-mark">{providerIcon[entry.chat.profile.provider as Provider] || <Bot/>}</span><b>{entry.chat.name}</b><ActivityTime timestamp={entry.time}/>{(entry.chat.running || matchingThread(entry.chat)?.working) && <LoaderCircle className="conversation-working" size={13} aria-label="Agent working" />}</button> : entry.thread && <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.thread.provider} ${selectedKey === entry.key ? 'active' : ''}`} aria-pressed={selectedKey === entry.key} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,thread:entry.thread});}}><span className="conversation-provider-mark">{providerIcon[entry.thread.provider]}</span><b title={`${providerName(entry.thread.provider)} · ${new Date(updatedMillis(entry.thread.updatedAt)).toLocaleString()}${entry.thread.gitInfo?.branch ? ` · ${entry.thread.gitInfo.branch}` : ''}${entry.thread.provider === "copilot" || entry.thread.provider === "claude" ? " · Live activity unavailable" : ""}
 ${entry.thread.name || entry.thread.preview}`}>{entry.thread.name || entry.thread.preview || "Untitled conversation"}</b><ActivityTime timestamp={entry.time}/>{(entry.thread.working || chats.some(chat=>chat.originKey===entry.key && chat.running)) && <LoaderCircle className="conversation-working" size={13} aria-label="Agent working" />}</button>)}
         {loading && <p className="panel-copy" role="status">Loading conversations…</p>}

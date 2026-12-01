@@ -166,13 +166,15 @@ impl GitService {
             (None, None) => Ok(()),
             (None, Some(_)) => self.mutate(repo, &["remote", "remove", "origin"]),
             (Some(url), None) => self.mutate(repo, &["remote", "add", "origin", url]),
-            (Some(url), Some(existing)) if existing == url => Ok(()),
+            (Some(url), Some(existing))
+                if existing == url || crate::azure::remote(existing).is_some_and(|azure| azure.web_url().as_str() == url) => Ok(()),
             (Some(url), Some(_)) => self.mutate(repo, &["remote", "set-url", "origin", url]),
         }
     }
 }
 
 pub fn canonical_remote(remote: &str) -> String {
+    if let Some(remote) = crate::azure::remote(remote.trim()) { return remote.web_url().into(); }
     let trimmed = remote.trim_end_matches('/').trim_end_matches(".git");
     if let Some(rest) = trimmed.strip_prefix("git@") {
         if let Some((host, path)) = rest.split_once(':') {
@@ -187,6 +189,7 @@ pub fn canonical_remote(remote: &str) -> String {
 
 pub fn host_type(remote: Option<&str>) -> &'static str {
     match remote.unwrap_or_default() {
+        value if crate::azure::remote(value).is_some() => "azure",
         value if value.contains("github.com") => "github",
         value if value.contains("gitlab.com") => "gitlab",
         value if value.contains("bitbucket.org") => "bitbucket",

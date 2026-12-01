@@ -19,6 +19,7 @@ export function conversationFromLog(log:AutomationLog,profile:AgentProfile,name:
   const metadata=log.conversation;
   return {...existing,id:metadata?.id||existing?.id||log.retry?.chatId||`recovered-${log.runId}`,repositoryId:log.repositoryId,profile:metadata?.profile||profile,name:existing?.name||metadata?.name||name,
     externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
+    stopRequested:metadata?.stopRequested??existing?.stopRequested,
     mode:metadata?.mode||existing?.mode||'full',model:metadata?.model||existing?.model,reasoningEffort:metadata?.reasoningEffort||existing?.reasoningEffort,
     activity:newer?existing.activity||log.activity:log.activity,messages,
     status:complete?'Completed':log.status==='error'?log.stderr||'Failed':'Interrupted. Open the original run to resume or retry.',running:false,automationRetry:!!log.retry,updatedAt:Math.max(log.createdAt,existing?.updatedAt||0)};

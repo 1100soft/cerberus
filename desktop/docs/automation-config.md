@@ -114,6 +114,22 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
+Architect Review gets the exact parent-to-commit diff as read-only evidence.
+The scheduler requires a single final verdict before issuing a delivery
+handoff. Conflicting verdicts or missing evidence block delivery.
+
+For an **On commit** trigger, open its settings and choose **Commit filter**.
+All commits is the default. The other options use the existing commit
+classification and Git checks. The same commit filter applies across the rule’s
+condition sets. Architecture path and producer overrides are available in the
+workflow configuration.
+
+A reusable automation sends its full prompt when initializing the session or
+introducing changed instructions. A continuation sends the new trigger data and
+handoff paths. If a clean session checkout cannot fast-forward to the reviewed
+commit, Cerberus preserves its previous tip on a checkpoint branch and updates
+the app-owned checkout to the reviewed commit. Pending edits block the update.
+
 **Talk to architect** in the Agent pane opens a separate Codex or Cursor conversation to the right of the current conversation
 for each project. Its editable role instructions apply when a session starts.
 Use Restore default to restore the supplied role and Start new session to use
@@ -131,9 +147,7 @@ The following workflow fields are available in the JSON editor:
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
   configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
-  repair rule use the same conversation. The checkout advances only when
-  Git can fast-forward it without overwriting edits. A blocked checkout
-  requires reconciliation before the next turn.
+  repair rule use the same conversation.
 - For the same path list, `commitContent: "ordinary"` selects mixed or
   non-architecture commits, `"architecture"` selects architecture-only
   commits passing Git's diff checks, and `"architectureInvalid"` selects
@@ -228,3 +242,30 @@ Use a fresh UUID for each command. A `<id>.running.json` file remaining after
 an app restart requires inspection of history before resubmission. The app
 claims a request once to avoid replaying an action that may have taken effect.
 `<id>.result.json` contains the command outcome and can be removed after reading.
+
+
+**Recover a missed commit.** Cerberus remembers the last observed branch tips
+for each project. On restart it checks changed tips against Git's reflog and
+routes local commits through the enabled rules. A project's first observation
+establishes a baseline. Fast-forwarding to fetched history does not create a
+commit event. Independent commit events queued under an OR rule are handled
+separately.
+
+To recheck a tip missed before a checkpoint was recorded, use
+`python3 desktop/scripts/automation-history.py recheck-commit PROJECT_ID BRANCH FULL_SHA`.
+The running app verifies the local commit and branch, checks for an existing run
+and applies normal routing and priorities. This does not replay historic
+commits or override branch exclusions.
+
+
+**Resume after interruption.** An interrupted agent run with a saved provider
+session can continue from its original conversation and checkout. The Resume
+action uses the saved inputs and sends a short continuation prompt. Read-only
+agent rules can make one automatic continuation on launch. For agents with
+write access, enable **Resume after interruption** on the automation if its
+instructions check for completed effects before acting. This setting is
+`resumeInterrupted` in the workflow configuration. Explicitly stopped runs,
+dismissed runs, expired contexts, email runs, and runs that already emitted
+handoffs stay available for inspection. A failed automatic continuation
+remains open to manual recovery. A timed-out Copilot run with a saved session
+also offers Resume for manual recovery.

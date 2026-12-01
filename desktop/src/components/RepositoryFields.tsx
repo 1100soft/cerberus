@@ -1,13 +1,15 @@
 import { Select } from "./Select";
 import { FolderSearch } from "lucide-react";
+import { azureRemote } from "../lib/repositories";
 import { api } from "../lib/api";
 import type { Identity } from "../types";
 
-export const hosts = ["github", "gitlab", "bitbucket", "local", "custom"] as const;
+export const hosts = ["github", "azure", "gitlab", "bitbucket", "local", "custom"] as const;
 
 export function detectHost(remote: string) {
   const value = remote.toLowerCase();
   if (!value) return "local";
+  if (azureRemote(remote)) return "azure";
   if (value.includes("github.com")) return "github";
   if (value.includes("gitlab.com")) return "gitlab";
   if (value.includes("bitbucket.org")) return "bitbucket";
@@ -30,10 +32,11 @@ type Props = {
   onChange: (value: RepositoryFormValue) => void;
   browseTitle?: string;
   identityRequired?:boolean;
+  azureDestination?: {project:string; projects:string[]; name:string; remote:string; onProjectChange:(project:string)=>void; onNameChange:(name:string)=>void};
   githubDestination?: {name:string; organization:string; organizations:string[];owner:string;loading:boolean; remote:string; onNameChange:(name:string)=>void; onOrganizationChange:(organization:string)=>void};
 };
 
-export function RepositoryFields({ value, identities, onChange, browseTitle, identityRequired, githubDestination }: Props) {
+export function RepositoryFields({ value, identities, onChange, browseTitle, identityRequired, githubDestination, azureDestination }: Props) {
   async function browse() {
     const path = await api.selectRepositoryDirectory(browseTitle);
     if (path) onChange({ ...value, localPath: path });
@@ -42,9 +45,13 @@ export function RepositoryFields({ value, identities, onChange, browseTitle, ide
   const identityField = <label>Identity<Select label="Identity" value={value.identityId} onChange={(identityId) => onChange({ ...value, identityId })} options={[...(identityRequired?[]:[{value:"",label:"Unassigned"}]), ...identities.map((identity) => ({value:identity.id,label:identity.label}))]} /></label>;
 
   return <div className="config-grid">
-    <label>Host type<Select label="Host type" value={value.hostType} onChange={(hostType) => onChange({ ...value, hostType })} options={hosts.map((host) => ({value:host,label:host}))} /></label>
+    <label>Host type<Select label="Host type" value={value.hostType} onChange={(hostType) => onChange({ ...value, hostType })} options={hosts.map((host) => ({value:host,label:host==="azure"?"Azure DevOps":host}))} /></label>
     {identityField}
-    {githubDestination ? <>
+    {azureDestination ? <>
+      <label>Azure project<Select label="Azure project" value={azureDestination.project} onChange={azureDestination.onProjectChange} options={azureDestination.projects.map(project=>({value:project,label:project}))}/></label>
+      <label>Repository name<input value={azureDestination.name} onChange={event=>azureDestination.onNameChange(event.target.value)} required /></label>
+      <label className="full">Remote URL<input value={azureDestination.remote} readOnly /></label>
+    </> : githubDestination ? <>
       {githubDestination.owner&&<label>Owner<Select label="GitHub owner" value={githubDestination.organization} onChange={githubDestination.onOrganizationChange} options={[{value:'',label:githubDestination.owner+' (personal)'},...githubDestination.organizations.map(name=>({value:name,label:name}))]}/></label>}
       <label>Repository name<input value={githubDestination.name} onChange={event=>githubDestination.onNameChange(event.target.value)} required pattern="[A-Za-z0-9_.-]+" /></label>
       <label className="full">Remote URL<input value={githubDestination.remote} readOnly /></label>

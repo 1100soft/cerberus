@@ -38,9 +38,11 @@ export function updateAutomationLog(entry:AutomationLog,patch:Partial<Automation
   publish(next);
   if(!timers.has(id))timers.set(id,window.setTimeout(()=>{timers.delete(id);void persist(entries.get(id)!).catch(error=>console.warn('Could not checkpoint automation log:',error));},500));
 }
-export async function finishAutomationLog(entry:AutomationLog){
+export async function checkpointAutomationLog(entry:AutomationLog){
   const id=key(entry);window.clearTimeout(timers.get(id));timers.delete(id);entry=withEvents({...entries.get(id),...entry},entries.get(id));publish(entry);await persist(entry);
 }
+
+export const finishAutomationLog=checkpointAutomationLog;
 
 export function notifyAutomationLogViews(automationId:string){for(const listener of listeners)listener(automationId);}
 export async function deleteSavedAutomationLog(entry:AutomationLog,notify=true){

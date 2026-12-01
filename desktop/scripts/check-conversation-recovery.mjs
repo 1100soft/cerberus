@@ -73,6 +73,28 @@ assert.equal(stored.get('gitcerberus.agentChats'),legacyJson,'Legacy recovery so
 releaseSave();await new Promise(resolve=>setTimeout(resolve,0));
 assert.equal(durable.get('legacy').messages[0].text,legacy.messages[0].text);
 assert(!stored.has('gitcerberus.agentChats'),'Migrated browser duplicate was not removed');
+// Initial history arrives incrementally, and a linked run can load a saved
+// conversation even if it was written after the initial pages were read.
+const publish={...record,id:'publish',name:'Publish',updatedAt:900};
+const architect={...record,id:'architect',name:'Architect',updatedAt:800};
+globalThis.__recoveryApi.agentConversationPage=async before=>before
+  ? {records:[architect],next:null}
+  : {records:[publish],next:{updated:900,id:'publish'}};
+let directReads=0;
+globalThis.__recoveryApi.readAgentConversation=async (repo,id)=>{
+  directReads++;
+  return repo===record.repositoryId&&id==='new-run'?{...record,id,name:'New run',updatedAt:950}:null;
+};
+const paged=await import(moduleUrl(source+'\n// paged history fixture'));
+await paged.initializeAgentChats();
+assert.deepEqual(paged.currentAgentChats().map(chat=>chat.name),['Publish','Architect']);
+const [firstRead,secondRead]=await Promise.all([
+  paged.loadSavedAgentConversation(record.repositoryId,'new-run'),
+  paged.loadSavedAgentConversation(record.repositoryId,'new-run'),
+]);
+assert.equal(firstRead.id,secondRead.id);
+assert.equal(directReads,1);
+assert(paged.currentAgentChats().some(chat=>chat.id==='new-run'));
 // Browser-only mode has no native history: keep a strict bounded recent backup.
 globalThis.__recoveryApi.saveAgentConversation=saveNative;delete window.__TAURI_INTERNALS__;forceQuota=false;stored.clear();
 const browser=await import(moduleUrl(source+'\n// independent browser fixture'));

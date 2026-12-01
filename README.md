@@ -1,6 +1,6 @@
 # GitCerberus
 
-GitCerberus is a Tauri desktop workspace for projects, GitHub identities, and local agent conversation history. The Project view delegates work to VS Code and Cursor; the Agent pane reads conversations from enabled providers and shows activity where the provider exposes it.
+GitCerberus is a Tauri desktop workspace for projects, GitHub and Azure DevOps identities, and local agent conversation history. The Project view delegates work to VS Code and Cursor; the Agent pane reads conversations from enabled providers and shows activity where the provider exposes it.
 
 ## Project map
 
@@ -46,7 +46,7 @@ The browser demo uses fixture projects and does not run native Git or provider c
 
 ## Identity and agent boundaries
 
-GitHub tokens and agent API keys are kept in the OS credential store. Project metadata and identity assignments are kept in the Tauri application-data directory. The UI stores presentation preferences and local chat metadata in localStorage. Provider CLIs and browsers retain their own sessions.
+GitHub and Azure DevOps tokens and agent API keys are kept in the OS credential store. Project metadata and identity assignments are kept in the Tauri application-data directory. The UI stores presentation preferences and local chat metadata in localStorage. Provider CLIs and browsers retain their own sessions.
 
 Conversation providers are opt-in. Codex, Cursor, Copilot, and Claude adapters expose different kinds of local history; [the provider matrix](desktop/docs/architecture.md#provider-capabilities) describes what each can and cannot report. A signed-in GitHub identity alone does not install or authenticate the Copilot CLI needed by the current local Copilot adapter.
 
@@ -64,3 +64,5 @@ Project feedback can share a private GitHub issue repository across projects,
 with a separate label per project and project overrides of the shared default.
 See [the feedback guide](desktop/docs/issue-feedback.md) for configuration and
 Agent/Script tools, including email intake.
+
+[Set up Azure DevOps Services](desktop/docs/azure-devops.md) for Azure Repos, repository events, and Azure Pipelines.

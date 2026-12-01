@@ -6,7 +6,7 @@ const shortcutSource = await readFile(new URL('../src/lib/shortcuts.ts', import.
 const shortcutJS = ts.transpileModule(shortcutSource, { compilerOptions: {module:ts.ModuleKind.ESNext} }).outputText;
 source = source.replace("'./shortcuts'", JSON.stringify(`data:text/javascript;base64,${Buffer.from(shortcutJS).toString('base64')}`));
 const js = ts.transpileModule(source, { compilerOptions: { module: ts.ModuleKind.ESNext, target: ts.ScriptTarget.ES2022 } }).outputText;
-const { mergeRepositories, selectRepositoryControl, repositoryControls, isLocal, filterAndSortRepositories, filterMatchCount, readRepositoryFilters, identitiesWithRepositoryAccess } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
+const { mergeRepositories, selectRepositoryControl, repositoryControls, isLocal, filterAndSortRepositories, filterMatchCount, readRepositoryFilters, identitiesWithRepositoryAccess, remoteKey, supportsHostedAutomation } = await import(`data:text/javascript;base64,${Buffer.from(js).toString('base64')}`);
 const local = { id: 'local', localPath: '/repo', localPresent: true, canonicalRemote: 'git@github.com:Owner/Repo.git' };
 const remote = { id: 1, name: 'Repo', owner: 'Owner', htmlUrl: 'https://github.com/owner/repo', private: true, identityId: 'one' };
 const repos = mergeRepositories([local], [remote, { ...remote, identityId: 'two' }, { ...remote, id: 2, name: 'Other', htmlUrl: 'https://github.com/owner/other', identityId: 'two' }]);
@@ -28,6 +28,18 @@ for (const repo of repos) {
 }
 assert.equal(selectRepositoryControl([...repos].reverse(), 'local', 2).repositoryId, 'local');
 assert.deepEqual(selectRepositoryControl([], 'missing', -1), { repositoryId: '', controlIndex: 0 });
+const azureOrigin = 'git@ssh.dev.azure.com:v3/Org/Project%20Name/Repository';
+const azureCatalog = { id: '0000-azure', provider: 'azure', name: 'Repository', owner: 'org',
+  htmlUrl: 'https://dev.azure.com/org/Project%20Name/_git/Repository', private: true, identityId: 'azure-user' };
+const azureIdentity = { id: 'azure-user', azureOrganization: 'org' };
+const [azureLocal] = mergeRepositories([{ ...local, canonicalRemote: azureOrigin, identity: azureIdentity }], [azureCatalog]);
+assert.equal(remoteKey(azureOrigin), remoteKey(azureCatalog.htmlUrl));
+assert.equal(azureLocal.github.provider, 'azure');
+assert.equal(mergeRepositories([], [azureCatalog])[0].hostType, 'azure');
+assert.deepEqual(identitiesWithRepositoryAccess([azureIdentity, {id:'gh-user',providerUsername:'octocat'}], azureLocal), [azureIdentity]);
+assert(supportsHostedAutomation(azureLocal));
+assert(!supportsHostedAutomation({ ...azureLocal, identity: { ...azureIdentity, azureOrganization:'another' } }));
+assert(!supportsHostedAutomation({ ...azureLocal, canonicalRemote:'https://dev.azure.com.example.org/org/project/_git/repo' }));
 console.log('Repository merging and selection checks passed');
 
 const catalog = [

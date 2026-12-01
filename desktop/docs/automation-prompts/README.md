@@ -111,7 +111,7 @@ branches or commits. Corrections record shared Git config on the branch:
 
 - `branch.<correction>.cerberus-target`: development branch.
 - `branch.<correction>.cerberus-remote`: verified remote.
-- `branch.<correction>.cerberus-failed-run`: GitHub run URL.
+- `branch.<correction>.cerberus-failed-run`: Verified CI run URL.
 - `branch.<correction>.cerberus-failed-commit`: failed full SHA.
 
 Release-recovery corrections instead record `cerberus-release-run` and

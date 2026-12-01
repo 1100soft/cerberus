@@ -242,19 +242,76 @@ pub fn prepare(
 }
 pub fn advance_session_checkout(checkout: &Path, revision: &str) -> Result<(), String> {
     let target = resolve_commit(checkout, revision)?;
-    if git(checkout, &["rev-parse", "HEAD"])? == target {
+    let head = git(checkout, &["rev-parse", "HEAD"])?;
+    if head == target {
         return Ok(());
     }
-    if !git(checkout, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
-        return Err("The architect checkout contains pending edits. Resolve them before continuing.".into());
+    if !git(
+        checkout,
+        &["status", "--porcelain", "--untracked-files=normal"],
+    )?
+    .is_empty()
+    {
+        return Err("The reusable automation checkout contains pending edits. Resolve them before continuing.".into());
     }
-    git(checkout, &["merge", "--ff-only", "--no-edit", &target])?;
+    let branch = git(checkout, &["rev-parse", "--abbrev-ref", "HEAD"])?;
+    let run_id = checkout
+        .file_name()
+        .and_then(|name| name.to_str())
+        .ok_or("Invalid automation checkout name")?;
+    if branch != "HEAD" && branch != format!("private/automation-{run_id}") {
+        return Err("Switch the reusable automation checkout back to its app-owned branch before continuing.".into());
+    }
+    if git(checkout, &["merge-base", "--is-ancestor", &head, &target]).is_ok() {
+        git(checkout, &["merge", "--ff-only", "--no-edit", &target])?;
+    } else {
+        let retained = format!("refs/heads/private/automation-checkpoint-{head}");
+        git(checkout, &["update-ref", &retained, &head])?;
+        git(checkout, &["reset", "--keep", &target])?;
+    }
     Ok(())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn reusable_checkout_keeps_diverged_commits_and_refuses_dirty_edits() {
+        let repo = tempfile::tempdir().unwrap();
+        let root = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]).unwrap();
+        let commit = |path: &Path, name: &str| {
+            fs::write(path.join(name), name).unwrap();
+            git(path, &["add", "--", name]).unwrap();
+            git(
+                path,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.com",
+                    "commit",
+                    "-qm",
+                    name,
+                ],
+            )
+            .unwrap();
+            git(path, &["rev-parse", "HEAD"]).unwrap()
+        };
+        let base = commit(repo.path(), "base");
+        let checkout = prepare(root.path(), repo.path(), "repo", "session", Some(&base)).unwrap();
+        let local = commit(&checkout, "architecture.md");
+        let reviewed = commit(repo.path(), "product");
+        fs::write(checkout.join("pending"), "keep me").unwrap();
+        assert!(advance_session_checkout(&checkout, &reviewed).is_err());
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), local);
+        fs::remove_file(checkout.join("pending")).unwrap();
+        advance_session_checkout(&checkout, &reviewed).unwrap();
+        assert_eq!(git(&checkout, &["rev-parse", "HEAD"]).unwrap(), reviewed);
+        let retained = format!("refs/heads/private/automation-checkpoint-{local}");
+        assert_eq!(git(repo.path(), &["rev-parse", &retained]).unwrap(), local);
+    }
+
     #[test]
     fn remote_only_commit_is_fetched_without_moving_existing_refs_or_dirty_files() {
         let remote = tempfile::tempdir().unwrap();

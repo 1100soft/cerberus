@@ -533,7 +533,7 @@ pub fn link_existing(
     let actual = git.remote_url(&root).unwrap_or_default();
     let expected = crate::git::canonical_remote(expected_remote);
     let actual = crate::git::canonical_remote(&actual);
-    let matches = if github_name(&expected).is_some() {
+    let matches = if github_name(&expected).is_some() || crate::azure::remote(&expected).is_some() {
         expected.eq_ignore_ascii_case(&actual)
     } else {
         expected == actual

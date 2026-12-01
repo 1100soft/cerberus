@@ -8,7 +8,7 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 function readChats(): AgentChat[] {
   try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...chat, running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
 }
@@ -25,19 +25,59 @@ function storageError(error:unknown,source='database'){
 }
 function clearStorageError(source:string){storageErrors.delete(source);storageStatus();}
 let restorePromise:Promise<void>|undefined;
+function mergeSavedChats(saved:AgentChat[]){
+  const merged=new Map(chats.map(chat=>[chat.id,chat]));
+  let changed=false;
+  for(const chat of saved){
+    const current=merged.get(chat.id);
+    if(dirtyChats.has(chat.id)||current?.running||current&&chat.updatedAt<current.updatedAt)continue;
+    if(current&&chat.updatedAt===current.updatedAt&&current.status===chat.status&&!legacyBackupPending.has(chat.id)){
+      legacyBackupPending.delete(chat.id);
+      continue;
+    }
+    merged.set(chat.id,{...chat,running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});
+    legacyBackupPending.delete(chat.id);
+    changed=true;
+  }
+  if(changed){chats=[...merged.values()].sort((a,b)=>b.updatedAt-a.updatedAt);emit();}
+}
 export function initializeAgentChats():Promise<void>{
   if(!restorePromise)restorePromise=(async()=>{
     if(!('__TAURI_INTERNALS__' in window)||!api.agentConversations)return;
     try{
-      const saved=await api.agentConversations();
-      const merged=new Map(chats.map(chat=>[chat.id,chat]));
-      for(const chat of saved){const current=merged.get(chat.id);if(!dirtyChats.has(chat.id)&&(!current||chat.updatedAt>=current.updatedAt))merged.set(chat.id,{...chat,running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});}
-      chats=[...merged.values()].sort((a,b)=>b.updatedAt-a.updatedAt);emit();
-      for(const chat of chats){const prior=saved.find(item=>item.id===chat.id);if(!prior||chat.updatedAt>prior.updatedAt)dirtyChats.set(chat.id,chat);else legacyBackupPending.delete(chat.id);}
+      if(api.agentConversationPage){
+        let before:{updated:number;id:string}|undefined;
+        do{
+          const page=await api.agentConversationPage(before);
+          mergeSavedChats(page.records);
+          before=page.next||undefined;
+        }while(before);
+      }else mergeSavedChats(await api.agentConversations());
+      for(const id of legacyBackupPending){
+        const chat=getAgentChat(id);
+        if(chat&&!dirtyChats.has(id))dirtyChats.set(id,chat);
+      }
       nativeStoreReady=true;clearStorageError('restore');scheduleFlush();
     }catch(error){storageError(error,'restore');restorePromise=undefined;}
   })();
   return restorePromise;
+}
+const loadingSavedChats=new Map<string,Promise<AgentChat|undefined>>();
+export function loadSavedAgentConversation(repositoryId:string,conversationId:string){
+  const existing=getAgentChat(conversationId);
+  if(existing?.repositoryId===repositoryId)return Promise.resolve(existing);
+  const key=JSON.stringify([repositoryId,conversationId]);
+  const pending=loadingSavedChats.get(key);
+  if(pending)return pending;
+  const task=Promise.resolve().then(async()=>{
+    const chat=await api.readAgentConversation(repositoryId,conversationId);
+    if(chat?.id===conversationId&&chat.repositoryId===repositoryId){
+      mergeSavedChats([chat]);
+      return getAgentChat(conversationId);
+    }
+  }).finally(()=>loadingSavedChats.delete(key));
+  loadingSavedChats.set(key,task);
+  return task;
 }
 async function flushChats(){
   if(saving||!api.saveAgentConversation||!('__TAURI_INTERNALS__' in window))return;
@@ -172,6 +212,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
 }
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
   const chat=chatId?getAgentChat(chatId):undefined;
+  if(chat?.running)updateAgentChat(chat.id,{stopRequested:true});
   if(chat?.externalAutomation&&chat.automationContext)return api.cancelDraft(chat.automationContext.runId);
   return invoke('cancel_agent',{repositoryId,automationRunId:chat?.automationContext?.runId||null});
 };
@@ -195,7 +236,7 @@ export async function runExternalAutomation(repositoryId:string,profile:AgentPro
   const record:AgentChat={externalAutomation:true,automationContext,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
   try{
     const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,automationContext?.runId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id);
-    updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:undefined,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
+    updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:existing?.session,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
     window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:profile.provider}}));
     return {text:result.text||'Completed',chatId:id};
   }catch(error){updateAgentChat(id,{running:false,status:String(error),activity:(getAgentChat(id)?.activity||'')+'\n'+String(error)});throw error;}

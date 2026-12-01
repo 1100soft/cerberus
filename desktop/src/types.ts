@@ -5,6 +5,7 @@ export type Identity = {
   gitEmail: string;
   color?: string;
   providerUsername?: string;
+  azureOrganization?: string;
   connected?: boolean;
   connectionError?: string;
 };
@@ -48,6 +49,7 @@ export type ImportResult = { repository: Repository; warnings: string[] };
 
 export type RepositoryUpdate = {
   githubCreate?: {private:boolean};
+  azureCreate?: boolean;
   displayName: string;
   localPath: string;
   canonicalRemote?: string | null;
@@ -68,5 +70,5 @@ export type CodexMessage = {createdAt?:number; id: string; role: string; text: s
 
 export type CodexMessagePage = { data: CodexMessage[]; nextCursor?: string | null };
 
-export type GithubRepository = { id: number; name: string; fullName: string; owner: string; private: boolean; htmlUrl: string; updatedAt?: string; pushedAt?: string; defaultBranch?: string; identityId: string };
+export type GithubRepository = { id: number | string; provider?: 'azure'; name: string; fullName: string; owner: string; private: boolean; htmlUrl: string; updatedAt?: string; pushedAt?: string; defaultBranch?: string; identityId: string };
 export type GithubCatalog = { repositories: GithubRepository[]; warnings: string[]; failedIdentityIds?: string[] };

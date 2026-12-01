@@ -1,4 +1,5 @@
 use crate::{
+    azure,
     db::Database,
     git::GitService,
     github,
@@ -17,18 +18,36 @@ fn snapshot(db: &Database, git: &GitService, id: &str) -> Result<Repository, Str
     db.save_snapshot(id, &repository)?;
     Ok(repository)
 }
-fn plan(db: &Database, update: &RepositoryUpdate) -> Result<Option<github::CreationPlan>, String> {
+type RemoteCreation = Box<dyn FnOnce() -> Result<String, String>>;
+fn plan(db: &Database, update: &RepositoryUpdate) -> Result<Option<RemoteCreation>, String> {
+    if update.azure_create && (update.host_type != "azure" || update.github_create.is_some()) {
+        return Err("Select Azure DevOps for Azure repository creation.".into());
+    }
+    if update.host_type == "azure" {
+        let Some(remote) = update.canonical_remote.as_deref().and_then(azure::remote) else {
+            return Err("Choose an Azure organization, project and repository.".into());
+        };
+        let identity = update.identity_id.as_deref().unwrap_or("");
+        if update.azure_create {
+            return Ok(Some(Box::new(azure::prepare_creation(
+                db, identity, remote,
+            )?)));
+        }
+        azure::check_access(db, identity, &remote)?;
+        return Ok(None);
+    }
     match &update.github_create {
         Some(options) => {
             if update.host_type != "github" {
                 return Err("Remote creation is available for GitHub repositories only.".into());
             }
-            Ok(Some(github::prepare_creation(
+            let plan = github::prepare_creation(
                 db,
                 update.identity_id.as_deref().unwrap_or(""),
                 update.canonical_remote.as_deref().unwrap_or(""),
                 options.private,
-            )?))
+            )?;
+            Ok(Some(Box::new(move || plan.create())))
         }
         None => {
             github::ensure_identity_access(
@@ -50,13 +69,13 @@ pub fn configure(
         .map_err(|error| error.to_string())?;
     db.repository_path(id)?;
     let created = if let Some(plan) = plan(db, &update)? {
-        let remote = plan.create()?;
+        let remote = plan()?;
         update.canonical_remote = Some(remote.clone());
         Some(remote)
     } else {
         None
     };
-    db.update(id,git,update).map_err(|error|match &created{Some(remote)=>format!("GitHub repository created at {remote}, but local linking failed: {error}. Turn off remote creation and save again to link it."),None=>error})?;
+    db.update(id,git,update).map_err(|error|match &created{Some(remote)=>format!("Remote repository created at {remote}, but local linking failed: {error}. Turn off remote creation and save again to link it."),None=>error})?;
     snapshot(db, git, id)
 }
 pub fn create(
@@ -74,7 +93,9 @@ pub fn create(
     if git.root(&path).is_ok() {
         return Err("That folder is already a Git repository. Import it instead.".into());
     }
-    if !["github", "gitlab", "bitbucket", "local", "custom"].contains(&update.host_type.as_str()) {
+    if !["github", "azure", "gitlab", "bitbucket", "local", "custom"]
+        .contains(&update.host_type.as_str())
+    {
         return Err("Unsupported host type".into());
     }
     if let Some(id) = &update.identity_id {
@@ -82,8 +103,7 @@ pub fn create(
             return Err("Identity not found".into());
         }
     }
-    let remote = plan(db, &update)?
-        .map(|plan| Box::new(move || plan.create()) as Box<dyn FnOnce() -> Result<String, String>>);
+    let remote = plan(db, &update)?;
     create_prepared(db, git, update, remote)
 }
 fn initial_commit(
@@ -102,7 +122,9 @@ fn initial_commit(
     // An empty-tree commit never stages existing project files or secrets.
     let tree = git.text(path, &["mktree"]).map_err(|e| e.to_string())?;
     let mut args = Vec::new();
-    if let Some(identity) = identity {
+    if let Some(identity) =
+        identity.filter(|identity| !identity.git_name.is_empty() && !identity.git_email.is_empty())
+    {
         args.extend([
             "-c".to_owned(),
             format!("user.name={}", identity.git_name),
@@ -140,6 +162,7 @@ fn create_prepared(
     let mut local = update.clone();
     local.canonical_remote = None;
     local.github_create = None;
+    local.azure_create = false;
     db.update(&id, git, local)?;
     if let Err(error) = initial_commit(db, git, &path, update.identity_id.as_deref()) {
         warnings.push(format!(
@@ -178,6 +201,7 @@ mod tests {
     fn update(path: &std::path::Path) -> RepositoryUpdate {
         RepositoryUpdate {
             github_create: None,
+            azure_create: false,
             display_name: "New repo".into(),
             local_path: path.to_string_lossy().into(),
             canonical_remote: None,
@@ -187,6 +211,26 @@ mod tests {
             tags: vec![],
         }
     }
+    #[test]
+    fn azure_auth_without_an_author_inherits_git_configuration() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path().join("repository");
+        let git = GitService::default();
+        git.init(&repo, "main").unwrap();
+        git.mutate(&repo, &["config", "user.name", "Local Author"])
+            .unwrap();
+        git.mutate(&repo, &["config", "user.email", "author@example.test"])
+            .unwrap();
+        let db = Database::open(root.path().join("app.db")).unwrap();
+        let identity = db.save_azure_identity("azure-id", "contoso").unwrap();
+        initial_commit(&db, &git, &repo, Some(&identity.id)).unwrap();
+        assert_eq!(
+            git.text(&repo, &["log", "-1", "--format=%an <%ae>"])
+                .unwrap(),
+            "Local Author <author@example.test>"
+        );
+    }
+
     #[test]
     fn failed_remote_keeps_local_files_and_identity() {
         let root = tempfile::tempdir().unwrap();

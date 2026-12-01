@@ -63,6 +63,12 @@ try{
  assert(!architectureOnly([]));
  assert.deepEqual(readArchitectureReview('```json\n{"disposition":"approved"}\n```'),{disposition:'approved',findings:''});
  assert.equal(readArchitectureReview('{"disposition":"repair","findings":"broken link"}').findings,'broken link');
+ const approved='```json\n{"disposition":"approved"}\n```';
+ const blocked='```json\n{"disposition":"blocked","findings":"missing diff"}\n```';
+ assert.equal(readArchitectureReview('Reviewed the supplied evidence.\n'+approved).disposition,'approved');
+ assert.throws(()=>readArchitectureReview(blocked+'\n'+approved),/single JSON/);
+ assert.equal(readArchitectureReview(approved+'\nWorktree retained.').disposition,'approved');
+ assert.equal(readArchitectureReview('{"disposition":"approved","findings":{"summary":"Links verified"}}').findings,'Links verified');
  assert.throws(()=>readArchitectureReview('{"disposition":"repair"}'));
  console.log('Workflow configuration checks passed: create/update/delete, runtime/account preservation, malformed proposals, stale revisions and concurrent edits.');
 }finally{await rm(dir,{recursive:true,force:true});}

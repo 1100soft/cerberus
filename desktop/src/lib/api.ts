@@ -54,6 +54,12 @@ export const api = {
   async workflowConfigOpen():Promise<void>{return invoke('workflow_config_open');},
 
   async cleanupAutomationCheckout(repositoryId:string,runId:string):Promise<boolean>{if(!inTauri())return false;return invoke('cleanup_automation_checkout',{repositoryId,runId});},
+  async agentConversationPage(before?:{updated:number;id:string}):Promise<{records:AgentChat[];next?:{updated:number;id:string}|null}>{
+    return invoke('agent_conversation_page',{before:before||null});
+  },
+  async readAgentConversation(repositoryId:string,conversationId:string):Promise<AgentChat|null>{
+    return inTauri()?invoke('read_agent_conversation',{repositoryId,conversationId}):null;
+  },
   async agentConversations():Promise<AgentChat[]>{if(!inTauri())return [];return invoke('agent_conversations');},
   async saveAgentConversation(chat:AgentChat):Promise<void>{if(!inTauri())return;return invoke('save_agent_conversation',{chat});},
   async localActivityPresence(active:boolean):Promise<void>{if(!inTauri())return;return invoke('local_activity_presence',{active});},
@@ -72,6 +78,16 @@ export const api = {
       { id: 103, name: "design-system", fullName: "northstar/design-system", owner: "northstar", private: true, htmlUrl: "https://github.com/northstar/design-system", defaultBranch: "main", identityId: "work" },
       { id: 104, name: "garden", fullName: "alex/garden", owner: "alex", private: false, htmlUrl: "https://github.com/alex/garden", defaultBranch: "main", identityId: "personal" }
     ], warnings: [] };
+  },
+  async azureRepositories():Promise<GithubCatalog>{return inTauri()?invoke('azure_repositories'):{repositories:[],warnings:[]};},
+  async azureProjects(identityId:string):Promise<string[]>{return inTauri()?invoke('azure_projects',{identityId}):[];},
+  async connectAzure(organization:string,token:string,identityId?:string):Promise<Identity>{
+    return invoke('azure_connect',{organization,token,identityId:identityId||null});
+  },
+  async openAzureTokenSettings(organization:string):Promise<void>{return invoke('open_azure_token_settings',{organization});},
+  async disconnectAzure(identityId:string):Promise<void>{return invoke('azure_disconnect',{identityId});},
+  async cloneAzureRepository(identityId:string,remote:string,parent:string):Promise<ImportResult>{
+    return invoke('clone_azure_repository',{identityId,remote,parent});
   },
   async githubCiRuns(repositoryId:string):Promise<GithubCiRun[]> {
     if(inTauri())return invoke('github_ci_runs',{repositoryId});
@@ -200,7 +216,7 @@ export const api = {
   async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
   async architectureHandoffTarget(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_handoff_target',{repositoryId,name,id});},
   async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
-  async inspectAutomationCommit(repositoryId:string,sha:string):Promise<{paths:string[];diagnostics:string;parentSha?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha});},
+  async inspectAutomationCommit(repositoryId:string,sha:string,includeDiff=false):Promise<{paths:string[];diagnostics:string;parentSha?:string;diff?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha,includeDiff});},
   async repositoryCommitOrigins(repositoryId:string):Promise<Record<string,string[]>>{return inTauri()?invoke('repository_commit_origins',{repositoryId}):{};},
   async repositoryAutomationLogs(repositoryId:string):Promise<AutomationLogSummary[]>{
     if(!inTauri())return [...demoAutomationLogs.values()].filter(item=>item.repositoryId===repositoryId).map(item=>({...item,conversationId:item.conversation?.id}));

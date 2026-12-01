@@ -6,16 +6,19 @@ use std::{fs, path::Path};
 pub struct Request {
     id: String,
     action: Action,
-    automation_id: String,
+    automation_id: Option<String>,
     repository_id: String,
-    run_id: String,
+    run_id: Option<String>,
+    branch: Option<String>,
+    commit_sha: Option<String>,
 }
 
 #[derive(Deserialize, Serialize)]
-#[serde(rename_all = "lowercase")]
+#[serde(rename_all = "camelCase")]
 enum Action {
     Retry,
     Delete,
+    RecheckCommit,
 }
 
 fn valid_id(id: &str) -> bool {
@@ -46,7 +49,10 @@ pub fn pending(root: &Path) -> Result<Option<Request>, String> {
         let Some(id) = path
             .file_name()
             .and_then(|name| name.to_str())
-            .and_then(|name| name.strip_suffix(".request.json"))
+            .and_then(|name| {
+                name.strip_suffix(".commit.request.json")
+                    .or_else(|| name.strip_suffix(".request.json"))
+            })
             .filter(|id| valid_id(id))
         else {
             continue;
@@ -66,9 +72,23 @@ pub fn pending(root: &Path) -> Result<Option<Request>, String> {
             .and_then(|bytes| serde_json::from_slice::<Request>(&bytes).ok());
         if let Some(request) = request.filter(|request| {
             request.id == id
-                && valid_id(&request.automation_id)
                 && valid_id(&request.repository_id)
-                && valid_id(&request.run_id)
+                && match request.action {
+                    Action::Retry | Action::Delete => {
+                        request.automation_id.as_deref().is_some_and(valid_id)
+                            && request.run_id.as_deref().is_some_and(valid_id)
+                    }
+                    Action::RecheckCommit => {
+                        request.branch.as_deref().is_some_and(|branch| {
+                            !branch.is_empty()
+                                && branch.len() <= 1024
+                                && !branch.chars().any(char::is_control)
+                        }) && request.commit_sha.as_deref().is_some_and(|sha| {
+                            matches!(sha.len(), 40 | 64)
+                                && sha.bytes().all(|byte| byte.is_ascii_hexdigit())
+                        })
+                    }
+                }
         }) {
             return Ok(Some(request));
         }
@@ -97,6 +117,18 @@ pub fn finish(root: &Path, id: &str, error: Option<&str>) -> Result<(), String> 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn claims_commit_rechecks_in_the_versioned_queue() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = queue(root.path());
+        fs::create_dir(&dir).unwrap();
+        fs::write(dir.join("commit-one.commit.request.json"), r#"{"id":"commit-one","action":"recheckCommit","repositoryId":"project","branch":"wip","commitSha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}"#).unwrap();
+        let request = pending(root.path()).unwrap().unwrap();
+        assert!(matches!(request.action, Action::RecheckCommit));
+        assert_eq!(request.branch.as_deref(), Some("wip"));
+        assert!(pending(root.path()).unwrap().is_none());
+    }
 
     #[test]
     fn claim_once_and_record_result() {
