@@ -702,10 +702,15 @@ async function tick(now=Date.now()){
           if(!original)claimed.set(key,claim);
         }catch(error){console.warn('Could not claim handoff:',error);continue;}
       }
+        const conditionSets=automationConditionSets(job);
         for(const [pendingKey,item] of pendingConditionEvents){
           if(item.jobId!==job.id||item.repositoryId!==pending.repositoryId)continue;
-          const commit=pending.events.commit, other=item.events.commit;
-          if(item===pending||(!commit&&!other)||commit&&other&&commit.sha===other.sha&&commit.branch===other.branch)pendingConditionEvents.delete(pendingKey);
+          const commit=pending.events.commit, queued=item.events.commit;
+          const independentCommit=!!queued?.sha&&conditionSets[item.setIndex]?.length===1&&
+            (queued.sha!==commit?.sha||queued.branch!==commit?.branch);
+          // A complete commit event has its own queue entry. Clear partial OR
+          // rows so future events cannot reuse inputs from before this dispatch.
+          if(item===pending||!independentCommit)pendingConditionEvents.delete(pendingKey);
         }
         if(conditions.includes('changeCount')){try{const summary=await api.repositoryChangeSummary(pending.repositoryId);lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`,{head:summary.head,count:summary.changedLines});}catch{/* Retry from the last known count on the next change. */}}
         if(event)try{markCiHandled(job.id,pending.repositoryId,event);}catch(error){console.warn('Could not save handled CI run:',error);if(claim)await api.releaseHandoff(claim.repositoryId,claim.name,claim.id);continue;}

@@ -1013,6 +1013,7 @@ input[type="number"] { text-align: right; }
 .automation-page .saved-prompt-list { flex: 1; min-height: 0; overflow: auto; align-content: start; }
 .automation-editor-grid.automation-editor-solo { grid-template-columns: minmax(0,1fr); }
 
+.automation-rule-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
 .automation-ai-feature { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
 .automation-ai-feature > button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); }
 .automation-ai-feature > button[aria-pressed="true"] { border-color: var(--accent-codex-border); color: var(--accent-codex); }
