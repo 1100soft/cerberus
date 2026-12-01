@@ -101,6 +101,11 @@ names such as `Folders/Reports`, while labels use `Labels/Reports`. Existing sho
 Proton names are matched only against a confirmed server folder; exact names are
 preserved. A missing name remains unassigned until you select or create a folder.
 
+Cerberus subscribes newly created folders on the IMAP server so webmail and
+clients that show only subscribed folders can display them. Use **Sync folder
+subscriptions** on the Email page to subscribe existing folders in the selected
+mailbox. Refresh the folder list in your other client after syncing.
+
 
 Select an email to read it without automatically marking it read. Use the envelope
 button to mark read/unread and the star to flag/unflag. The Trash button moves mail
