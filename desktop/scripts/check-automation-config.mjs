@@ -67,6 +67,9 @@ try{
  const blocked='```json\n{"disposition":"blocked","findings":"missing diff"}\n```';
  assert.equal(readArchitectureReview('Reviewed the supplied evidence.\n'+approved).disposition,'approved');
  assert.throws(()=>readArchitectureReview(blocked+'\n'+approved),/single JSON/);
+ const shell='```bash\ncargo test --help\n```';
+ assert.equal(readArchitectureReview(shell+'\n'+approved).disposition,'approved');
+ assert.throws(()=>readArchitectureReview(shell+'\n'+blocked),/missing diff/);
  assert.equal(readArchitectureReview(approved+'\nWorktree retained.').disposition,'approved');
  assert.equal(readArchitectureReview('{"disposition":"approved","findings":{"summary":"Links verified"}}').findings,'Links verified');
  assert.throws(()=>readArchitectureReview('{"disposition":"repair"}'));

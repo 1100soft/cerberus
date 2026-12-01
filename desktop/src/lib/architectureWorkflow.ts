@@ -32,10 +32,12 @@ export function readArchitectureReview(text:string) {
   const answer=text.trim();
   try{response=JSON.parse(answer);}
   catch{
-    const blocks=[...answer.matchAll(/```(?:json)?[ \t]*\r?\n([\s\S]*?)```/gi)];
+    const blocks=[...answer.matchAll(/^[ \t]*(`{3,})([^\r\n`]*)\r?\n([\s\S]*?)^[ \t]*\1[ \t]*\r?$/gm)];
     const verdicts=blocks.flatMap(block=>{
+      const language=block[2].trim().toLowerCase();
+      if(language&&language!=='json')return [];
       try{
-        const parsed:unknown=JSON.parse(block[1]);
+        const parsed:unknown=JSON.parse(block[3]);
         return parsed&&typeof parsed==='object'&&'disposition' in parsed?[parsed]:[];
       }catch{return [];}
     });
