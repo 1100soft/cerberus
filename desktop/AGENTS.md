@@ -9,6 +9,8 @@
 
 For dashboard sizing changes, run `/usr/bin/python3 desktop/scripts/check-viewport.py` on Linux with GTK/WebKitGTK installed. Check that the panes fill the viewport, not merely that they do not overflow. WebKit and Chromium differ in how CSS zoom interacts with viewport-unit lengths: anchor the dashboard with fixed `inset: 0` rather than dividing its height by the zoom factor.
 
+The [Automation topology decision](docs/automation-topology.md) defines the project graph, shared editor, and declarative outputs.
+
 ## General pane layout rule
 
 All current and future panes must respond to live window resizing, not just the

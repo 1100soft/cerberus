@@ -18,6 +18,10 @@ Running automation log checkpoints preserve routing metadata in the same cache
 and write queue as streamed progress, so downstream actions can read the
 verified destination while the originating agent is still running.
 
+## Automation topology
+
+The agreed design derives a project-scoped graph from saved automation definitions and shows it alongside the global automation list. Both panes share the definition editor. See the [Automation topology decision](automation-topology.md) for derivation rules, rollout proposals, and verification.
+
 ## Organizing provider actions
 
 Use the shared **Add identity** menu for connection actions. Keep the header
