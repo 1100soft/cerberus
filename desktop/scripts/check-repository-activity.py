@@ -26,6 +26,24 @@ script = r"""
  const {restoreAgentConversation}=await import(modulePath(browserSource,'agentChats'));
  const {savePrompt,savedPrompts}=await import(modulePath(browserSource,'savedPrompts'));
  const repo=(await api.repositories())[0];let records=[];
+ const scrollProfile={id:'fixture',provider:'codex',label:'Fixture'};
+ const addTranscript=(id,name,repositoryId=repo.id)=>{
+  restoreAgentConversation({id,repositoryId,profile:scrollProfile,name,status:'Completed',running:false,activity:'',updatedAt:Date.now(),
+    messages:Array.from({length:40},(_,i)=>({id:id+'-'+i,role:i%2?'assistant':'user',text:name+' message '+i}))});
+ };
+ const visibleMessage=pane=>[...pane.querySelectorAll('[data-message-id]')].find(row=>row.getBoundingClientRect().bottom>pane.getBoundingClientRect().top)?.dataset.messageId;
+ const sessionCheck=JSON.parse(sessionStorage.getItem('fixture-conversation-scroll-reload')||'null');
+ if(sessionCheck){
+  addTranscript('reader-two','Scroll conversation two');
+  addTranscript('architect-one','Scroll architect one');
+  await wait(()=>document.querySelector('.repo-row'));document.querySelector('.repo-row').click();
+  const reader=await wait(()=>document.querySelector('.chat-message-column [data-message-id="reader-two-0"]')?.closest('.codex-messages'));
+  const architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
+  await wait(()=>visibleMessage(reader)===sessionCheck.reader && visibleMessage(architect)===sessionCheck.architect);
+  assert(localStorage.getItem('gitcerberus.architectOpen')==='true','Architect state did not survive reload');
+  window.__savedPromptCheck={passed:true,checks:'mixed activity, live logs, handoff navigation, and scroll and Architect state across conversations, projects and reload'};
+  return;
+ }
  api.repositoryAutomationLogs=async id=>records.filter(run=>run.repositoryId===id).map(run=>({...run,conversationId:run.conversation?.id}));
  api.repositoryCommitOrigins=async()=>({'script-run':['a'.repeat(40)]});
  api.writeAutomationLog=async entry=>{records=records.filter(item=>item.runId!==entry.runId);records.push(entry);};
@@ -112,7 +130,56 @@ script = r"""
   row.click();
   await wait(()=>[...document.querySelectorAll('.conversation-markdown')].some(message=>message.textContent.includes(response)));
  }
- window.__savedPromptCheck={passed:true,checks:'mixed activity, Script filter/persistence, live timestamped output, follow-scroll/manual scroll preservation, exact handoff/commit links in both directions and local log fallback, stored agent rehydration, zoom 100/140/150'};
+ addTranscript('reader-one','Scroll conversation one');
+ addTranscript('reader-two','Scroll conversation two');
+ addTranscript('architect-one','Scroll architect one');
+ const rowNamed=name=>[...document.querySelectorAll('.codex-thread-list > button')].find(button=>button.textContent.includes(name));
+ const openConversation=async(name,id)=>{
+  (await wait(()=>rowNamed(name))).click();
+  return wait(()=>{const pane=document.querySelector('.chat-message-column .codex-messages');return pane?.querySelector('[data-message-id="'+id+'-0"]')&&pane;});
+ };
+ const moveReader=async(pane,top)=>{
+  pane.dispatchEvent(new WheelEvent('wheel',{deltaY:-1,bubbles:true}));
+  pane.scrollTop=top;
+  await pause();assert(Math.abs(pane.scrollTop-top)<5,'Fixture did not reach requested scroll position');
+ };
+ let reader=await openConversation('Scroll conversation one','reader-one');
+ await moveReader(reader,164);
+ reader=await openConversation('Scroll conversation two','reader-two');
+ await moveReader(reader,287);
+ reader=await openConversation('Scroll conversation one','reader-one');
+ await wait(()=>Math.abs(reader.scrollTop-164)<5);
+ reader=await openConversation('Scroll conversation two','reader-two');
+ await wait(()=>Math.abs(reader.scrollTop-287)<5);
+ localStorage.setItem('gitcerberus.architect:'+repo.id,'architect-one');
+ const edge=await wait(()=>document.querySelector('.architect-edge-toggle'));
+ assert(Math.abs(edge.getBoundingClientRect().right-document.querySelector('.codex-conversations').getBoundingClientRect().right)<2,'Architect tab is away from right edge');
+ assert(edge.querySelector('svg').getBoundingClientRect().right<=document.querySelector('.codex-conversations').getBoundingClientRect().right,'Architect chevrons are clipped');
+ edge.click();
+ let architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
+ await moveReader(architect,120);
+ document.querySelector('[aria-label="Hide architect"]').click();
+ await wait(()=>!document.querySelector('.architect-messages'));
+ assert(localStorage.getItem('gitcerberus.architectOpen')==='false','Architect closed state was not saved');
+ document.querySelector('.architect-edge-toggle').click();
+ architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
+ await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect reopen offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
+ const savedReaderAnchor=visibleMessage(document.querySelector('.chat-message-column .codex-messages'));
+ const projectRows=[...document.querySelectorAll('.repo-row')];
+ assert(projectRows.length>1,'Project-switch fixture needs two projects');
+ const selectedRow=projectRows.find(row=>row.classList.contains('selected'))||projectRows[0];
+ const otherRow=projectRows.find(row=>row!==selectedRow);
+ otherRow.click();
+ await wait(()=>!document.querySelector('.architect-messages [data-message-id="architect-one-0"]'));
+ assert(document.querySelector('.architect-messages')&&localStorage.getItem('gitcerberus.architectOpen')==='true','Architect did not stay open on project switch');
+ selectedRow.click();
+ architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
+ await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect project return offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
+ await wait(()=>{const current=document.querySelector('.chat-message-column .codex-messages');return current&&visibleMessage(current)===savedReaderAnchor;});
+ await wait(()=>Object.keys(JSON.parse(localStorage.getItem('gitcerberus.conversationScroll')||'{}')).some(key=>key.includes('architect-one')));
+ await pause();await pause();await pause();
+ sessionStorage.setItem('fixture-conversation-scroll-reload',JSON.stringify({reader:savedReaderAnchor,architect:visibleMessage(architect)}));
+ location.reload();
 })().catch(e=>{window.__savedPromptCheck={passed:false,error:String(e),pane:document.querySelector('.chat-message-column')?.textContent}});
 """
 
@@ -157,10 +224,11 @@ def poll():
 
 def loaded(webview,event):
     global started
-    if event==WebKit2.LoadEvent.FINISHED and not started:
-        started=True
+    if event==WebKit2.LoadEvent.FINISHED and not finished:
         view.evaluate_javascript(script+'\nvoid 0;',-1,None,None,None,None)
-        GLib.timeout_add(300,poll)
+        if not started:
+            started=True
+            GLib.timeout_add(300,poll)
 
 view.connect('load-changed',loaded)
 view.load_uri('http://127.0.0.1:3000')

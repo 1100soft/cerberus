@@ -525,7 +525,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             if(handoff&&payload&&await api.publishHandoff(repositoryId,handoff,runId,JSON.stringify(payload))){
               log.emittedHandoffs!.push(handoff);void tick();
             }
-          }else if(/^blocked\b/i.test(result.trim()))throw new Error(result);
+          }else if(/^(?:(?:#{1,6} |\*\*|__)+)?blocked\b/i.test(result.trim()))throw new Error(result);
           window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:job.provider}}));
         }
       }catch(error){failure=String(error);failures++;if(agentStarted){const recent=agentChatId?getAgentChat(agentChatId):undefined;if(recent&&recent.updatedAt>=createdAt)activity=recent.activity||activity;}}

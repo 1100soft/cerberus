@@ -46,6 +46,14 @@ An approved release preparation follows the normal publication route: emit integ
 
 Release approval provenance — mandatory output check:
 Use one canonical top-level JSON contract on every approved release handoff: reviewRun, reviewedSha, releasePlan, documentationReviewed:true, documentationPaths and variables.release:true. releasePlan.previousTargetSha must be present as a string (an empty string is valid only for an independently verified absent target); keep the complete plan unchanged. Never emit reviewRun:null, omit it, put it only inside another object, substitute a session ID, or invent an identifier. A prose claim that review succeeded is insufficient.
+For a release-preparation approval, load the original retained Release handoff
+named by the commit's release-run trailer. Assign its parsed `releasePlan` object
+directly to the outgoing JSON, then assert deep equality against the retained
+object before writing. The top-level integrate destination is the development
+branch. The nested plan's target branch is the stable release branch. Copy the
+nested plan wholesale, including prefixes, stage, progress level, and any empty
+values. Preparation status and integration destination belong outside that plan.
+
 Review creates reviewRun: use the exact basename stem of THIS Review's configured outgoing handoff path (the run ID supplied by Cerberus); confirm it against CERBERUS_ACTIVITY_RUN_ID when that environment variable is available. Do not copy an upstream run ID or generate a UUID. Only after performing the actual review, set reviewRun explicitly to that value in the approved integrate/publish JSON. Write the JSON to TEMP_JSON in the same directory as the intended output, then run the check below; it validates the payload and atomically publishes it to OUTPUT_HANDOFF only after every check passes. Read back the final file and report the approving Review run ID. If identity or any required field cannot be verified, report BLOCKED and emit no approved handoff.
 
 Run this Python check on the staged JSON (replace TEMP_JSON and OUTPUT_HANDOFF with real paths, and use the exact configured final output path; the dash means Review is authoring a new approval):

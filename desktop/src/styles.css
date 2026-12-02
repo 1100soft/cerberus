@@ -1413,4 +1413,35 @@ input[type="number"] { text-align: right; }
 .architect-conversation { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: auto; border-inline-start: 1px solid var(--border-control); padding-inline-start: 10px; }
 .architect-conversation > header { display: flex; justify-content: space-between; align-items: center; }
 .architect-conversation textarea { display: block; width: 100%; box-sizing: border-box; }
-.architect-messages { flex: 1 1 auto; min-height: 0; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+.architect-messages { flex: 1 1 auto; min-height: 56px; overflow: auto; overflow-wrap: anywhere; white-space: pre-wrap; }
+
+.architect-conversation > .chat-composer { flex: 0 0 auto; max-height: none; overflow: visible; }
+.architect-conversation .chat-composer-actions > .app-select { min-width: 0; max-width: 100%; }
+.architect-conversation .chat-composer textarea { max-height: clamp(44px, 12vh, 100px); }
+.chat-composer.provider-claude { --composer-provider: var(--provider-claude); }
+
+.codex-panel .codex-conversations { position: relative; }
+.codex-panel .codex-conversations:has(.architect-edge-toggle) { padding-inline-end: 38px; }
+.architect-edge-toggle {
+  position: absolute;
+  z-index: 2;
+  inset-inline-end: 0;
+  top: 42%;
+  width: 34px;
+  min-height: 36px;
+  padding: 6px;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  border: 1px solid var(--border-control);
+  border-radius: 8px 0 0 8px;
+  color: var(--text-primary);
+  background: var(--surface-control);
+}
+.architect-edge-toggle > svg { flex: none; }
+
+.architect-conversation > header > button { display: grid; place-items: center; }
+@media (prefers-reduced-motion: no-preference) {
+  .architect-conversation { animation: architect-slide-in 160ms ease-out; }
+  @keyframes architect-slide-in { from { transform: translateX(30px); opacity: .45; } }
+}

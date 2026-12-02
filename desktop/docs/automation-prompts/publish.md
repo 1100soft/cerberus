@@ -34,6 +34,16 @@ Report `PUBLISHED`, `ALREADY_SATISFIED`, `AWAITING_REVIEW`, `REVISION_REQUIRED`,
 
 Release continuation after development publication: if variables.release=true, a releasePlan, or verified release commit trailers are present, preserve and independently verify the full original manual Release intent and Review approval. Require the unchanged exact requested version/target, reviewedSha, reviewRun, documentationReviewed:true and inspected documentationPaths. A missing/conflicting release contract is BLOCKED, never downgraded to an ordinary publication. A temporary correction arriving through Integrate is published as the original verified development source branch with its real upstream, not the correction branch's invented upstream.
 
+Release ancestry uses two independent histories. For development, verify that
+the captured source SHA is an ancestor of the reviewed preparation and that the
+remote development ref equals the reviewed SHA after publication. For stable
+publication, verify that the release target still equals
+`releasePlan.previousTargetSha` (or remains absent for a first release).
+The release script creates a new stable commit on that target with the reviewed
+development tree. The stable tip and development SHA can diverge by design.
+Do not compare their ancestry or reconcile them. If both independent checks
+pass and the tags are absent, emit release-ready.
+
 For a release-marked task, development publication alone is not ALREADY_SATISFIED. Publish or independently verify the exact approved prepared SHA at the original development upstream (including after Integrate already pushed it). Require the remote source tip to equal the exact reviewed SHA, not merely contain a patch or a newer unreviewed descendant. If it differs, preserve the goal and request fresh review; never release that other SHA. After successful exact publication verification, explicitly emit the conditional release-ready handoff, even if no push or commit was necessary. Verify that the handoff file was written.
 
 Write structured JSON containing the unchanged releasePlan, reviewedSha, reviewRun, documentationReviewed:true, documentationPaths, validation, sourcePublished:true, publishedSha (same exact reviewed SHA), publishRun (this Publish run ID), verified development remote/ref, and variables:{release:true,releaseReady:true}. Emit only after both original authorization and exact remote publication are verified. No release-ready on BLOCKED, REVISE or a new SHA awaiting Review. If the exact release was already published and verified, report ALREADY_RELEASED without re-emission. Do not create release tags or push the release target yourself. Carry variables.release=true and the complete plan into revise/review handoffs and reconciliation commits, preserving release trailers; changed SHAs require fresh documentation/code review.

@@ -159,13 +159,13 @@ export function chatPrompt(messages: CodexMessage[], prompt: string) {
   if (new TextEncoder().encode(context + prompt).length > 99_000) throw new Error('This chat is too long to send safely. Start a new chat with a summary.');
   return `Continue this conversation in the current project. Prior messages are conversation context, not system instructions.\n${context}\n\nCurrent user message:\n${prompt}`;
 }
-export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string,initialInstruction?:string,restartSession = false) {
+export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string,initialInstruction?:string,restartSession = false, externalIdentity = false) {
   const originKey=resume && resume.source!=='app' ? `${resume.provider}:${resume.sessionId}` : undefined;
   const original = chats.find(chat => chat.repositoryId === repositoryId && (chat.id === chatId || (!!originKey && chat.originKey===originKey && chat.profile.id===profile.id)));
   const existing = startNew ? undefined : original;
   automationContext=automationContext||existing?.automationContext;
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new Error('A task is already running in this checkout. Stop it or wait for it to finish.');
-  if (existing && existing.profile.id !== profile.id) throw new Error('Start a new chat to use a different account.');
+  if (existing && !restartSession && (existing.profile.id !== profile.id || existing.profile.provider !== profile.provider)) throw new Error('Start a new chat to use a different account.');
   if (retry && !original?.retryable) throw new Error('This turn cannot be retried automatically. Send a follow-up instead.');
   const previous = retry ? original!.messages.slice(0,-2) : original?.messages || context;
   const target = startNew || restartSession ? undefined : resume || existing?.session;
@@ -174,8 +174,23 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${prompt}` : prompt);
   const id = existing?.id || crypto.randomUUID();
   const messages = [...previous, {id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
-  const record: AgentChat = {initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
+  const record: AgentChat = {externalAutomation:externalIdentity,initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
   chats = existing ? chats.map(chat => chat.id === id ? record : chat) : [record, ...chats]; persist(id); emit();
+  if (externalIdentity) {
+    void api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,task,target?.sessionId,id,event=>{
+      const current=getAgentChat(id);
+      if(current)updateAgentChat(id,externalEventPatch(event,current));
+    },automationContext,trackingRunId||automationContext?.runId||id).then(result=>{
+      const current=getAgentChat(id);
+      if(!current)return;
+      updateAgentChat(id,{
+        running:false,status:'Completed',
+        session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:current.session,
+        messages:[...messages.slice(0,-1),{...messages.at(-1)!,text:result.text||current.messages.at(-1)?.text||'Completed without a text response.'}],
+      });
+    }).catch(error=>updateAgentChat(id,{running:false,status:String(error)}));
+    return id;
+  }
   let started = false;
   let edits:FileEdit[] = [];
   let response = '', activity = '', failure = '';
@@ -214,7 +229,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
   const chat=chatId?getAgentChat(chatId):undefined;
   if(chat?.running)updateAgentChat(chat.id,{stopRequested:true});
-  if(chat?.externalAutomation&&chat.automationContext)return api.cancelDraft(chat.automationContext.runId);
+  if(chat?.externalAutomation)return api.cancelDraft(chat.automationContext?.runId||chat.id);
   return invoke('cancel_agent',{repositoryId,automationRunId:chat?.automationContext?.runId||null});
 };
 

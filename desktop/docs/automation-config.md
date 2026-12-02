@@ -114,11 +114,12 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
-In **Talk to architect**, choose another model between turns when the connected
-account offers a model list. The next message starts a fresh provider session
-within the same Architect conversation. Cerberus passes the visible transcript
+In **Talk to architect**, choose a connected Codex, Cursor or Claude account
+between turns. Cursor and Claude use the project’s assigned CLI identities.
+Accounts that expose a model list also let you choose another model. The next
+message starts a fresh provider session within the same Architect conversation. Cerberus passes the visible transcript
 and Architect instructions to the new model. The old session’s internal
-reasoning stays private. If the transcript exceeds the provider prompt limit,
+reasoning stays private. If the transcript exceeds the Cerberus prompt limit,
 Cerberus leaves the original conversation intact and reports the limit.
 
 Architect Review gets the exact parent-to-commit diff as read-only evidence.
