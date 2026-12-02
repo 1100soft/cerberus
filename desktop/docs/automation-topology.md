@@ -1,0 +1,88 @@
+# Automation topology
+
+## Accepted design
+
+The Automation page will have two panes. A compact list shows all saved
+automations, including those outside the selected project. A directed graph shows
+the configuration for the project selected in the shared app state. Both panes
+edit the same saved definition through the existing editor and validation.
+List sorting and grouping can help users scan large sets of automations.
+
+Build and verify the project graph model before building the visualization.
+A graph derived from saved definitions can show branches and dependencies before
+any runs exist. Project scope matters because one automation can participate in
+several graphs and handoffs are routed within a project. The run-level handoff
+trail continues to show actual execution lineage.
+
+Infer handoff connections from configured producers and consumers. The output
+editor should also let users declare potential effects such as commits and
+email. These declarations contribute graph connections only. For example, if B
+emits a handoff consumed by C, the configuration gives B → C. If B also declares
+that it may commit, the graph can show B → A when A watches commits in that
+project. Saving the declaration does not create a commit, send mail, publish a
+handoff, or change scheduling. Handoff outputs retain their existing runtime
+semantics.
+
+## Derivation requirements
+
+- Derive the graph for any known project from normalized saved definitions and
+  the project catalog. Use saved automation IDs for node identity. Represent
+  disabled definitions as disabled so users can inspect and edit them.
+- Match explicit, legacy single-project, and live project scopes using shared
+  eligibility rules. Manual automations choose a target at run time. Their
+  project membership must reflect manual run eligibility, including account
+  requirements where applicable, rather than assuming the saved event watch
+  scope applies. Keep the global list available without a selected project.
+- Preserve the matching trigger and the evidence for each edge. Include named
+  and conditional handoffs, required flags, and the condition sets in which a
+  trigger appears. Multiple conditions in a set may still need to be satisfied.
+  Show branch, commit, or mail filters where they constrain a potential match.
+  An unknown output detail leaves compatibility uncertain.
+- Account for scheduler-derived handoffs such as `architecture-reviewed`.
+  It is project-limited and requires a qualifying approval for a reviewed
+  commit outside the configured architecture-only paths. Check the runtime and
+  pairing helpers together when sharing logic. Pairing warnings summarize names
+  and cannot on their own establish runtime eligibility or guarantee an emit.
+- Keep distinct output branches and their evidence when they share downstream
+  nodes. Allow fan-in, fan-out, cycles, and unmatched outputs. Keep existing
+  missing-handoff diagnostics. Saving through either pane should update the graph
+  from the saved definition.
+
+## Proposed implementation
+
+1. Add a pure derivation module with stable node and edge identities. Verify
+   existing configuration first, then render it alongside the compact list.
+   Open the shared editor from graph nodes and list rows.
+2. Generalize **Emit handoffs** into **Potential outputs**. A candidate
+   representation is a tagged array with a named handoff and optional
+   conditional flag, a commit declaration, or an email declaration with
+   optional folder hints. Use explicit, known filter mismatches to rule out
+   connections. Treat unspecified hints as potential matches. Define what the
+   hints mean against actual event payloads and project mailbox settings before
+   finalizing the contract.
+3. Preserve legacy `emitsHandoffs` imports and runtime behavior. Decide the
+   canonical representation, precedence when both forms appear, and versioning
+   before migration. Update workflow validation, import/export, and schema
+   documentation together when the format ships.
+
+Connected components are a candidate for optional list grouping. Exact sort and
+group controls, storage shape, and graph layout remain open. Persisted named
+groups and direct edge rewiring are deferred.
+
+## Verification before shipping
+
+- Test derivation across projects with explicit, legacy, and live scopes, plus
+  manual eligibility, disabled nodes, and project switches. Include isolated
+  nodes, unmatched outputs, fan-in, fan-out, and cycles.
+- Verify B → C from a handoff and B → A only after adding the commit declaration
+  in the example above. Cover conditional handoffs, required flags, multiple
+  condition sets, and project-limited architecture review. Check matching,
+  mismatching, and unspecified filters for declared commit and email outputs.
+- Exercise legacy workflow round trips, conditional handoff preservation, and
+  scheduler regression checks. Verify that saving, changing, or removing a
+  declared output changes only the rendered topology and saved metadata.
+- Exercise editing from both panes, selection of the shared project, and list
+  access to out-of-project definitions. Test large lists and branched graphs,
+  keyboard access, and live resizing with internal scrolling. Follow the
+  [desktop UI verification rules](../AGENTS.md) at 100%, 140%, and 150% zoom,
+  including the native minimum and wide, short windows.

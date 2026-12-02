@@ -139,11 +139,50 @@ pub fn write_payload(repository:&Path,name:&str,run_id:&str,payload:&str)->Resul
     let mut output=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|error|error.to_string())?;
     output.write_all(payload.as_bytes()).map_err(|error|error.to_string())
 }
+fn validate_release_plan(repository: &Path, name: &str, source: &Path) -> Result<(), String> {
+    if !matches!(name, "integrate" | "publish" | "release-ready") {
+        return Ok(());
+    }
+    let bytes = fs::read(source).map_err(|error| error.to_string())?;
+    let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
+        return Ok(());
+    };
+    let plan = payload
+        .get("releasePlan")
+        .or_else(|| payload.pointer("/release/releasePlan"));
+    if plan.is_none()
+        && payload
+            .pointer("/variables/release")
+            .and_then(|value| value.as_bool())
+            != Some(true)
+        && name != "release-ready"
+    {
+        return Ok(());
+    }
+    let plan = plan.ok_or("Release approval is missing its original release plan.")?;
+    let request = plan["requestRun"]
+        .as_str()
+        .filter(|id| valid_id(id))
+        .ok_or("Release approval is missing its original request ID.")?;
+    for area in ["consumed", "claimed", "pending"] {
+        let original = file(repository, area, "release", request)?;
+        if !original.exists() {
+            continue;
+        }
+        let original = architecture_payload(&original)?;
+        if original.get("releasePlan") == Some(plan) && plan["schema"] == 1 {
+            return Ok(());
+        }
+        return Err("Release approval changed the original plan. Copy the original releasePlan object unchanged.".into());
+    }
+    Err("The original Release handoff is unavailable. Cannot verify this approval.".into())
+}
 pub fn publish(repository:&Path,name:&str,run_id:&str)->Result<bool,String>{
     let source=file(repository,"outgoing",name,run_id)?;
     if !source.exists(){return Ok(false);}
     if !source.symlink_metadata().map_err(|error|error.to_string())?.file_type().is_file(){return Err("Handoff payload must be a regular file.".into());}
     if source.metadata().map_err(|error|error.to_string())?.len()>2_000_000{let _=fs::remove_file(&source);return Err("Handoff payload exceeds 2 MB.".into());}
+    validate_release_plan(repository, name, &source)?;
     let destination=file(repository,"pending",name,run_id)?;
     if destination.exists(){return Err("Handoff emission already exists.".into());}
     fs::rename(source,destination).map_err(|error|error.to_string())?;
@@ -324,6 +363,41 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
 }
 #[cfg(test)]mod tests{
     use super::*;
+    #[test]
+    fn release_approval_preserves_the_original_release_plan() {
+        let root = tempfile::tempdir().unwrap();
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .arg(root.path())
+            .status()
+            .unwrap()
+            .success());
+        let plan = serde_json::json!({
+            "schema":1, "requestRun":"original", "sourceBranch":"wip",
+            "targetBranch":"main", "tag":"v1.2.3", "sourceTag":"cerberus/source/v1.2.3",
+            "progressLevel":"patch", "versionCheck":""
+        });
+        write_payload(
+            root.path(),
+            "release",
+            "original",
+            &serde_json::json!({"releasePlan":plan}).to_string(),
+        )
+        .unwrap();
+        assert!(publish(root.path(), "release", "original").unwrap());
+        let mut approval = serde_json::json!({"releasePlan":plan,"variables":{"release":true},"targetBranch":"wip"});
+        approval["releasePlan"]["targetBranch"] = serde_json::json!("wip");
+        write_payload(root.path(), "integrate", "drifted", &approval.to_string()).unwrap();
+        assert!(publish(root.path(), "integrate", "drifted")
+            .unwrap_err()
+            .contains("changed the original plan"));
+        assert!(!has_pending(root.path(), "integrate").unwrap());
+
+        approval["releasePlan"] = plan;
+        write_payload(root.path(), "integrate", "verified", &approval.to_string()).unwrap();
+        assert!(publish(root.path(), "integrate", "verified").unwrap());
+    }
+
     #[test]
     fn architecture_approval_uses_the_review_destination_or_explicit_local_scope() {
         let root = tempfile::tempdir().unwrap();

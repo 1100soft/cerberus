@@ -7,9 +7,9 @@ globalThis.window = Object.assign(new EventTarget(),{setTimeout,clearTimeout});
 globalThis.localStorage = {getItem:key=>stored.get(key)||null,setItem:(key,value)=>stored.set(key,value)};
 const calls = [];
 let complete;
-globalThis.__chatTestInvoke = (command,args) => { calls.push({command,args}); return command === 'run_agent' ? new Promise((resolve,reject) => complete = {resolve,reject}) : Promise.resolve(); };
+globalThis.__chatTestInvoke = (command,args) => { calls.push({command,args}); return ['run_agent','external_agent'].includes(command) ? new Promise((resolve,reject) => complete = {resolve,reject}) : Promise.resolve(); };
 let source = await readFile(new URL('../src/lib/agentChats.ts',import.meta.url),'utf8');
-source = source.replace("'./api'", JSON.stringify(dataModule('export const api = {};')))
+source = source.replace("'./api'", JSON.stringify(dataModule('export const api = {runNewAgentConversation: (...args) => globalThis.__chatTestInvoke("external_agent", args)};')))
  .replace("'react'", JSON.stringify(dataModule('export const useSyncExternalStore = (_,snapshot) => snapshot();')))
  .replace("'@tauri-apps/api/core'", JSON.stringify(dataModule('export class Channel {} export const invoke = (...args) => globalThis.__chatTestInvoke(...args);')))
  .replace("'./agentEdits'", JSON.stringify(dataModule(await readFile(new URL('../src/lib/agentEdits.ts',import.meta.url),'utf8'))))
@@ -94,6 +94,41 @@ await sendAgentMessage('named',profile,'Follow-up','edit',namedChat,[],undefined
 assert.equal(useAgentChats().find(chat=>chat.id===namedChat).name,'Revision automation');
 complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
 console.log('Explicit conversation names are used at creation and preserved on continuation');
+
+const architect = await sendAgentMessage('architect',profile,'Remember the migration plan','analyze',undefined,[],undefined,false,false,'old-model','Architect',undefined,undefined,undefined,'Architect role',false,false,true);
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'thread.started',thread_id:'old-architect-session'})});
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Use an incremental migration.'}})});
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+const switched = await sendAgentMessage('architect',profile,'What comes next?','analyze',architect,[],undefined,false,false,'new-model','Architect',undefined,undefined,undefined,'Architect role',true);
+assert.equal(switched,architect);
+assert.equal(calls.at(-1).args.resume,null);
+assert.equal(calls.at(-1).args.model,'new-model');
+assert.match(calls.at(-1).args.prompt,/Remember the migration plan/);
+assert.match(calls.at(-1).args.prompt,/Use an incremental migration/);
+assert.match(calls.at(-1).args.prompt,/Architect role/);
+assert.equal(useAgentChats().find(chat=>chat.id===architect).messages.length,4);
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'thread.started',thread_id:'new-architect-session'})});
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+await sendAgentMessage('architect',profile,'Continue','analyze',architect);
+assert.equal(calls.at(-1).args.resume.sessionId,'new-architect-session');
+assert.equal(calls.at(-1).args.prompt,'Continue');
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+
+const claude = {id:'claude-test',provider:'claude',label:'Claude'};
+const continuedByClaude = await sendAgentMessage('architect',claude,'Review the migration','analyze',architect,[],undefined,false,false,undefined,'Architect',undefined,undefined,undefined,undefined,true,true);
+assert.equal(continuedByClaude,architect);
+assert.equal(calls.at(-1).command,'external_agent');
+assert.equal(calls.at(-1).args[1],'claude');
+assert.match(calls.at(-1).args[4],/Use an incremental migration/);
+assert.match(calls.at(-1).args[4],/Architect role/);
+assert.equal(calls.at(-1).args[5],undefined);
+complete.resolve({sessionId:'claude-architect-session',text:'Review complete.'});
+await new Promise(resolve=>setTimeout(resolve,0));
+const switchedChat=useAgentChats().find(chat=>chat.id===architect);
+assert.equal(switchedChat.session.sessionId,'claude-architect-session');
+assert.equal(switchedChat.interactiveArchitect,true);
+assert.deepEqual(switchedChat.architectSessionKeys,['codex:old-architect-session','codex:new-architect-session']);
+assert.equal(switchedChat.messages.at(-1).text,'Review complete.');
 
 const boundedChat=await sendAgentMessage('bounded',profile,'Inspect emails','analyze');
 const stream=calls.at(-1).args.output;

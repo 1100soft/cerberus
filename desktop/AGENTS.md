@@ -1,4 +1,8 @@
-# Desktop UI conventions
+# Desktop engineering guidance
+
+All desktop edits must follow the [engineering rules](docs/stability.md#accepted-rules-for-future-edits). The same document defines exceptions and the prioritized stability backlog.
+
+## Desktop UI conventions
 
 - Use `src/components/Select.tsx` for every dropdown that selects a value. Do not introduce native `<select>` or `<datalist>` controls: their OS-rendered options do not reliably follow application zoom.
 - Render menus inside the zoomed document. Portal positioning must account for `--ui-zoom`; do not portal outside the zoomed body or use fixed unscaled option text.
@@ -8,6 +12,8 @@
 `npm run check:dropdowns` runs during every production build and rejects native dropdown elements in the UI source.
 
 For dashboard sizing changes, run `/usr/bin/python3 desktop/scripts/check-viewport.py` on Linux with GTK/WebKitGTK installed. Check that the panes fill the viewport, not merely that they do not overflow. WebKit and Chromium differ in how CSS zoom interacts with viewport-unit lengths: anchor the dashboard with fixed `inset: 0` rather than dividing its height by the zoom factor.
+
+The [Automation topology decision](docs/automation-topology.md) defines the project graph, shared editor, and declarative outputs.
 
 ## General pane layout rule
 
