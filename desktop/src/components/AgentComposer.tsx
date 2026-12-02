@@ -11,7 +11,7 @@ import { matchesShortcut } from '../lib/shortcuts';
 import type { CodexMessage } from '../types';
 import type { Provider } from './ProviderSetup';
 const drafts = new Map<string,string>();
-export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup, initialInstruction, conversationName, allowCursor}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void;initialInstruction?:string;conversationName?:string;allowCursor?:boolean}) {
+export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup, initialInstruction, conversationName, allowCursor, architect}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void;initialInstruction?:string;conversationName?:string;allowCursor?:boolean;architect?:boolean}) {
   const accountState=useChatgptAccounts();
   const assignedId=assignedChatgpt(accountState.settings,accountKey);
   const assignedProfile=accountState.profiles.find(profile=>profile.id===assignedId);
@@ -45,7 +45,12 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   const capabilities = useChatgptCapabilities(profile?.subscription && !profile.disconnected ? profile.id : undefined);
   const defaultModel=(capabilities.data?.models.find(item=>item.isDefault)||capabilities.data?.models[0])?.model;
   const preferredModel = useSelectedModel(profile?.subscription ? profile.id : undefined, defaultModel);
-  const model=capabilities.data?.models.some(item=>item.model===preferredModel)?preferredModel:defaultModel;
+  const [architectModel,setArchitectModel]=useState<{profileId:string;model:string}>();
+  const selectedModel=architect
+    ? (architectModel?.profileId===profile?.id ? architectModel?.model : undefined) ?? chat?.model ?? preferredModel
+    : preferredModel;
+  const model=capabilities.data?.models.some(item=>item.model===selectedModel)?selectedModel:defaultModel;
+  const switchingModel=!!(architect&&chat?.messages.length&&model&&(chat.model ? model!==chat.model : architectModel?.profileId===profile?.id));
   const effort=useSelectedEffort(profile?.subscription ? profile.id : undefined,capabilities.data?.models.find(item=>item.model===model));
   const showAccountPicker = !!profile && matchingProfiles.length > 0 && (allowCursor||!(assignedId && (!provider || provider === 'codex')));
   const input = useRef<HTMLTextAreaElement>(null);
@@ -63,13 +68,14 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     invoke<ResumeStatus>('agent_resume_status', {profileId:profile.id,repositoryId,target,automationRunId:chat?.automationContext?.runId||null,automationCommit:chat?.automationContext?.commit||null}).then(status => { if (live) setResumeStatus(status); }).catch(e => { if (live) setResumeStatus({available:false,reason:String(e)}); });
     return () => { live = false; };
   }, [repositoryId, profile?.id, targetKey, continuing, chat?.running]);
-  const needsNew = continuing && resumeStatus?.available === false;
+  const needsNew = continuing && !switchingModel && resumeStatus?.available === false;
+  const checkingResume = continuing && !switchingModel && !resumeStatus;
   async function send(startNew = false) {
     if (needsNew && !startNew) { setError('Choose Start new chat to continue in a separate conversation.'); return; }
-    if (!profile || !draft.trim() || active || sending || (continuing && !resumeStatus)) return;
+    if (!profile || !draft.trim() || active || sending || checkingResume) return;
     setSending(true); setError('');
     try {
-      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction);
+      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction, switchingModel && !startNew);
       drafts.delete(draftKey); setDraft(''); onSelect(!startNew && conversationKey && historyResumeTarget(conversationKey) ? conversationKey : `app:${id}`);
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }
@@ -77,9 +83,10 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   return <form className={`chat-composer${activeProvider ? ` provider-${activeProvider}` : ''}`} onSubmit={event => { event.preventDefault(); void send(); }}>
     <textarea ref={input} aria-label="Message agent" placeholder={needsNew ? 'Start a new chat with this conversation as context…' : continuing ? 'Continue this conversation…' : 'Ask the agent about this project…'} value={draft} onChange={event => { setDraft(event.target.value); drafts.set(draftKey,event.target.value); }} onKeyDown={event => { if (matchesShortcut(event.nativeEvent, 'chat.send')) { event.preventDefault(); void send(); } }} />
     {assignedId && (!assignedProfile || assignedProfile.disconnected) && (!provider || provider==='codex') && <small role="alert">The assigned ChatGPT identity is disconnected. Reconnect it in Identities or assign another account.</small>}
-    {continuing && profile && <small role="status">{!resumeStatus ? 'Checking whether this conversation can continue…' : resumeStatus.available ? 'Continuing the existing conversation.' : `New chat required: ${resumeStatus.reason}`}</small>}
+    {switchingModel && <small role="status">The new model will receive the conversation history. It won’t have access to the previous model’s internal reasoning.</small>}
+    {continuing && profile && !switchingModel && <small role="status">{!resumeStatus ? 'Checking whether this conversation can continue…' : resumeStatus.available ? 'Continuing the existing conversation.' : `New chat required: ${resumeStatus.reason}`}</small>}
     {needsNew && <small>{contextReady ? '“Start new chat” copies the loaded messages. The original conversation is kept.' : 'Stored messages could not be loaded. “Start new chat” sends only the new prompt and keeps the original conversation.'}</small>}
-    {chat?.retryable && !needsNew && !active && profile && <button type="button" disabled={sending} onClick={async () => { setSending(true); setError(''); try { await retryConversationAction(chat.id); } catch(e) { setError(String(e)); } finally { setSending(false); } }}>Retry last message</button>}
+    {chat?.retryable && (!needsNew || architect && !target) && !switchingModel && !active && profile && <button type="button" disabled={sending} onClick={async () => { setSending(true); setError(''); try { await retryConversationAction(chat.id); } catch(e) { setError(String(e)); } finally { setSending(false); } }}>Retry last message</button>}
     {chat && !active && resumeStatus?.available && chat.status !== 'Completed' && <button type="button" disabled={!draft.trim() || sending} onClick={() => { void send(true); }}>Start new chat instead</button>}
     {chat?.status.includes('no credits remaining') && <button type="button" onClick={() => api.openExternalUrl('https://platform.openai.com/settings/organization/billing/').catch(e => setError(String(e)))}>Open API billing</button>}
     {busyElsewhere&&<small role="status">Another Codex conversation is running in this checkout.</small>}
@@ -90,10 +97,10 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     {(capabilities.error||capabilities.data?.modelsError)&&<small role="status">Models unavailable: {capabilities.error||capabilities.data?.modelsError}. The provider default will be used.</small>}
     <div className="chat-composer-actions">
       <Select label="Codex permissions" value={mode} onChange={changeMode} disabled={!!active||sending} options={[{value:'analyze',label:'Read only'},{value:'edit',label:'Project access'},{value:'full',label:'Full access'}]}/>
-      {profile?.subscription&&capabilities.data?.models.length? <Select label="Codex model" disabled={!!active||sending} value={model!} onChange={value=>chooseModel(profile.id,value)} options={capabilities.data.models.map(item=>({value:item.model,label:item.displayName}))}/>:null}
+      {profile?.subscription&&capabilities.data?.models.length? <Select label="Codex model" disabled={!!active||sending} value={model!} onChange={value=>architect?setArchitectModel({profileId:profile.id,model:value}):chooseModel(profile.id,value)} options={capabilities.data.models.map(item=>({value:item.model,label:item.displayName}))}/>:null}
       {profile?.subscription&&model&&capabilities.data?.models.find(item=>item.model===model)?.supportedReasoningEfforts.length?<Select label="Codex reasoning effort" disabled={!!active||sending} value={effort!} onChange={value=>chooseEffort(profile.id,model,value)} options={capabilities.data.models.find(item=>item.model===model)!.supportedReasoningEfforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))}/>:null}
       {showAccountPicker && <Select label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
-      {active ? busyElsewhere?<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>:<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || (continuing && !resumeStatus)} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
+      {active ? busyElsewhere?<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>:<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
     </div>
   </form>;
 }

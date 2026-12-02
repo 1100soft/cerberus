@@ -32,7 +32,7 @@ export function ArchitectConversation({repositoryId,accountKey,onSetup,onClose}:
       </div>
       <AgentComposer accountKey={accountKey} repositoryId={repositoryId} chatId={chat?.id}
         conversationKey="architect" context={chat?.messages||[]} contextReady imported={false}
-        allowCursor initialInstruction={role} conversationName="Architect" onSetup={onSetup}
+        architect allowCursor initialInstruction={role} conversationName="Architect" onSetup={onSetup}
         onSelect={id=>{const next=id.replace(/^app:/,'');localStorage.setItem(key,next);setSession(next);}}/>
   </section>;
 }

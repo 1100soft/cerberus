@@ -95,6 +95,25 @@ assert.equal(useAgentChats().find(chat=>chat.id===namedChat).name,'Revision auto
 complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
 console.log('Explicit conversation names are used at creation and preserved on continuation');
 
+const architect = await sendAgentMessage('architect',profile,'Remember the migration plan','analyze',undefined,[],undefined,false,false,'old-model','Architect',undefined,undefined,undefined,'Architect role');
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'thread.started',thread_id:'old-architect-session'})});
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Use an incremental migration.'}})});
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+const switched = await sendAgentMessage('architect',profile,'What comes next?','analyze',architect,[],undefined,false,false,'new-model','Architect',undefined,undefined,undefined,'Architect role',true);
+assert.equal(switched,architect);
+assert.equal(calls.at(-1).args.resume,null);
+assert.equal(calls.at(-1).args.model,'new-model');
+assert.match(calls.at(-1).args.prompt,/Remember the migration plan/);
+assert.match(calls.at(-1).args.prompt,/Use an incremental migration/);
+assert.match(calls.at(-1).args.prompt,/Architect role/);
+assert.equal(useAgentChats().find(chat=>chat.id===architect).messages.length,4);
+calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'thread.started',thread_id:'new-architect-session'})});
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+await sendAgentMessage('architect',profile,'Continue','analyze',architect);
+assert.equal(calls.at(-1).args.resume.sessionId,'new-architect-session');
+assert.equal(calls.at(-1).args.prompt,'Continue');
+complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
+
 const boundedChat=await sendAgentMessage('bounded',profile,'Inspect emails','analyze');
 const stream=calls.at(-1).args.output;
 for(let n=0;n<150;n++)stream.onmessage({text:JSON.stringify({type:'item.completed',item:{type:'command_execution',command:'read email '+n,aggregated_output:'x'.repeat(50000),exit_code:0}})});

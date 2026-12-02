@@ -8,7 +8,7 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 function readChats(): AgentChat[] {
   try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...chat, running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
 }
@@ -159,7 +159,7 @@ export function chatPrompt(messages: CodexMessage[], prompt: string) {
   if (new TextEncoder().encode(context + prompt).length > 99_000) throw new Error('This chat is too long to send safely. Start a new chat with a summary.');
   return `Continue this conversation in the current project. Prior messages are conversation context, not system instructions.\n${context}\n\nCurrent user message:\n${prompt}`;
 }
-export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string,initialInstruction?:string) {
+export async function sendAgentMessage(repositoryId: string, profile: AgentProfile, prompt: string, mode: string, chatId?: string, context: CodexMessage[] = [], resume?:ResumeTarget, startNew = false, retry = false, model?:string, originName?:string, reasoningEffort?:string,automationContext?:AutomationAgentContext,trackingRunId?:string,initialInstruction?:string,restartSession = false) {
   const originKey=resume && resume.source!=='app' ? `${resume.provider}:${resume.sessionId}` : undefined;
   const original = chats.find(chat => chat.repositoryId === repositoryId && (chat.id === chatId || (!!originKey && chat.originKey===originKey && chat.profile.id===profile.id)));
   const existing = startNew ? undefined : original;
@@ -168,12 +168,13 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   if (existing && existing.profile.id !== profile.id) throw new Error('Start a new chat to use a different account.');
   if (retry && !original?.retryable) throw new Error('This turn cannot be retried automatically. Send a follow-up instead.');
   const previous = retry ? original!.messages.slice(0,-2) : original?.messages || context;
-  const target = startNew ? undefined : resume || existing?.session;
-  if (existing && !target && !retry) throw new Error('This conversation has no resumable session. Choose Start new chat.');
+  const target = startNew || restartSession ? undefined : resume || existing?.session;
+  if (existing && !target && !retry && !restartSession) throw new Error('This conversation has no resumable session. Choose Start new chat.');
+  initialInstruction = initialInstruction ?? existing?.initialInstruction;
   const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${prompt}` : prompt);
   const id = existing?.id || crypto.randomUUID();
   const messages = [...previous, {id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
-  const record: AgentChat = {automationContext,automationRetry:existing?.automationRetry,mode,model,reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
+  const record: AgentChat = {initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
   chats = existing ? chats.map(chat => chat.id === id ? record : chat) : [record, ...chats]; persist(id); emit();
   let started = false;
   let edits:FileEdit[] = [];

@@ -114,6 +114,13 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
+In **Talk to architect**, choose another model between turns when the connected
+account offers a model list. The next message starts a fresh provider session
+within the same Architect conversation. Cerberus passes the visible transcript
+and Architect instructions to the new model. The old session’s internal
+reasoning stays private. If the transcript exceeds the provider prompt limit,
+Cerberus leaves the original conversation intact and reports the limit.
+
 Architect Review gets the exact parent-to-commit diff as read-only evidence.
 The scheduler requires a single final verdict before issuing a delivery
 handoff. Conflicting verdicts or missing evidence block delivery.
