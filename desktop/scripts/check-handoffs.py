@@ -102,6 +102,49 @@ script = r"""
  assert(module.automationConditionSets(module.savedPrompts().find(job=>job.id==='sets-fixture')).length===2,'Condition sets lost in persistence');
  module.savePrompt({...module.savedPrompts().find(job=>job.id==='sets-fixture'),trigger:'ciPass',conditions:['ciPass'],conditionSets:[['ciPass'],['ciFail']],ciSince:0,state:undefined});
  for(const [id,conclusion] of [[901,'success'],[902,'failure']]){module.recordAutomationCiRuns('1',[{id,status:'completed',conclusion,headBranch:'main',headSha:'sha-'+id,updatedAt:new Date().toISOString(),htmlUrl:'https://example.test/'+id,name:'Fixture CI'}]);await wait(()=>setRuns===id-898);}
+ // A saved edit invalidates the partial set. A failed save leaves the
+ // previous definition and its queued input in place.
+ const queued={...base,id:'queue-edit',title:'Queue edit',kind:'notification',prompt:'Current definition',trigger:'commit',conditionSets:[['commit','push']]};
+ let queueRuns=0;
+ api.writeAutomationLog=async log=>{if(log.automationId===queued.id&&log.status==='completed')queueRuns++;return originalLog(log);};
+ module.savePrompt(queued);
+ module.recordConditionEvent('1','commit');
+ module.savePrompt({...queued,title:'Updated definition'});
+ module.recordConditionEvent('1','push');
+ await module.checkSavedPromptSchedule();await pause();
+ assert(queueRuns===0,'A saved edit reused a previous definition’s partial event');
+ const writeLocal=Storage.prototype.setItem;
+ Storage.prototype.setItem=function(key,value){if(key==='gitcerberus.savedPrompts.v1')throw Error('Failed edit');return writeLocal.call(this,key,value);};
+ try{
+   let failed=false;
+   try{module.savePrompt({...queued,title:'Failed definition'});}catch{failed=true;}
+   assert(failed,'The test edit should have failed at storage');
+ }finally{Storage.prototype.setItem=writeLocal;}
+ module.recordConditionEvent('1','commit');await wait(()=>queueRuns===1);
+ assert(module.savedPrompts().find(job=>job.id===queued.id).title==='Updated definition','Failed edit appeared in the saved list');
+ module.removePrompt(queued.id);
+ // A publication made outside Cerberus has no in-app wakeup. Drive the periodic
+ // reconciliation callback with the document hidden and check it consumes once.
+ module.savePrompt({...base,id:'reconcile-hidden',title:'Hidden reconciliation',kind:'notification',prompt:'Caught up',trigger:'handoff',handoffName:'hidden'});
+ pending.push({id:'missed',path:'/virtual/missed',repo:'1',name:'hidden',payload:'from disk',claimed:false});
+ const originalInterval=window.setInterval;
+ const hiddenDescriptor=Object.getOwnPropertyDescriptor(document,'hidden');
+ let reconcile;
+ window.setInterval=(callback,ms,...args)=>{if(ms===2000)reconcile=callback;return originalInterval.call(window,callback,ms,...args);};
+ Object.defineProperty(document,'hidden',{configurable:true,value:true});
+ const stopScheduler=module.startSavedPromptScheduler();
+ window.setInterval=originalInterval;
+ try{
+   assert(reconcile,'Handoff reconciliation timer was not installed');
+   reconcile();
+   await wait(()=>!pending.some(item=>item.id==='missed'));
+   reconcile();await pause();
+   assert(module.savedPrompts().find(job=>job.id==='reconcile-hidden').state==='completed'&&finishes===5,'Hidden reconciliation did not consume exactly once');
+ }finally{
+   stopScheduler();
+   if(hiddenDescriptor)Object.defineProperty(document,'hidden',hiddenDescriptor);
+   else delete document.hidden;
+ }
  // Successful consuming actions must never put the input back on the trigger queue.
  let completedInputs=0,releasedInputs=0;
  api.finishHandoff=async()=>{completedInputs++;};api.releaseHandoff=async()=>{releasedInputs++;};api.git=async()=>{};
@@ -111,9 +154,106 @@ script = r"""
   assert(module.savedPrompts().find(job=>job.id===id).state==='completed','Consuming action failed: '+kind);
  }
  assert(completedInputs===2&&releasedInputs===0,'Successful action requeued its incoming handoff');
+ const definitionKey='gitcerberus.savedPrompts.v1';
+ const executionKey='gitcerberus.savedPromptExecution.v1:success-input-notification';
+ const originalSet=Storage.prototype.setItem;
+ let definitionWrites=0, executionWrites=0;
+ Storage.prototype.setItem=function(key,value){
+   if(key===definitionKey)definitionWrites++;
+   if(key===executionKey)executionWrites++;
+   return originalSet.call(this,key,value);
+ };
+ try{
+   for(let i=0;i<3;i++)await module.runSavedPrompt('success-input-notification',true,'1');
+ }finally{Storage.prototype.setItem=originalSet;}
+ assert(definitionWrites===0&&executionWrites>=3,'Run status churn rewrote definitions');
+ const execution=JSON.parse(localStorage.getItem(executionKey));
+ const restartPath=apiPath.replace('/lib/api.ts','/lib/savedPrompts.ts');
+ const restarted=await import(restartPath+(restartPath.includes('?')?'&':'?')+'fixtureRestart=1');
+ assert(restarted.savedPrompts().find(job=>job.id==='success-input-notification').lastAt===execution.fields.lastAt,'Restart did not recover execution metadata');
+ const failedJob={...base,id:'execution-write-failure',title:'Failed run',kind:'notification',prompt:'Fixture',trigger:'manual',enabled:true,state:'error',errorUnread:true};
+ module.savePrompt(failedJob);
+ Storage.prototype.setItem=function(key,value){
+   if(key==='gitcerberus.savedPromptExecution.v1:'+failedJob.id)throw Error('Fixture execution write failed');
+   return originalSet.call(this,key,value);
+ };
+ try{
+   let failed=false;
+   try{module.acknowledgeAutomationError(failedJob.id);}catch{failed=true;}
+   assert(failed&&module.savedPrompts().find(job=>job.id===failedJob.id).errorUnread,'Failed write became visible as acknowledged');
+ }finally{Storage.prototype.setItem=originalSet;}
+ module.acknowledgeAutomationError(failedJob.id);
+ assert(!module.savedPrompts().find(job=>job.id===failedJob.id).errorUnread,'Retry did not acknowledge the error');
  window.__handoffCheck={passed:true,claims,finishes,calls:calls.length};
 })().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
 """
+
+if '--benchmark' in sys.argv:
+    script = r'''
+(async()=>{
+ const pause=ms=>new Promise(resolve=>setTimeout(resolve,ms));
+ const assert=(condition,message)=>{if(!condition)throw Error(message);};
+ const source=await(await fetch('/src/lib/conversationCache.ts')).text();
+ const apiPath=source.match(/from "([^"]*\/api\.ts[^"]*)"/)[1];
+ const {api}=await import(apiPath);
+ const scheduler=await import(apiPath.replace('/lib/api.ts','/lib/savedPrompts.ts'));
+ for(const job of scheduler.savedPrompts())scheduler.removePrompt(job.id);
+ const projects=Array.from({length:30},(_,i)=>({id:'bench-'+i,displayName:'Project '+i,localPath:'/fixture/'+i}));
+ const counts={};
+ const pending=new Set();
+ const delayed=(name,action)=>async(...args)=>{counts[name]=(counts[name]||0)+1;await pause(1);return action(...args);};
+ api.repositories=delayed('catalog',()=>projects);
+ api.hasPendingHandoff=delayed('probe',(project,name)=>pending.has(project+':'+name));
+ api.listMatchingHandoffs=delayed('list',(project,name)=>pending.has(project+':'+name)?[{id:'input',retained:false}]:[]);
+ api.claimSelectedHandoff=delayed('claim',(project,name)=>{pending.delete(project+':'+name);return {id:'input',path:'/fixture/input'};});
+ api.forkHandoffClaim=delayed('fork',()=>({id:'fork',path:'/fixture/fork'}));
+ api.finishHandoff=delayed('finish',()=>{});
+ api.releaseHandoff=delayed('release',()=>{});
+ api.writeAutomationLog=delayed('log',()=>{});
+ const base={kind:'notification',repositoryId:projects[0].id,repositoryIds:projects.map(repo=>repo.id),includeFutureRepositories:true,
+   provider:'codex',threadId:'',minutes:60,enabled:true,nextAt:0,editor:'vscode',trigger:'handoff',prompt:'Dispatched'};
+ for(let i=0;i<36;i++)scheduler.savePrompt({...base,id:'fixture-'+i,title:'Fixture '+i,handoffName:'fixture-'+i%12,emailPriority:1});
+ const measure=async(burst)=>{
+   for(const key of Object.keys(counts))delete counts[key];
+   const started=performance.now();
+   let dispatchMs=null, dispatched=0;
+   const unsubscribe=scheduler.subscribeSavedPrompts(()=>{
+     const next=scheduler.currentAutomationRuns().length;
+     if(next&&dispatchMs===null)dispatchMs=performance.now()-started;
+     dispatched=Math.max(dispatched,next);
+   });
+   if(burst)for(let i=0;i<5;i++)pending.add('bench-'+i+':fixture-'+i);
+   await scheduler.checkSavedPromptSchedule();
+   const passMs=performance.now()-started;
+   // Capture latency through the last dispatch, including batches drained by rechecks.
+   const expected=burst?15:0;
+   for(let i=0;i<600&&(scheduler.currentAutomationRuns().length||pending.size||
+       (counts.finish||0)<expected);i++)await pause(25);
+   unsubscribe();
+   assert(!pending.size&&(counts.finish||0)===expected,'Burst did not drain exactly once per consumer: '+JSON.stringify(counts));
+   return {passMs:Math.round(passMs),firstDispatchMs:dispatchMs===null?null:Math.round(dispatchMs),counts:{...counts},peakRuns:dispatched};
+ };
+ const idle=await measure(false);
+ const burst=await measure(true);
+ for(let i=0;i<5;i++)scheduler.savePrompt({...base,id:'producer-'+i,title:'Producer '+i,trigger:'manual',enabled:false,emitsHandoffs:['fixture-'+i]});
+ // Exercise the app publication path as well as the identical external burst.
+ api.publishHandoff=delayed('publish',(project,name)=>{pending.add(project+':'+name);return true;});
+ await pause(200);
+ for(const key of Object.keys(counts))delete counts[key];
+ const start=performance.now();
+ let firstConsumerMs;
+ const unsub=scheduler.subscribeSavedPrompts(()=>{
+   if(firstConsumerMs===undefined&&scheduler.currentAutomationRuns().some(run=>run.automationId.startsWith('fixture-')))firstConsumerMs=performance.now()-start;
+ });
+ await Promise.all(projects.slice(0,5).map((project,i)=>scheduler.runSavedPrompt('producer-'+i,true,project.id)));
+ for(let i=0;i<600&&(counts.finish||0)<15;i++)await pause(25);
+ unsub();
+ assert((counts.finish||0)===15&&firstConsumerMs!==undefined,'Targeted publications did not drain the burst');
+ const appBurst={firstDispatchMs:Math.round(firstConsumerMs),counts:{...counts}};
+ window.__handoffCheck={passed:true,idle,burst,appBurst};
+})().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
+'''
+
 window=Gtk.OffscreenWindow()
 view=WebKit2.WebView()
 view.set_size_request(900,620)
@@ -148,7 +288,7 @@ def loaded(webview,event):
         GLib.timeout_add(300,poll)
 
 view.connect('load-changed',loaded)
-view.load_uri('http://127.0.0.1:3000')
+view.load_uri('http://127.0.0.1:3000/src/lib/conversationCache.ts' if '--benchmark' in sys.argv else 'http://127.0.0.1:3000')
 GLib.timeout_add_seconds(35,lambda:(Gtk.main_quit(),False)[1])
 Gtk.main()
 sys.exit(exit_code)

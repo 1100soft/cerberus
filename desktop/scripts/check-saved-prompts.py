@@ -303,7 +303,7 @@ script = r"""
  const beforeFileRuns=shellCalls.length,clock=Date.now();
  recordAutomationFileChange(targetIds[0],clock+1000);
  await checkSavedPromptSchedule(clock+25000);assert(shellCalls.length===beforeFileRuns,'File automation ran before debounce');
- await checkSavedPromptSchedule(clock+32000);await wait(()=>shellCalls.length===beforeFileRuns+1);await wait(()=>JSON.parse(localStorage.getItem('gitcerberus.savedPrompts.v1')).find(job=>job.id==='file-change-fixture')?.state==='completed');
+ await checkSavedPromptSchedule(clock+32000);await wait(()=>shellCalls.length===beforeFileRuns+1);await wait(()=>JSON.parse(localStorage.getItem('gitcerberus.savedPromptExecution.v1:file-change-fixture')||'null')?.fields.state==='completed');
  await checkSavedPromptSchedule(clock+65000);assert(shellCalls.length===beforeFileRuns+1,'File automation reran without a new file change');
  window.__automationStage='commit event project scope';
  savePrompt({...savedPrompts().find(job=>job.id==='file-change-fixture'),enabled:false});

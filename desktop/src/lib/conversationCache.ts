@@ -6,10 +6,47 @@ export type Thread = CodexThread & { provider: Provider; key: string };
 export type ThreadList = { threads: Thread[]; cursors: Partial<Record<Provider, string | null>>; error: string };
 export type MessageCache = { updatedAt: number; messages: CodexMessage[]; nextCursor?: string | null };
 
-const lists = new Map<string, ThreadList>();
+type CachedThreadList = ThreadList & { headKeys?: Partial<Record<Provider, ReadonlySet<string>>> };
+
+const lists = new Map<string, CachedThreadList>();
+const activeLists = new Map<string, number>();
+const refreshOwners = new Map<string, Map<Provider, object>>();
+const activityOwners = new Map<string, object>();
+const listCapacity = 32;
+const emptyList = (): CachedThreadList => ({ threads: [], cursors: {}, error: "" });
+
+function trimLists() {
+  const paging = new Set([...olderInflight.keys()].map(key => key.slice(0, key.lastIndexOf(":"))));
+  const inactive = [...lists].filter(([key, list]) =>
+    !activeLists.has(key) && !refreshOwners.has(key) && !paging.has(key) && !list.threads.some(thread => thread.working));
+  for (const [key] of inactive.slice(0, Math.max(0, inactive.length - listCapacity))) lists.delete(key);
+}
+
+function publishList(key: string, list: CachedThreadList) {
+  lists.delete(key);
+  lists.set(key, list);
+  trimLists();
+  notify();
+}
+
+export function retainThreadList(key: string) {
+  activeLists.set(key, (activeLists.get(key) ?? 0) + 1);
+  const list = lists.get(key);
+  if (list) {
+    lists.delete(key);
+    lists.set(key, list);
+  }
+  return () => {
+    const count = activeLists.get(key) ?? 1;
+    if (count === 1) activeLists.delete(key);
+    else activeLists.set(key, count - 1);
+    trimLists();
+  };
+}
 const messageStore = new Map<string, MessageCache>();
 const messageOrder: string[] = [];
 const listInflight = new Map<string, Promise<ThreadList>>();
+const olderInflight = new Map<string, { cursor: string; work: Promise<ThreadList> }>();
 const messageInflight = new Map<string, Promise<MessageCache>>();
 const listeners = new Set<() => void>();
 const settledCursor = new Map<string, number>();
@@ -28,9 +65,9 @@ export const listFingerprint = (list?: ThreadList) => list ? `${list.error}|${li
 
 function notify() { for (const listener of listeners) listener(); }
 export function subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; }
-export function peekList(key: string) { return lists.get(key); }
+export function peekList(key: string): ThreadList | undefined { return lists.get(key); }
 export function repositoryHistoryWorking(repositoryId:string){
- for(const [key,list] of lists)if(key.startsWith(`${repositoryId}:`) && list.threads.some(thread=>thread.working))return true;
+ for(const [key,list] of lists)if(parseListKey(key)?.repositoryId === repositoryId && list.threads.some(thread=>thread.working))return true;
  return false;
 }
 export function peekMessages(key: string) { return messageStore.get(key); }
@@ -52,35 +89,84 @@ export function readMessages(repositoryId: string, key: string, cursor?: string 
   return api.claudeMessages(repositoryId, thread);
 }
 
-export async function refreshThreadList(repositoryId: string, archived: boolean, enabled: Provider[], only?: Provider): Promise<ThreadList> {
+export async function refreshThreadList(repositoryId: string, archived: boolean, enabled: Provider[], only?: Provider, force = false): Promise<ThreadList> {
   const key = listKey(repositoryId, archived, enabled);
   const inflightKey = only ? `${key}:${only}` : key;
   const pending = listInflight.get(inflightKey);
-  if (pending) return pending;
+  if (pending && !force) return pending;
   const targets = only ? enabled.filter((provider) => provider === only) : enabled;
-  const work = (async () => {
-    const prior = lists.get(key);
-    let threads: Thread[] = prior?.threads.filter(thread => enabled.includes(thread.provider)) ?? [];
-    const cursors: Partial<Record<Provider, string | null>> = { ...prior?.cursors };
-    const errors: string[] = prior && only ? prior.error.split("\n").filter((line) => line && !line.startsWith(`${providerName(only)}:`)) : [];
-    await Promise.all(targets.map(async provider => {
-      try {
-        const page = await threadListRequest(provider, repositoryId, archived);
-        const nextThreads = page.data.map(thread => settleThread({ ...thread, provider, key: `${provider}:${thread.id}` }));
-        threads = [...threads.filter(thread => thread.provider !== provider), ...nextThreads];
-        cursors[provider] = page.nextCursor;
-        const partial: ThreadList = { threads: ordered(threads), cursors: { ...cursors }, error: errors.join("\n") };
-        const changed = listFingerprint(lists.get(key)) !== listFingerprint(partial);
-        lists.set(key, partial);
-        if (changed) notify();
-      } catch (error) { errors.push(`${providerName(provider)}: ${String(error)}`); }
-    }));
-    const next: ThreadList = { threads: ordered(threads), cursors, error: errors.join("\n") };
-    lists.set(key, next); notify();
-    return next;
-  })();
+  if (!targets.length) {
+    const current = lists.get(key);
+    if (current || only) return current ?? emptyList();
+    const empty = emptyList();
+    publishList(key, empty);
+    return empty;
+  }
+  const work = Promise.all(targets.map(async provider => {
+    if (force) olderInflight.delete(`${key}:${provider}`);
+    const owner = {};
+    const owners = refreshOwners.get(key) ?? new Map<Provider, object>();
+    refreshOwners.set(key, owners);
+    owners.set(provider, owner);
+    const activityKey = listKey(repositoryId, archived, [provider]);
+    activityOwners.set(activityKey, owner);
+    const initialCursor = lists.get(key)?.cursors[provider];
+    const prefix = `${providerName(provider)}: `;
+    try {
+      const page = await threadListRequest(provider, repositoryId, archived);
+      if (owners.get(provider) !== owner) return;
+      const current = lists.get(key) ?? emptyList();
+      const ownsActivity = activityOwners.get(activityKey) === owner;
+      const currentActivity = new Map(current.threads.filter(thread => thread.provider === provider).map(thread => [thread.key, thread.working]));
+      const fresh = page.data.map(thread => {
+        const threadKey = `${provider}:${thread.id}`;
+        const working = ownsActivity ? thread.working : currentActivity.get(threadKey) ?? thread.working;
+        return settleThread({ ...thread, working, provider, key: threadKey });
+      });
+      const paginated = !force && current.cursors[provider] !== initialCursor;
+      const freshKeys = new Set(fresh.map(thread => thread.key));
+      const previousHead = current.headKeys?.[provider];
+      const threads = current.threads.filter(thread => thread.provider !== provider ||
+        (paginated && !previousHead?.has(thread.key) && !freshKeys.has(thread.key)));
+      if (ownsActivity) {
+        const activity = new Map(fresh.map(thread => [thread.key, thread.working]));
+        for (const [siblingKey, list] of lists) {
+          if (siblingKey === key) continue;
+          const sibling = parseListKey(siblingKey);
+          if (sibling?.repositoryId !== repositoryId || sibling.archived !== archived || !sibling.enabled.includes(provider)) continue;
+          let changed = false;
+          const threads = list.threads.map(thread => {
+            const working = activity.get(thread.key);
+            if (working === undefined || working === thread.working) return thread;
+            changed = true;
+            return { ...thread, working };
+          });
+          if (changed) lists.set(siblingKey, { ...list, threads });
+        }
+      }
+      publishList(key, {
+        threads: ordered([...threads, ...fresh]),
+        headKeys: { ...current.headKeys, [provider]: freshKeys },
+        cursors: { ...current.cursors, [provider]: paginated ? current.cursors[provider] : page.nextCursor },
+        error: current.error.split("\n").filter(line => !line.startsWith(prefix)).join("\n"),
+      });
+    } catch (error) {
+      if (owners.get(provider) !== owner) return;
+      const current = lists.get(key) ?? emptyList();
+      const errors = current.error.split("\n").filter(line => line && !line.startsWith(prefix));
+      publishList(key, { ...current, error: [...errors, `${prefix}${String(error)}`].join("\n") });
+    } finally {
+      if (activityOwners.get(activityKey) === owner) activityOwners.delete(activityKey);
+      if (owners.get(provider) === owner) owners.delete(provider);
+      if (!owners.size && refreshOwners.get(key) === owners) refreshOwners.delete(key);
+    }
+  })).then(() => {
+    const result = lists.get(key) ?? emptyList();
+    trimLists();
+    return result;
+  });
   listInflight.set(inflightKey, work);
-  try { return await work; } finally { listInflight.delete(inflightKey); }
+  try { return await work; } finally { if (listInflight.get(inflightKey) === work) listInflight.delete(inflightKey); }
 }
 
 function settleThread(thread: Thread): Thread {
@@ -134,24 +220,8 @@ export async function refreshWorkingRepositories(provider?:Provider,repositoryId
     }
   }
   if(provider&&!workingOnly&&repositoryId&&!targets.size)targets.set(repositoryId,{repositoryId,archived:false,providers:new Set([provider])});
-  await Promise.all([...targets.values()].map(async target => {
-    const enabled = [...target.providers];
-    const refreshed = await refreshThreadList(target.repositoryId,target.archived,enabled);
-    let changed = false;
-    for (const [key,list] of lists) {
-      const parsed = parseListKey(key);
-      if (!parsed || parsed.repositoryId !== target.repositoryId || parsed.archived !== target.archived) continue;
-      const threads = list.threads.map(thread => {
-        const current = refreshed.threads.find(item => item.key === thread.key);
-        // Failed/partial reads are not evidence that a conversation finished.
-        if (!current || current.working === thread.working) return thread;
-        changed = true;
-        return {...thread,working:current.working};
-      });
-      lists.set(key,{...list,threads});
-    }
-    if (changed) notify();
-  }));
+  await Promise.all([...targets.values()].map(target =>
+    refreshThreadList(target.repositoryId, target.archived, [...target.providers])));
 }
 
 export function watchWorkingRepositories(projects:()=>{id:string;localPath:string}[]=()=>[]) {
@@ -161,7 +231,8 @@ export function watchWorkingRepositories(projects:()=>{id:string;localPath:strin
   const refresh = async () => {
     if (stopped || pending) return;
     pending = true;
-    const providers=[...queued.values()];queued.clear();
+    const enabled=new Set(configured());
+    const providers=[...queued.values()].filter(({provider})=>enabled.has(provider));queued.clear();
     try { if(providers.length)await Promise.all(providers.map(({provider,repositoryId})=>refreshWorkingRepositories(provider,repositoryId)));else await Promise.all(configured().map(provider=>refreshWorkingRepositories(provider,undefined,true))); }
     catch (error) { console.warn('Agent activity refresh:',error); }
     finally { pending = false; if(!stopped&&queued.size)schedule(); }
@@ -253,13 +324,31 @@ export async function loadOlderMessages(repositoryId: string, thread: Thread, cu
 
 export async function loadOlderThreads(repositoryId: string, archived: boolean, enabled: Provider[], provider: Provider, cursor: string | null | undefined): Promise<ThreadList> {
   const key = listKey(repositoryId, archived, enabled);
-  const page = await threadListRequest(provider, repositoryId, archived, cursor);
-  const current = lists.get(key) ?? { threads: [], cursors: {}, error: "" };
-  const extra = page.data.map((thread) => settleThread({ ...thread, provider, key: `${provider}:${thread.id}` })).filter((thread) => !current.threads.some((item) => item.key === thread.key));
-  const next: ThreadList = { threads: ordered([...current.threads, ...extra]), cursors: { ...current.cursors, [provider]: page.nextCursor }, error: current.error };
-  lists.set(key, next);
-  notify();
-  return next;
+  const initial = lists.get(key);
+  if (!enabled.includes(provider) || !cursor || initial?.cursors[provider] !== cursor) return initial ?? emptyList();
+  const requestKey = `${key}:${provider}`;
+  const pending = olderInflight.get(requestKey);
+  if (pending?.cursor === cursor) return pending.work;
+  const work = threadListRequest(provider, repositoryId, archived, cursor).then(page => {
+    const current = lists.get(key);
+    if (!current || current.cursors[provider] !== cursor || olderInflight.get(requestKey)?.work !== work)
+      return current ?? emptyList();
+    const knownKeys = new Set(current.threads.map(thread => thread.key));
+    const extra = page.data.map(thread => settleThread({ ...thread, provider, key: `${provider}:${thread.id}` }))
+      .filter(thread => !knownKeys.has(thread.key));
+    const next = { ...current, threads: ordered([...current.threads, ...extra]), cursors: { ...current.cursors, [provider]: page.nextCursor } };
+    publishList(key, next);
+    return next;
+  }, error => {
+    const current = lists.get(key);
+    if (current?.cursors[provider] === cursor && olderInflight.get(requestKey)?.work === work) throw error;
+    return current ?? emptyList();
+  });
+  olderInflight.set(requestKey, { cursor, work });
+  try { return await work; } finally {
+    if (olderInflight.get(requestKey)?.work === work) olderInflight.delete(requestKey);
+    trimLists();
+  }
 }
 
 export async function warmRepository(repositoryId: string, enabled: Provider[], archived = false) {

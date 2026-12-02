@@ -1,33 +1,31 @@
+import { automationConditions, automationConditionSets, commitBranchPatterns, explicitProjectIds } from './automationDefinition';
 import type {SavedPrompt,Trigger} from './savedPrompts';
 
 export const validEmailRecipient = (value: string) => !value || /^[^\s<>,@]+@[^\s<>,@]+$/.test(value);
 export const watchesEmail = (job: SavedPrompt) =>
-  (job.conditionSets ?? [job.conditions ?? [job.trigger]]).some(set => set.includes('feedback'));
+  automationConditions(job).includes('feedback');
 const folder = (job: SavedPrompt) =>
   job.feedbackPath?.filter(part => part !== '\0mailbox').join('/') || job.feedbackFolder || '';
-const projects = (job: SavedPrompt) => job.repositoryIds?.length ? job.repositoryIds : [job.repositoryId];
-
-const sets = (job: SavedPrompt) => job.conditionSets ?? [job.conditions ?? [job.trigger]];
 const timing = new Set(['idleTime', 'afterIdle']);
 const arrival = (set: Trigger[]) => set.filter(trigger => !timing.has(trigger));
 
 export function triggerCompetitors(job: SavedPrompt, jobs: SavedPrompt[]) {
   return jobs.filter(other => other.id !== job.id &&
     (job.includeFutureRepositories || other.includeFutureRepositories ||
-      projects(job).some(id => projects(other).includes(id))) &&
-    sets(job).some(left => sets(other).some(right => {
+      explicitProjectIds(job).some(id => explicitProjectIds(other).includes(id))) &&
+    automationConditionSets(job).some(left => automationConditionSets(other).some(right => {
       if (left.includes('manual') || right.includes('manual')) return false;
       const shared = arrival(left).filter(trigger => right.includes(trigger));
       if (!shared.length && !(left.every(trigger => timing.has(trigger)) && right.every(trigger => timing.has(trigger)))) return false;
       if (shared.length === 1 && shared[0] === 'commit' && job.commitContent && other.commitContent &&
           job.commitContent !== other.commitContent && job.architectureProducerId === other.architectureProducerId &&
           JSON.stringify([...(job.architecturePaths || [])].sort()) === JSON.stringify([...(other.architecturePaths || [])].sort())) return false;
-      if (shared.includes('handoff') && job.handoffName?.toLowerCase() !== other.handoffName?.toLowerCase()) return false;
+      if (shared.includes('handoff') && job.handoffName !== other.handoffName) return false;
       if (shared.includes('feedback') && folder(job) && folder(other) && folder(job) !== folder(other)) return false;
       const github = ['commit', 'push', 'pullRequest', 'ciPass', 'ciFail'];
       if (shared.some(trigger => github.includes(trigger)) && !job.commitAllExcept && !other.commitAllExcept) {
-        const a = (job.commitBranch || '*').split(',').map(value => value.trim());
-        const b = (other.commitBranch || '*').split(',').map(value => value.trim());
+        const a = commitBranchPatterns(job.commitBranch || '*');
+        const b = commitBranchPatterns(other.commitBranch || '*');
         if (a.every(value => !value.includes('*')) && b.every(value => !value.includes('*')) && !a.some(value => b.includes(value))) return false;
       }
       return true;

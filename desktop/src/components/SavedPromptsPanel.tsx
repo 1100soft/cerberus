@@ -1,3 +1,4 @@
+import { handoffOutputsError, localAutomationProjects, normalizeHandoffName, validConditionSets, validHandoffFlag } from '../lib/automationDefinition';
 import {commitRouteLabel,type CommitRoute} from '../lib/architectureWorkflow';
 import {triggerPriorityGroup,triggerConflict,compactPriorities,validEmailRecipient} from '../lib/emailPrecedence';
 import {AutomationConfigDialog} from './AutomationConfigDialog';
@@ -20,7 +21,7 @@ import { Select } from './Select';
 import { HandoffNameInput, SuggestedTextInput } from './HandoffNameInput';
 import { knownHandoffNames, handoffPairWarnings } from '../lib/handoffNames';
 import { ShellCode, ShellEditor } from './ShellCode';
-import { currentAutomationRuns, useAutomationRuns, automationConditions, automationConditionSets, conditionsCompatible, knownBranchSets, removePrompt, reorderSavedPrompts, runSavedPrompt, savePrompt, savedPrompts, subscribeSavedPrompts, validHandoffName, validEmittedHandoff, emittedHandoff, validCommitBranchPatterns, type AutomationDraft, type SavedPrompt, type Trigger } from '../lib/savedPrompts';
+import { currentAutomationRuns, useAutomationRuns, automationConditions, automationConditionSets, conditionsCompatible, knownBranchSets, removePrompt, reorderSavedPrompts, runSavedPrompt, savePrompt, savedPrompts, subscribeSavedPrompts, validHandoffName, validCommitBranchPatterns, type AutomationDraft, type SavedPrompt, type Trigger } from '../lib/savedPrompts';
 import { useCardReorder } from '../lib/cardReorder';
 import type { AccountSettings } from '../lib/chatgptAccounts';
 import type { ExternalIdentity, Settings } from '../lib/externalIdentities';
@@ -89,7 +90,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const [handoffName,setHandoffName]=useState('');
   const [handoffVariablesText,setHandoffVariablesText]=useState('');
   const handoffVariables=[...new Set(handoffVariablesText.split(',').map(value=>value.trim()).filter(Boolean))];
-  const validHandoffVariables=handoffVariables.every(value=>/^[A-Za-z_][A-Za-z0-9_]*$/.test(value));
+  const validHandoffVariables=handoffVariables.every(validHandoffFlag);
   const [emitsText,setEmitsText]=useState('');
   const [manualInputs,setManualInputs]=useState<AutomationInput[]>([]);
   const [notice,setNotice]=useState('');
@@ -112,7 +113,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const [draftMessages,setDraftMessages]=useState<{role:'user'|'assistant';text:string}[]>([]);
   const [generating,setGenerating]=useState(false);
   useEffect(()=>{void refreshBlockedAutomations();return subscribeSavedPrompts(()=>setRevision(value=>value+1));},[]);
-  useEffect(()=>{if(!draft)return;setEditingJob(null);setResumeInterrupted(false);setNewEmailId(crypto.randomUUID());setEmailRecipient('');setEmailPriorities({});setConfirmedPriorityGroup('');setScriptRuntime({preset:'auto'});setManualInputs([]);setKind('prompt');setSelectedIds(repositories.filter(item=>item.localPresent!==false&&!!item.localPath).map(item=>item.id));setMinutes(60);setDebounceSeconds(300);setFeedbackFolder('');setFeedbackPath([mailboxFolderScope,'INBOX']);setChangeThreshold(10);setHandoffName('');setHandoffVariablesText('');setEmitsText('');setTrigger('manual');setMoreConditions([]);setConditionEmpty(true);setOtherSets([]);setShowDraft(false);setEditingCondition(null);setCommitContent(undefined);setCommitBranch('*');setCommitAllExcept(false);setModel('');setReasoningEffort('');setProvider(draft.provider||'codex');setDraftProvider(draft.provider||'codex');setDraftRepositoryId(draft.repositoryId);resetActionTexts(draft.prompt);setName(draft.title||'');setIncludeFuture(true);setRequiresMailbox(false);instructionText.reset();setDraftSession(null);setDraftMessages([]);setNotice('');setDialogOpen(true);},[draft]);
+  useEffect(()=>{if(!draft)return;setEditingJob(null);setResumeInterrupted(false);setNewEmailId(crypto.randomUUID());setEmailRecipient('');setEmailPriorities({});setConfirmedPriorityGroup('');setScriptRuntime({preset:'auto'});setManualInputs([]);setKind('prompt');setSelectedIds(localAutomationProjects(repositories).map(item=>item.id));setMinutes(60);setDebounceSeconds(300);setFeedbackFolder('');setFeedbackPath([mailboxFolderScope,'INBOX']);setChangeThreshold(10);setHandoffName('');setHandoffVariablesText('');setEmitsText('');setTrigger('manual');setMoreConditions([]);setConditionEmpty(true);setOtherSets([]);setShowDraft(false);setEditingCondition(null);setCommitContent(undefined);setCommitBranch('*');setCommitAllExcept(false);setModel('');setReasoningEffort('');setProvider(draft.provider||'codex');setDraftProvider(draft.provider||'codex');setDraftRepositoryId(draft.repositoryId);resetActionTexts(draft.prompt);setName(draft.title||'');setIncludeFuture(true);setRequiresMailbox(false);instructionText.reset();setDraftSession(null);setDraftMessages([]);setNotice('');setDialogOpen(true);},[draft]);
   useLayoutEffect(()=>{if(dialogOpen)document.querySelector<HTMLElement>('.automation-type button')?.focus();},[dialogOpen]);
   // Focus after the DOM commit, even when WebKit is not rendering animation frames.
   useLayoutEffect(()=>{
@@ -125,7 +126,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
       document.querySelector<HTMLElement>(`[data-condition="${condition}"] .automation-condition-edit`)?.focus();
     }
   },[editingCondition,dialogOpen]);
-  const localRepositories=repositories.filter(item=>item.localPresent!==false&&!!item.localPath);
+  const localRepositories=localAutomationProjects(repositories);
   const validIds=new Set(localRepositories.map(item=>item.id));
   const targets=includeFuture?localRepositories.map(item=>item.id):selectedIds.filter(id=>validIds.has(id));
   const resolveRoute=(repository:Repository)=>automationAccount(repository,provider,profiles,chatgptSettings,external,identities);
@@ -156,7 +157,13 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const jobs=savedPrompts();
   const knownNames=knownHandoffNames(jobs);
   const branchSets=knownBranchSets(jobs,editingJob?.id);
-  const emitsHandoffs=[...new Set(emitsText.split(/[\s,]+/).map(value=>value.trim().toLowerCase()).filter(Boolean))];
+  const draftOutputs=emitsText.split(/[\s,]+/).filter(Boolean);
+  const savedOutputs=editingJob?.emitsHandoffs||[];
+  const outputsUnchanged=!!editingJob&&kind===(editingJob.kind||'prompt')&&
+    JSON.stringify(draftOutputs)===JSON.stringify(savedOutputs);
+  const emitsHandoffs=outputsUnchanged?savedOutputs:draftOutputs.map(normalizeHandoffName);
+  const outputError=outputsUnchanged?'':handoffOutputsError(kind,emitsHandoffs);
+  const incomingName=handoffName.trim()===editingJob?.handoffName?editingJob.handoffName:normalizeHandoffName(handoffName);
   const selectedAll=localRepositories.length>0&&targets.length===localRepositories.length;
   const emailDraftId=editingJob?.id||newEmailId;
   const emailDraft={commitContent:hasCondition('commit')?commitContent:undefined,architecturePaths:editingJob?.architecturePaths,architectureProducerId:editingJob?.architectureProducerId,id:emailDraftId,title:name||'This automation',conditions:allConditions,repositoryIds:targets,includeFutureRepositories:includeFuture&&selectedAll,feedbackPath,feedbackFolder,emailRecipient,handoffName,commitBranch,commitAllExcept,conditionSets:[conditions,...otherSets]} as SavedPrompt;
@@ -167,7 +174,19 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const groupKey=priorityRows.map(row=>row.id).sort().join(':');
   const priorityError=emailPeers.length>0&&priorityRows.some(row=>row.emailPriority===undefined)&&confirmedPriorityGroup!==groupKey;
   const emailError=hasCondition('feedback')&&!validEmailRecipient(emailRecipient.trim())?'Enter one valid recipient address.':priorityError?'Confirm priorities for overlapping automations.':'';
-  const invalidReason=emailError||(hasCondition('feedback')&&(/[\r\n\0]/.test(feedbackFolder))?'Enter a email folder.':'')||inputDefinitionsError(manualInputs)||(new Set(emitsHandoffs.map(value=>emittedHandoff(value).name)).size!==emitsHandoffs.length?'List each outgoing handoff name only once.':kind==='notification'&&emitsHandoffs.some(value=>emittedHandoff(value).conditional)?'Conditional handoffs need an Agent or Script action.':(conditionEmpty||otherSets.some(set=>!set.length))?'Add a condition to every set.':!manualOnly&&!targets.length?'Select at least one project.':!name.trim()?'Name this automation.':!prompt.trim()?(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.'):!manualOnly&&!validCommitBranchPatterns(commitBranch)?'Enter valid branch patterns separated by commas.':hasCondition('handoff')&&!validHandoffName(handoffName.trim())?'Enter a valid handoff name.':hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':emitsHandoffs.some(value=>!validEmittedHandoff(value))?'Enter valid outgoing handoff names.':kind==='shell'&&new Set(emitsHandoffs.map(value=>emittedHandoff(value).name.replace(/-/g,'_'))).size!==emitsHandoffs.length?'Outgoing handoff names must have distinct shell variables.':ciMissing.length?'Repository events and CI need a GitHub or Azure DevOps identity for each selected project.':!manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
+  const conditionSetsUnchanged=!!editingJob&&JSON.stringify([conditions,...otherSets])===JSON.stringify(automationConditionSets(editingJob));
+  const invalidReason=emailError||
+    (hasCondition('feedback')&&/[\r\n\0]/.test(feedbackFolder)?'Enter a valid email folder.':'')||
+    inputDefinitionsError(manualInputs)||outputError||
+    (!validConditionSets([conditions,...otherSets],conditionSetsUnchanged)?'Add valid conditions to every set.':
+      !manualOnly&&!targets.length?'Select at least one local project.':
+      !name.trim()?'Name this automation.':
+      !prompt.trim()?(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.'):
+      !manualOnly&&!validCommitBranchPatterns(commitBranch)?'Enter valid branch patterns separated by commas.':
+      hasCondition('handoff')&&!validHandoffName(incomingName)?'Enter a valid handoff name.':
+      hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':
+      ciMissing.length?'Repository events and CI need a GitHub or Azure DevOps identity for each selected project.':
+      !manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
   const savedPairWarnings=handoffPairWarnings(jobs,localRepositories);
   const reorderCards=useCardReorder(jobs.map(job=>job.id),ids=>{try{reorderSavedPrompts(ids);setNotice('');}catch(error){setNotice(`Could not reorder automations: ${String(error)}`);}});
   void revision;
@@ -213,23 +232,11 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
     finally{activeDraft.current=null;setGenerating(false);}
   };
   const save=(keepOpen=false)=>{
-    if(emailError){setNotice(emailError);return;}
+    if(invalidReason){setNotice(invalidReason);return;}
     if(kind==='shell'&&runtimeError(scriptRuntime)){setNotice(runtimeError(scriptRuntime));return;}
-    if(inputDefinitionsError(manualInputs)){setNotice(inputDefinitionsError(manualInputs));return;}
-    if(!name.trim()){setNotice('Name this automation.');return;}
-    if(conditionEmpty||otherSets.some(set=>!set.length)){setNotice('Add a condition to every set.');return;}
-    if(!manualOnly&&!targets.length){setNotice('Select at least one local project.');return;}
-    if(!prompt.trim()){setNotice(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.');return;}if(!manualOnly&&!validCommitBranchPatterns(commitBranch)){setNotice('Enter valid branch patterns separated by commas.');return;}
-    if(hasCondition('handoff')&&!validHandoffName(handoffName.trim())){setNotice('Enter a handoff name using letters, numbers, hyphens, or underscores.');return;}
-    if(emitsHandoffs.some(name=>!validEmittedHandoff(name))){setNotice('Use letters, numbers, hyphens, or underscores; enclose optional names in parentheses.');return;}
-    if(kind==='shell'&&new Set(emitsHandoffs.map(name=>emittedHandoff(name).name.replace(/-/g,'_'))).size!==emitsHandoffs.length){setNotice('These handoff names would share the same environment variable. Use distinct names.');return;}
-    if(ciMissing.length){setNotice('Repository events and CI need a GitHub or Azure DevOps identity for each selected project.');return;}
-    if(!manualOnly&&missing.length){setNotice(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`);return;}
     const duration=Math.max(1,Math.min(10080,Math.floor(minutes)||60));
-    if(hasCondition('handoff')&&!validHandoffVariables){setNotice('Enter valid flag names separated by commas.');return;}
-    if(new Set(emitsHandoffs.map(value=>emittedHandoff(value).name)).size!==emitsHandoffs.length||(kind==='notification'&&emitsHandoffs.some(value=>emittedHandoff(value).conditional))){setNotice('Use unique handoff names and an Agent or Script action for conditional handoffs.');return;}
     const currentEditingJob=editingJob?jobs.find(item=>item.id===editingJob.id)||editingJob:undefined;
-    const base={...currentEditingJob,resumeInterrupted:kind==='prompt'?resumeInterrupted:undefined,commitContent:emailDraft.commitContent,requiresMailbox:requiresMailbox||hasCondition('feedback'),feedbackPath:hasCondition('feedback')?feedbackPath:undefined,feedbackFolder:hasCondition('feedback')&&feedbackPath===undefined?feedbackFolder.trim():undefined,feedbackSince:hasCondition('feedback')?((editingJob?.feedbackFolder||'')===feedbackFolder.trim()&&JSON.stringify(editingJob?.feedbackPath??(editingJob?.feedbackFolder?undefined:[]))===JSON.stringify(feedbackPath)?editingJob?.feedbackSince||Date.now():Date.now()):undefined,manualInputs,id:emailDraftId,emailRecipient:hasCondition('feedback')?emailRecipient.trim().toLowerCase()||undefined:undefined,emailPriority:currentEditingJob?.emailPriority,title:name.trim(),repositoryId:manualOnly?'':targets[0],repositoryIds:manualOnly?[]:targets,repositoryLabels:Object.fromEntries(localRepositories.filter(item=>!manualOnly&&targets.includes(item.id)).map(item=>[item.id,item.displayName])),includeFutureRepositories:manualOnly||(includeFuture&&selectedAll),runtimeTarget:manualOnly,provider,threadId:'',prompt:prompt.trim(),trigger:[conditions,...otherSets].flat()[0]||trigger,conditions,conditionSets:otherSets.length?[conditions,...otherSets]:undefined,model:kind==='prompt'&&provider==='codex'?effectiveModel||undefined:undefined,reasoningEffort:kind==='prompt'&&provider==='codex'&&effectiveModel?reasoningEffort||undefined:undefined,minutes:duration,debounceSeconds:Math.max(1,Math.min(86400,Math.floor(debounceSeconds)||300)),changeThreshold:Math.max(1,Math.min(1000000,Math.floor(changeThreshold)||10)),commitBranch:manualOnly?'*':commitBranch.trim(),commitAllExcept:!manualOnly&&commitAllExcept,ciSince:githubTrigger&&editingJob?.trigger===trigger&&editingJob.commitBranch===commitBranch.trim()&&!!editingJob.commitAllExcept===commitAllExcept?editingJob.ciSince:githubTrigger?Date.now():undefined,handoffName:hasCondition('handoff')?handoffName.trim().toLowerCase():undefined,handoffVariables:hasCondition('handoff')?handoffVariables:undefined,emitsHandoffs,editor:editingJob?.editor||'vscode' as const,enabled:currentEditingJob?currentEditingJob.enabled:!manualOnly,nextAt:Date.now()+duration*60_000};
+    const base={...currentEditingJob,resumeInterrupted:kind==='prompt'?resumeInterrupted:undefined,commitContent:emailDraft.commitContent,requiresMailbox:requiresMailbox||hasCondition('feedback'),feedbackPath:hasCondition('feedback')?feedbackPath:undefined,feedbackFolder:hasCondition('feedback')&&feedbackPath===undefined?feedbackFolder.trim():undefined,feedbackSince:hasCondition('feedback')?((editingJob?.feedbackFolder||'')===feedbackFolder.trim()&&JSON.stringify(editingJob?.feedbackPath??(editingJob?.feedbackFolder?undefined:[]))===JSON.stringify(feedbackPath)?editingJob?.feedbackSince||Date.now():Date.now()):undefined,manualInputs,id:emailDraftId,emailRecipient:hasCondition('feedback')?emailRecipient.trim().toLowerCase()||undefined:undefined,emailPriority:currentEditingJob?.emailPriority,title:name.trim(),repositoryId:manualOnly?'':targets[0],repositoryIds:manualOnly?[]:targets,repositoryLabels:Object.fromEntries(localRepositories.filter(item=>!manualOnly&&targets.includes(item.id)).map(item=>[item.id,item.displayName])),includeFutureRepositories:manualOnly||(includeFuture&&selectedAll),runtimeTarget:manualOnly,provider,threadId:'',prompt:prompt.trim(),trigger:[conditions,...otherSets].flat()[0]||trigger,conditions,conditionSets:otherSets.length?[conditions,...otherSets]:undefined,model:kind==='prompt'&&provider==='codex'?effectiveModel||undefined:undefined,reasoningEffort:kind==='prompt'&&provider==='codex'&&effectiveModel?reasoningEffort||undefined:undefined,minutes:duration,debounceSeconds:Math.max(1,Math.min(86400,Math.floor(debounceSeconds)||300)),changeThreshold:Math.max(1,Math.min(1000000,Math.floor(changeThreshold)||10)),commitBranch:manualOnly?'*':commitBranch.trim(),commitAllExcept:!manualOnly&&commitAllExcept,ciSince:githubTrigger&&editingJob?.trigger===trigger&&editingJob.commitBranch===commitBranch.trim()&&!!editingJob.commitAllExcept===commitAllExcept?editingJob.ciSince:githubTrigger?Date.now():undefined,handoffName:hasCondition('handoff')?incomingName:undefined,handoffVariables:hasCondition('handoff')?handoffVariables:undefined,emitsHandoffs,editor:editingJob?.editor||'vscode' as const,enabled:currentEditingJob?currentEditingJob.enabled:!manualOnly,nextAt:Date.now()+duration*60_000};
     const job:SavedPrompt=kind==='notification'?{...base,kind:'notification'}:kind==='shell'?{...base,kind:'shell',scriptRuntime,title:name.trim()}:{...base,kind:'prompt',target:'new',title:name.trim(),mode:editingJob?.kind==='prompt'?editingJob.mode||'edit':'edit',accountsByRepository:Object.fromEntries((manualOnly?[]:targets).filter(id=>routes[id]).map(id=>[id,routes[id]!]))};
     if(!trySave(job,emailPeers.length?Object.fromEntries(priorityRows.map((row,index)=>[row.id,ranks[index]])):undefined))return;
     if(!keepOpen){setDialogOpen(false);setEditingJob(null);resetActionTexts();}setNotice(editingJob?'Automation updated.':'Automation saved.');return true;
