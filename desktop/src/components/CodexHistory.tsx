@@ -1,5 +1,5 @@
 import {conversationScrollKey,restoreConversationScroll,saveConversationScroll,savedConversationScroll} from '../lib/conversationScroll';
-import {ArchitectConversation} from './ArchitectConversation';
+import {ArchitectComposer,ArchitectSettings,useArchitectConversation} from './ArchitectConversation';
 import {AgentComposer} from './AgentComposer';
 import {repositoryAccountKey} from '../lib/chatgptAccounts';
 import {ActivityTime} from './ActivityTime';
@@ -30,7 +30,7 @@ import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, 
 import { ConversationMarkdown } from "./ConversationMarkdown";
 import { cursorDisplayText } from "../lib/conversationText";
 import { loadOlderMessages, loadOlderThreads, peekList, peekMessages, refreshMessages, refreshThreadList, subscribe, warmRepository, listKey, messageKey, providerName, updatedMillis, type Thread } from "../lib/conversationCache";
-import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, ChevronsLeft, LoaderCircle, BookmarkPlus } from "lucide-react";
+import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, ChevronsLeft, ChevronsRight, LoaderCircle, BookmarkPlus } from "lucide-react";
 import { useProviderPreferences } from "../lib/providerPreferences";
 import type { CodexMessage, FileEdit, Repository } from "../types";
 
@@ -77,8 +77,17 @@ const providers: Provider[] = ["codex", "cursor", "copilot", "claude"];
 
 function ConversationBrowser({ active, repository, revision, enabled, scripts, onSetup,onEnableCodex,onCursorConversation,architectOpen,onArchitectOpen }: {architectOpen:boolean;onArchitectOpen:(open:boolean)=>void;onSetup:(provider:import("./ProviderSetup").Provider)=>void;onEnableCodex:()=>void; active:boolean;repository: Repository; revision: number; enabled: Provider[];scripts:boolean; onCursorConversation: (id?: string) => void }) {
   const architectToggle=useRef<HTMLButtonElement>(null);
+  const architect=useArchitectConversation(repository.id);
+  const switchReader=(open:boolean)=>{
+    selectionGeneration.current++;
+    scrollIntent.current=undefined;
+    userScroll.current={until:0,pointer:false};
+    pendingMatch.current=undefined;
+    setMessageQuery('');
+    onArchitectOpen(open);
+  };
   const hideArchitect=()=>{
-    onArchitectOpen(false);
+    switchReader(false);
     requestAnimationFrame(()=>architectToggle.current?.focus({preventScroll:true}));
   };
   const selectionStorage=`gitcerberus.conversationSelection:${repository.id}`;
@@ -92,7 +101,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const [,setRetryRevision]=useState(0);
   useEffect(()=>{void refreshBlockedAutomations();return subscribeSavedPrompts(()=>setRetryRevision(value=>value+1));},[]);
   const repositoryChats = useAgentChats(active).filter(chat => chat.repositoryId === repository.id);
-  const architectId=localStorage.getItem(`gitcerberus.architect:${repository.id}`);
+  const architectId=architect.session;
   const architectChats=repositoryChats.filter(chat=>isInteractiveArchitect(chat,architectId));
   const chats=repositoryChats.filter(chat=>!isInteractiveArchitect(chat,architectId));
   const hiddenThreads=new Set(architectChats.flatMap(chat=>[
@@ -153,7 +162,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const [selected, setSelected] = useState<string | undefined>(rememberedSelection?.key);
   const [selectionExplicit, setSelectionExplicit] = useState(!!rememberedSelection);
   const [selectedRunContext,setSelectedRunContext]=useState<string>();
-  const chooseConversation = (key:string,run?:AutomationLogSummary) => { selectionGeneration.current++; if(key!==selected){scrollIntent.current=undefined;userScroll.current={until:0,pointer:false};}setSelectionExplicit(true); setSelected(key);setSelectedRunContext(run?activityKey(run):undefined); };
+  const chooseConversation = (key:string,run?:AutomationLogSummary) => { if(architectOpen)switchReader(false); selectionGeneration.current++; if(key!==selected){scrollIntent.current=undefined;userScroll.current={until:0,pointer:false};}setSelectionExplicit(true); setSelected(key);setSelectedRunContext(run?activityKey(run):undefined); };
   const copyConversationText=async()=>{
     const target=contextMenu;if(!target)throw new Error('No conversation selected.');
     const available=target.thread?(await completeMessages(repository.id,target.thread,()=>false)).messages:undefined;
@@ -183,20 +192,36 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
       setSelected(entries[0]?.key);
     }
   },[knownSelection,selected,archived,latestKey,selectionStorage]);
-  const selectedScript=scriptRuns.find(run=>activityKey(run)===selected);
+  const selectedScript=architectOpen?undefined:scriptRuns.find(run=>activityKey(run)===selected);
   const directAppChat = listedChats.find(chat => `app:${chat.id}` === selected);
-  const selectedThread = selected === "new" || selectedScript ? undefined : directAppChat ? matchingThread(directAppChat) : visible.find((thread) => thread.key === selected) ?? visible[0];
+  const selectedThread = architectOpen || selected === "new" || selectedScript ? undefined : directAppChat ? matchingThread(directAppChat) : visible.find((thread) => thread.key === selected) ?? visible[0];
   const selectedKey = selectedThread?.key;
-  const viewKey=`${selected||selectedKey||''}:${archived}:${enabledKey}`;
+  const viewKey=`${architectOpen?`architect:${architectId}`:selected||selectedKey||''}:${archived}:${enabledKey}`;
   const currentView=useRef(viewKey);currentView.current=viewKey;
   const saveMessagePrompt=(message:CodexMessage)=>window.dispatchEvent(new CustomEvent('new-automation-from-prompt',{detail:{repositoryId:repository.id,provider:(appChat?.profile.provider||selectedThread?.provider||'codex') as Provider,prompt:message.text}}));
-  const cursorConversationId = selected === "new" ? undefined : selectedThread?.provider === "cursor" ? selectedThread.id : directAppChat?.profile.provider === "cursor" ? directAppChat.session?.sessionId : undefined;
-  useEffect(() => { onCursorConversation(cursorConversationId); }, [cursorConversationId, onCursorConversation]);
   const linkedChat = selectedKey ? chats.find(chat => chat.originKey === selectedKey) : undefined;
-  const appChat = directAppChat || linkedChat;
-  const scrollKey=conversationScrollKey(repository.id,appChat?.originKey||(appChat?`app:${appChat.id}`:selectedKey||''));
+  const normalChat = directAppChat || linkedChat;
+  const architectChat=architectChats.find(chat=>chat.id===architectId);
+  const appChat = architectOpen ? architectChat : normalChat;
+  const cursorConversationId = architectOpen ? (architectChat?.profile.provider==='cursor'?architectChat.session?.sessionId:undefined) : selected === "new" ? undefined : selectedThread?.provider === "cursor" ? selectedThread.id : directAppChat?.profile.provider === "cursor" ? directAppChat.session?.sessionId : undefined;
+  useEffect(() => { onCursorConversation(cursorConversationId); }, [cursorConversationId, onCursorConversation]);
+  const scrollKey=conversationScrollKey(repository.id,architectOpen?`architect:${architectId}`:appChat?.originKey||(appChat?`app:${appChat.id}`:selectedKey||''));
   const restoredScrollKey=useRef<string>();
   const sentConversation=useRef<string>();
+  const selectSentArchitect=(key:string)=>{
+    const id=key.replace(/^app:/,'');
+    sentConversation.current=id;
+    scrollIntent.current={kind:'latest'};
+    followLatest.current=true;
+    userScroll.current={until:0,pointer:false};
+    setMessageQuery('');
+    architect.select(id);
+    const generation=selectionGeneration.current;
+    cancelAnimationFrame(sentFrame.current||0);
+    sentFrame.current=requestAnimationFrame(()=>{
+      if(generation===selectionGeneration.current&&followLatest.current&&messagePane.current)messagePane.current.scrollTop=messagePane.current.scrollHeight;
+    });
+  };
   const [loadedMessagesKey,setLoadedMessagesKey]=useState<string>();
   const cached = selectedKey ? peekMessages(messageKey(repository.id, selectedKey)) : undefined;
   const [messages, setMessages] = useState<CodexMessage[]>(() => cached?.messages ?? []);
@@ -229,7 +254,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const [navigationBusy,setNavigationBusy] = useState(false);
   useEffect(()=>setNavigationBusy(false),[viewKey]);
   const searchInput = useRef<HTMLInputElement>(null);
-  const loadedProviderMessages=loadedMessagesKey===selectedKey?messages:[];
+  const loadedProviderMessages=!architectOpen&&loadedMessagesKey===selectedKey?messages:[];
   const providerMessages=appChat?loadedProviderMessages.map(message=>message.role==='user'?{...message,text:authoredPromptText(message.text,appChat.messages)}:message):loadedProviderMessages;
   const displayedMessages=conversationMessages(appChat,providerMessages);
   const conversationRunning=appChat?appChat.running||displayedMessages===providerMessages&&updatedMillis(selectedThread?.updatedAt||0)>appChat.updatedAt&&!!selectedThread?.working:!!selectedThread?.working;
@@ -238,10 +263,10 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const continuedOutside=!!appChat && !!selectedThread && !appChat.running && updatedMillis(selectedThread.updatedAt)>appChat.updatedAt
     && providerMessages.filter(message=>message.role==='user').at(-1)?.text!==appChat.messages.filter(message=>message.role==='user').at(-1)?.text;
   const matchedMessages = textMatches(renderedMessages,messageQuery);
-  const searchView=useRef({query:'',key:selected,initialized:false});
+  const searchView=useRef({query:'',key:viewKey,initialized:false});
   const jumpToMessage = (id:string, occurrence?:number) => {
     const pane=messagePane.current; if(!pane)return;
-    followLatest.current=false;setSelectionExplicit(true);searchView.current.initialized=true;
+    followLatest.current=false;if(!architectOpen)setSelectionExplicit(true);searchView.current.initialized=true;
     const article=[...pane.querySelectorAll<HTMLElement>('[data-message-id]')].find(node=>node.dataset.messageId===id);
     for(let node:HTMLElement|null|undefined=article;node;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true;
     const node=occurrence===undefined ? article : article?.querySelectorAll<HTMLElement>('mark')[occurrence] || article;
@@ -251,7 +276,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   };
   const searchJump = (delta:number) => { if(!matchedMessages.length)return; const next=(matchIndex+delta+matchedMessages.length)%matchedMessages.length;setMatchIndex(next);pendingMatch.current=undefined;jumpToMessage(matchedMessages[next].id,matchedMessages[next].occurrence); };
   useEffect(()=>{
-    if(searchView.current.query!==messageQuery||searchView.current.key!==selected)searchView.current={query:messageQuery,key:selected,initialized:false};
+    if(searchView.current.query!==messageQuery||searchView.current.key!==viewKey)searchView.current={query:messageQuery,key:viewKey,initialized:false};
     if(!messageQuery.trim())return;
     const pending=pendingMatch.current;
     if(pending&&pending.key===selected){
@@ -262,7 +287,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     }
     if(searchView.current.initialized)return;
     setMatchIndex(0);if(matchedMessages[0]){const first=matchedMessages[0],frame=requestAnimationFrame(()=>jumpToMessage(first.id,0));return()=>cancelAnimationFrame(frame);}
-  },[messageQuery,selected,displayedMessages,matchedMessages.length]);
+  },[messageQuery,selected,viewKey,displayedMessages,matchedMessages.length]);
   useEffect(()=>{
     if(!messageQuery.trim() || !selectedThread || !messageCursor)return;
     let cancelled=false;setNavigationBusy(true);
@@ -271,7 +296,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   },[messageQuery,selectedKey]);
   const navigate = async (command:ShortcutCommand) => {
     const pane=messagePane.current;if(!pane || navigationBusy)return;
-    setSelectionExplicit(true);const key=currentView.current;const valid=()=>pane.isConnected&&key===currentView.current;
+    if(!architectOpen)setSelectionExplicit(true);const key=currentView.current;const valid=()=>pane.isConnected&&key===currentView.current;
     if(command==='message.first') {
       followLatest.current=false;
       if(selectedThread && messageCursor) { setNavigationBusy(true);try { await completeMessages(repository.id,selectedThread,()=>!valid()); } catch(error){if(valid())setReadError(String(error));}finally{if(valid())setNavigationBusy(false);} }
@@ -409,7 +434,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     if (!active || !pane.clientHeight || (!appChat && selectedKey && loadedMessagesKey!==selectedKey && !readError)) return;
     if (restoredScrollKey.current!==scrollKey) {
       const position=savedConversationScroll(scrollKey);
-      const sent=!!sentConversation.current&&(sentConversation.current===selected||sentConversation.current===selectedKey);
+      const sent=!!sentConversation.current&&(architectOpen ? sentConversation.current===architectId : sentConversation.current===selected||sentConversation.current===selectedKey);
       if(!sent&&position?.anchor&&selectedThread&&messageCursor&&!readError&&
         !renderedMessages.some(message=>message.id===position.anchor)&&
         !loadedProviderMessages.some(message=>message.id===position.anchor))return;
@@ -427,14 +452,14 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
       return;
     }
     if(!intent&&!followLatest.current)return;
-    if (reading && !renderedMessages.length) return;
+    if (!architectOpen && reading && !renderedMessages.length) return;
     followLatest.current=true;
     const align = () => {if(followLatest.current)pane.scrollTop=pane.scrollHeight;};
     align();
     const frame = requestAnimationFrame(align);
     scrollIntent.current = undefined;
     return () => cancelAnimationFrame(frame);
-  }, [messages,appChat?.messages,reading,selectedKey,selected,active,conversationRunning,loadedMessagesKey,scrollKey,messageCursor,readError]);
+  }, [messages,appChat?.messages,reading,selectedKey,selected,active,conversationRunning,loadedMessagesKey,scrollKey,messageCursor,readError,architectOpen]);
   useEffect(()=>{
     const pane=messagePane.current;if(!pane||!active)return;
     const observer=new ResizeObserver(()=>{if(restoredScrollKey.current===scrollKey&&followLatest.current&&!scrollIntent.current)pane.scrollTop=pane.scrollHeight;});
@@ -485,7 +510,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     finally { setLoading(false); }
   }
 
-  const relatedRun=selectedScript||(appChat&&(activity.runs.find(run=>activityKey(run)===selectedRunContext&&(run.conversationId===appChat.id||run.runId===appChat.automationContext?.runId))||activity.runs.find(run=>run.conversationId===appChat.id||!!appChat.automationContext&&run.runId===appChat.automationContext.runId)));
+  const relatedRun=architectOpen?undefined:selectedScript||(appChat&&(activity.runs.find(run=>activityKey(run)===selectedRunContext&&(run.conversationId===appChat.id||run.runId===appChat.automationContext?.runId))||activity.runs.find(run=>run.conversationId===appChat.id||!!appChat.automationContext&&run.runId===appChat.automationContext.runId)));
   const selectRun=(run:AutomationLogSummary)=>{
     if(run.kind==='shell'){if(!scripts){setMenuError('Enable Script to open this run.');return;}setArchived(false);chooseConversation(activityKey(run));return;}
     const chat=chats.find(chat=>chat.id===run.conversationId||chat.automationContext?.runId===run.runId);
@@ -501,17 +526,17 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     {activity.error&&<p className="config-error" role="status">Automation history unavailable: {activity.error}</p>}
     {listError && <details className="config-error provider-errors"><summary>A configured provider is unavailable · retry or adjust its setup</summary><p role="alert">{listError}</p></details>}
     {menuError && <p className="config-error" role="alert">{menuError}</p>}
-    <div className={`codex-conversations${active&&architectOpen?' with-architect':''}`}>
+    <div className="codex-conversations">
       <div ref={threadPane} className="codex-thread-list" aria-label="Conversations" aria-busy={loading}><ConversationSearch repositoryId={repository.id} enabled={enabled} chats={chats} hiddenThreads={hiddenThreads} onResults={receiveRepoHits} onNavigate={navigateRepoMatch} />
-        <div className="conversation-list-tools"><button type="button" aria-label="New Codex conversation" title="New Codex conversation" onClick={()=>{onEnableCodex();setArchived(false);chooseConversation('new');}}><SquarePen size={16}/></button>{appChat&&canRetryConversation(appChat.id)&&<button type="button" onClick={()=>{void retryConversationAction(appChat.id).catch(error=>setMenuError(String(error)));}}>{(()=>{const log=blockedConversationRun(appChat.id);return log&&canResumeInterruptedAutomation(log)?'Resume interrupted action':'Retry blocked action';})()}</button>}<label className="codex-archive"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} />Archived</label></div>
-        {entries.map(entry=>entry.script ? <button type="button" key={entry.key} className={`provider-script ${selected===entry.key?'active':''}`} aria-pressed={selected===entry.key} onClick={()=>chooseConversation(entry.key)}><span className="conversation-provider-mark"><SquareTerminal size={14}/></span><b>{entry.script.title||'Script automation'}{entry.script.branch?' · '+entry.script.branch:entry.script.commitSha?' · '+entry.script.commitSha.slice(0,8):''}</b><ActivityTime timestamp={entry.time}/>{entry.script.status==='running'&&<LoaderCircle className="conversation-working" size={13} aria-label="Script running"/>}</button> : entry.chat ? <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.chat.profile.provider} ${appChat?.id === entry.chat.id ? 'active' : ''}`} aria-pressed={appChat?.id === entry.chat.id} title={`${entry.chat.profile.provider} · ${entry.chat.profile.label} · ${new Date(entry.time).toLocaleString()} · ${entry.chat.status}`} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,chat:entry.chat});}}><span className="conversation-provider-mark">{providerIcon[entry.chat.profile.provider as Provider] || <Bot/>}</span><b>{entry.chat.name}</b><ActivityTime timestamp={entry.time}/>{(entry.chat.running || matchingThread(entry.chat)?.working) && <LoaderCircle className="conversation-working" size={13} aria-label="Agent working" />}</button> : entry.thread && <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.thread.provider} ${selectedKey === entry.key ? 'active' : ''}`} aria-pressed={selectedKey === entry.key} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,thread:entry.thread});}}><span className="conversation-provider-mark">{providerIcon[entry.thread.provider]}</span><b title={`${providerName(entry.thread.provider)} · ${new Date(updatedMillis(entry.thread.updatedAt)).toLocaleString()}${entry.thread.gitInfo?.branch ? ` · ${entry.thread.gitInfo.branch}` : ''}${entry.thread.provider === "copilot" || entry.thread.provider === "claude" ? " · Live activity unavailable" : ""}
+        <div className="conversation-list-tools"><button type="button" aria-label="New Codex conversation" title="New Codex conversation" onClick={()=>{onEnableCodex();setArchived(false);chooseConversation('new');}}><SquarePen size={16}/></button>{!architectOpen&&appChat&&canRetryConversation(appChat.id)&&<button type="button" onClick={()=>{void retryConversationAction(appChat.id).catch(error=>setMenuError(String(error)));}}>{(()=>{const log=blockedConversationRun(appChat.id);return log&&canResumeInterruptedAutomation(log)?'Resume interrupted action':'Retry blocked action';})()}</button>}<label className="codex-archive"><input type="checkbox" checked={archived} onChange={event => setArchived(event.target.checked)} />Archived</label></div>
+        {entries.map(entry=>entry.script ? <button type="button" key={entry.key} className={`provider-script ${!architectOpen&&selected===entry.key?'active':''}`} aria-pressed={!architectOpen&&selected===entry.key} onClick={()=>chooseConversation(entry.key)}><span className="conversation-provider-mark"><SquareTerminal size={14}/></span><b>{entry.script.title||'Script automation'}{entry.script.branch?' · '+entry.script.branch:entry.script.commitSha?' · '+entry.script.commitSha.slice(0,8):''}</b><ActivityTime timestamp={entry.time}/>{entry.script.status==='running'&&<LoaderCircle className="conversation-working" size={13} aria-label="Script running"/>}</button> : entry.chat ? <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.chat.profile.provider} ${!architectOpen&&normalChat?.id === entry.chat.id ? 'active' : ''}`} aria-pressed={!architectOpen&&normalChat?.id === entry.chat.id} title={`${entry.chat.profile.provider} · ${entry.chat.profile.label} · ${new Date(entry.time).toLocaleString()} · ${entry.chat.status}`} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,chat:entry.chat});}}><span className="conversation-provider-mark">{providerIcon[entry.chat.profile.provider as Provider] || <Bot/>}</span><b>{entry.chat.name}</b><ActivityTime timestamp={entry.time}/>{(entry.chat.running || matchingThread(entry.chat)?.working) && <LoaderCircle className="conversation-working" size={13} aria-label="Agent working" />}</button> : entry.thread && <button type="button" key={entry.key} className={`${repoHits.some(hit=>hit.key===entry.key) ? 'search-hit' : ''} provider-${entry.thread.provider} ${selectedKey === entry.key ? 'active' : ''}`} aria-pressed={selectedKey === entry.key} onClick={() => chooseConversation(entry.key)} onContextMenu={event=>{event.preventDefault();setContextMenu({x:event.clientX,y:event.clientY,thread:entry.thread});}}><span className="conversation-provider-mark">{providerIcon[entry.thread.provider]}</span><b title={`${providerName(entry.thread.provider)} · ${new Date(updatedMillis(entry.thread.updatedAt)).toLocaleString()}${entry.thread.gitInfo?.branch ? ` · ${entry.thread.gitInfo.branch}` : ''}${entry.thread.provider === "copilot" || entry.thread.provider === "claude" ? " · Live activity unavailable" : ""}
 ${entry.thread.name || entry.thread.preview}`}>{entry.thread.name || entry.thread.preview || "Untitled conversation"}</b><ActivityTime timestamp={entry.time}/>{(entry.thread.working || chats.some(chat=>chat.originKey===entry.key && chat.running)) && <LoaderCircle className="conversation-working" size={13} aria-label="Agent working" />}</button>)}
         {loading && <p className="panel-copy" role="status">Loading conversations…</p>}
         {!loading && !listError && !entries.length && <p className="panel-copy">No {archived ? "archived conversations" : "agent or script activity"} found for this directory.</p>}
         {providers.filter((provider) => cursors[provider] && enabled.includes(provider)).map((provider) => <button key={provider} type="button" disabled={loading} onClick={() => more(provider)}>Load older {providerName(provider)} conversations</button>)}
       </div>
-      <div className="chat-message-column">{relatedRun&&<HandoffTrail run={relatedRun} runs={activity.runs} onSelect={selectRun}/>} {selectedScript?<ScriptRun key={activityKey(selectedScript)} run={selectedScript} active={active}/>:<><div className="message-search"><input ref={searchInput} type="search" aria-label="Search this conversation" placeholder="Find in chat · Ctrl+Shift+F" value={messageQuery} onChange={event=>{pendingMatch.current=undefined;setMessageQuery(event.target.value);}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();searchJump(event.shiftKey ? -1 : 1);}}}/>{messageQuery && <><span role="status">{navigationBusy ? 'Searching…' : `${matchedMessages.length ? matchIndex+1 : 0}/${matchedMessages.length} matches`}</span><button title="Previous match · Shift+Enter" aria-label="Previous search match" onClick={()=>searchJump(-1)}>↑</button><button title="Next match · Enter" aria-label="Next search match" onClick={()=>searchJump(1)}>↓</button></>}</div><div className="message-display"><div ref={messagePane} onWheel={event=>{setSelectionExplicit(true);userScroll.current.until=performance.now()+800;if(event.deltaY<0){followLatest.current=false;scrollIntent.current=undefined;}}} onPointerDown={()=>{setSelectionExplicit(true);userScroll.current.pointer=true;}} onTouchMove={()=>{setSelectionExplicit(true);userScroll.current.until=performance.now()+800;followLatest.current=false;scrollIntent.current=undefined;}} onKeyDown={event=>{if(!event.defaultPrevented&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)){userScroll.current.until=performance.now()+800;if(['ArrowUp','PageUp','Home'].includes(event.key)){followLatest.current=false;scrollIntent.current=undefined;}}}} onScroll={event=>{const pane=event.currentTarget;if(pane.scrollHeight-pane.scrollTop-pane.clientHeight<=4){followLatest.current=true;userScroll.current.until=0;}else if(userScroll.current.pointer||performance.now()<userScroll.current.until){followLatest.current=false;scrollIntent.current=undefined;}if(restoredScrollKey.current===scrollKey&&(appChat||selectedKey))saveConversationScroll(scrollKey,pane,followLatest.current);}} className="codex-messages" aria-label="Conversation messages" aria-busy={reading}><div ref={contentPane} className="conversation-content">
-        {appChat ? <>{readError && <p className="config-error" role="alert">{readError}</p>}{renderedMessages.map((message,index) => <ConversationMessage key={message.id} message={message} query={messageQuery} onReview={setReviewEdits} formatCursor={false} finished={!appChat.running || index < renderedMessages.length-1} onSavePrompt={()=>saveMessagePrompt(message)} />)}<p className="chat-status" role="status">{continuedOutside ? 'Continued outside this app · history is available here' : appChat.status}</p></> : selected === 'new' || !selectedThread ? <p className="panel-copy">Choose a conversation, or start a new Codex conversation.</p> : <>
+      <div className={`chat-message-column${architectOpen?' architect-reader':''}`} id="agent-conversation-reader">{architectOpen&&<div className="architect-reader-header"><strong>Architect</strong><ArchitectSettings role={architect.role} onSave={architect.saveRole} canReset={!!architectChat&&!architectChat.running} onReset={()=>architect.select('')}/><button type="button" className="architect-toggle" onClick={hideArchitect} aria-expanded={true} aria-controls="agent-conversation-reader" aria-label="Hide architect" title="Hide architect"><ChevronsRight size={19}/></button></div>}{relatedRun&&<HandoffTrail run={relatedRun} runs={activity.runs} onSelect={selectRun}/>} {selectedScript?<ScriptRun key={activityKey(selectedScript)} run={selectedScript} active={active}/>:<><div className="message-search"><input ref={searchInput} type="search" aria-label="Search this conversation" placeholder="Find in chat · Ctrl+Shift+F" value={messageQuery} onChange={event=>{pendingMatch.current=undefined;setMessageQuery(event.target.value);}} onKeyDown={event=>{if(event.key==='Enter'){event.preventDefault();searchJump(event.shiftKey ? -1 : 1);}}}/>{messageQuery && <><span role="status">{navigationBusy ? 'Searching…' : `${matchedMessages.length ? matchIndex+1 : 0}/${matchedMessages.length} matches`}</span><button title="Previous match · Shift+Enter" aria-label="Previous search match" onClick={()=>searchJump(-1)}>↑</button><button title="Next match · Enter" aria-label="Next search match" onClick={()=>searchJump(1)}>↓</button></>}</div><div className="message-display"><div ref={messagePane} onWheel={event=>{if(!architectOpen)setSelectionExplicit(true);userScroll.current.until=performance.now()+800;if(event.deltaY<0){followLatest.current=false;scrollIntent.current=undefined;}}} onPointerDown={()=>{if(!architectOpen)setSelectionExplicit(true);userScroll.current.pointer=true;}} onTouchMove={()=>{if(!architectOpen)setSelectionExplicit(true);userScroll.current.until=performance.now()+800;followLatest.current=false;scrollIntent.current=undefined;}} onKeyDown={event=>{if(!event.defaultPrevented&&['ArrowUp','ArrowDown','PageUp','PageDown','Home','End',' '].includes(event.key)){userScroll.current.until=performance.now()+800;if(['ArrowUp','PageUp','Home'].includes(event.key)){followLatest.current=false;scrollIntent.current=undefined;}}}} onScroll={event=>{const pane=event.currentTarget;if(pane.scrollHeight-pane.scrollTop-pane.clientHeight<=4){followLatest.current=true;userScroll.current.until=0;}else if(userScroll.current.pointer||performance.now()<userScroll.current.until){followLatest.current=false;scrollIntent.current=undefined;}if(restoredScrollKey.current===scrollKey&&(appChat||selectedKey))saveConversationScroll(scrollKey,pane,followLatest.current);}} className="codex-messages" aria-label={architectOpen?"Architect conversation":"Conversation messages"} aria-busy={!architectOpen&&reading}><div ref={contentPane} className="conversation-content">
+        {appChat ? <>{!architectOpen&&readError && <p className="config-error" role="alert">{readError}</p>}{renderedMessages.map((message,index) => <ConversationMessage key={message.id} message={message} query={messageQuery} onReview={setReviewEdits} formatCursor={false} finished={!appChat.running || index < renderedMessages.length-1} onSavePrompt={()=>saveMessagePrompt(message)} />)}<p className="chat-status" role="status">{continuedOutside ? 'Continued outside this app · history is available here' : appChat.status}</p></> : architectOpen ? <p className="panel-copy">Ask the Architect about this project.</p> : selected === 'new' || !selectedThread ? <p className="panel-copy">Choose a conversation, or start a new Codex conversation.</p> : <>
         {messageCursor && <button type="button" disabled={reading} onClick={moreMessages}>Load older messages</button>}
         {reading && <p className="panel-copy" role="status">Loading messages…</p>}
         {readError && <p className="config-error" role="alert">{readError}</p>}
@@ -520,9 +545,9 @@ ${entry.thread.name || entry.thread.preview}`}>{entry.thread.name || entry.threa
         {renderedMessages.map((message, index) => <ConversationMessage key={`${message.id}-${index}`} message={message} query={messageQuery} onReview={setReviewEdits} formatCursor={!!selected?.startsWith("cursor:")} finished={!selectedThread.working || index < renderedMessages.length - 1} onSavePrompt={()=>saveMessagePrompt(message)} />)}
         {selectedThread.working && <p className={`chat-status provider-${selectedThread.provider}`} role="status"><LoaderCircle className="conversation-working" size={13} aria-label="Agent working" /> Working</p>}
         </>}
-      </div></div><div className="conversation-navigation" aria-label="Conversation navigation">{([['message.first',ArrowUpToLine],['message.previous',ChevronUp],['message.next',ChevronDown],['message.last',ArrowDownToLine]] as const).map(([command,Icon])=><button key={command} disabled={navigationBusy} aria-label={shortcuts[command].description} title={`${shortcuts[command].description} · ${shortcuts[command].label}`} onClick={()=>void navigate(command)}><Icon size={16}/><kbd>{shortcuts[command].label}</kbd></button>)}</div></div></>}{active&&!archived&&!selectedScript&&enabled.includes('codex')&&(selected==='new'||appChat?.profile.provider==='codex'||!appChat&&selectedThread?.provider==='codex')&&<AgentComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={appChat?.id} conversationKey={selectedKey} context={appChat?.messages||messages} contextReady={!reading&&!readError} imported={!appChat&&!!selectedThread} onSelect={selectSentConversation} onSetup={onSetup} onViewArchitect={()=>onArchitectOpen(true)}/>}</div>
-      {active&&architectOpen&&<ArchitectConversation key={repository.id} repositoryId={repository.id} accountKey={repositoryAccountKey(repository)} onSetup={onSetup} onClose={hideArchitect}/>}
-      {active&&!architectOpen&&<button ref={architectToggle} className="architect-edge-toggle" type="button" aria-expanded={false} aria-controls="architect-conversation" aria-label="Talk to architect" title="Talk to architect" onClick={()=>onArchitectOpen(true)}><ChevronsLeft size={19}/></button>}
+      </div></div><div className="conversation-navigation" aria-label="Conversation navigation">{([['message.first',ArrowUpToLine],['message.previous',ChevronUp],['message.next',ChevronDown],['message.last',ArrowDownToLine]] as const).map(([command,Icon])=><button key={command} disabled={navigationBusy} aria-label={shortcuts[command].description} title={`${shortcuts[command].description} · ${shortcuts[command].label}`} onClick={()=>void navigate(command)}><Icon size={16}/><kbd>{shortcuts[command].label}</kbd></button>)}</div></div></>}{active&&architectOpen&&<ArchitectComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={architectChat?.id} context={architectChat?.messages||[]} initialInstruction={architect.role} onSetup={onSetup} onSelect={selectSentArchitect}/>}
+      {active&&!architectOpen&&!archived&&!selectedScript&&enabled.includes('codex')&&(selected==='new'||appChat?.profile.provider==='codex'||!appChat&&selectedThread?.provider==='codex')&&<AgentComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={appChat?.id} conversationKey={selectedKey} context={appChat?.messages||messages} contextReady={!reading&&!readError} imported={!appChat&&!!selectedThread} onSelect={selectSentConversation} onSetup={onSetup} onViewArchitect={()=>onArchitectOpen(true)}/>}</div>
+      {active&&!architectOpen&&<button ref={architectToggle} className="architect-toggle architect-edge-toggle" type="button" aria-expanded={false} aria-controls="agent-conversation-reader" aria-label="Talk to architect" title="Talk to architect" onClick={()=>switchReader(true)}><ChevronsLeft size={19}/></button>}
     </div>
     {contextMenu && <ConversationContextMenu x={contextMenu.x} y={contextMenu.y} title={contextMenu.chat?.name||contextMenu.thread?.name||contextMenu.thread?.preview||"Untitled conversation"} archived={archived} canRetry={!!contextMenu.chat&&canRetryConversation(contextMenu.chat.id)} canManage={!contextMenu.thread || contextMenu.thread.provider === "codex" || contextMenu.thread.provider === "cursor"} getCopyText={copyConversationText} onAction={action=>{void menuAction(action);}} onClose={()=>setContextMenu(undefined)}/>}
     {relatedLog&&<Suspense fallback={null}><RelatedAutomationLogDialog job={relatedLog.job} repositories={[repository]} initialRun={relatedLog.run} onClose={()=>setRelatedLog(undefined)}/></Suspense>}

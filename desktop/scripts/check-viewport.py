@@ -41,24 +41,25 @@ script = """JSON.stringify([false, true].flatMap(open => [0.75, 1, 1.4, 1.5].map
 script = script.replace("JSON.stringify(", "const viewportChecks = ", 1).rstrip()[:-1] + ";" + """
 const architectChecks = [];
 const split = document.querySelector('.codex-conversations');
-split.classList.add('with-architect');
-split.insertAdjacentHTML('beforeend', `<section class="architect-conversation"><header>Architect</header>
-  <div class="architect-messages"><p>Conversation history</p></div>
+const normalReader=split.querySelector('.codex-messages');
+normalReader.hidden=true;
+split.insertAdjacentHTML('beforeend', `<section class="chat-message-column architect-reader"><div class="architect-reader-header"><strong>Architect</strong><button class="architect-toggle" type="button">»</button></div>
+  <div class="message-display"><div class="codex-messages"><p>Conversation history</p></div></div>
   <form class="chat-composer"><textarea aria-label="Message"></textarea><small>History carries over. Internal reasoning stays private.</small>
   <div class="chat-composer-actions"><button class="app-select" type="button">Claude · Work account</button>
   <button class="app-select" type="button">Project access</button><button class="app-select" type="button">Architect model</button>
   <button class="app-select" type="button">Reasoning effort</button><button type="button">Send</button></div></form></section>`);
 for (const zoom of [1, 1.4, 1.5]) {
  document.documentElement.style.setProperty('--ui-zoom', zoom);
- const pane = split.querySelector('.architect-conversation'), composer = pane.querySelector('form');
+ const pane = split.querySelector('.architect-reader'), composer = pane.querySelector('form');
  const input = composer.querySelector('textarea'), buttons = [...composer.querySelectorAll('button')];
  const bounds = composer.getBoundingClientRect();
  architectChecks.push({zoom, formOverflow:composer.scrollHeight-composer.clientHeight,
    controlsFit:[input,...buttons].every(node=>{const r=node.getBoundingClientRect();return r.top>=bounds.top&&r.bottom<=bounds.bottom+1&&r.right<=bounds.right+1;}),
    paneOverflow:pane.scrollWidth-pane.clientWidth});
 }
-split.querySelector('.architect-conversation').remove();
-split.classList.remove('with-architect');
+split.querySelector('.architect-reader').remove();
+normalReader.hidden=false;
 const sidebarChecks = [];
 const main = document.querySelector('main'), original = main.innerHTML;
 for (const zoom of [0.75, 1, 1.4, 1.5]) {

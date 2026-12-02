@@ -37,10 +37,12 @@ script = r"""
   addTranscript('reader-two','Scroll conversation two');
   addTranscript('architect-one','Scroll architect one');
   await wait(()=>document.querySelector('.repo-row'));document.querySelector('.repo-row').click();
-  const reader=await wait(()=>document.querySelector('.chat-message-column [data-message-id="reader-two-0"]')?.closest('.codex-messages'));
-  const architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
-  await wait(()=>visibleMessage(reader)===sessionCheck.reader && visibleMessage(architect)===sessionCheck.architect);
+  const architect=await wait(()=>document.querySelector('.architect-reader [data-message-id="architect-one-0"]')?.closest('.codex-messages'));
+  await wait(()=>visibleMessage(architect)===sessionCheck.architect);
   assert(localStorage.getItem('gitcerberus.architectOpen')==='true','Architect state did not survive reload');
+  document.querySelector('[aria-label="Hide architect"]').click();
+  const reader=await wait(()=>document.querySelector('.chat-message-column [data-message-id="reader-two-0"]')?.closest('.codex-messages'));
+  await wait(()=>Math.abs(reader.scrollTop-sessionCheck.readerTop)<7);
   window.__savedPromptCheck={passed:true,checks:'mixed activity, live logs, handoff navigation, and scroll and Architect state across conversations, projects and reload'};
   return;
  }
@@ -151,49 +153,58 @@ script = r"""
  await wait(()=>Math.abs(reader.scrollTop-164)<5);
  reader=await openConversation('Scroll conversation two','reader-two');
  await wait(()=>Math.abs(reader.scrollTop-287)<5);
- localStorage.setItem('gitcerberus.architect:'+repo.id,'architect-one');
- const edge=await wait(()=>document.querySelector('.architect-edge-toggle'));
- assert(Math.abs(edge.getBoundingClientRect().right-document.querySelector('.codex-conversations').getBoundingClientRect().right)<2,'Architect tab is away from right edge');
- assert(edge.querySelector('svg').getBoundingClientRect().right<=document.querySelector('.codex-conversations').getBoundingClientRect().right,'Architect chevrons are clipped');
- edge.click();
- let architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
- await moveReader(architect,120);
- assert(!rowNamed('Scroll architect one'),'Interactive Architect leaked into the Agent list');
- assert(rowNamed('Saved Architect fixture'),'Automated Architect disappeared from the Agent list');
+ let savedReaderTop=reader.scrollTop;
  const typeDraft=(input,text)=>{
   Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,text);
   input.dispatchEvent(new Event('input',{bubbles:true}));
  };
- const mainDraft=document.querySelector('.chat-message-column textarea[aria-label="Message agent"]');
- const architectDraft=document.querySelector('.architect-conversation textarea[aria-label="Message agent"]');
- typeDraft(mainDraft,'Agent draft');
- typeDraft(architectDraft,'Architect draft');
- assert(mainDraft.value==='Agent draft'&&architectDraft.value==='Architect draft','Drafts crossed between panes');
+ typeDraft(document.querySelector('.chat-message-column textarea[aria-label="Message agent"]'),'Agent draft');
+
+ const edge=await wait(()=>document.querySelector('.architect-edge-toggle'));
+ assert(Math.abs(edge.getBoundingClientRect().right-document.querySelector('.codex-conversations').getBoundingClientRect().right)<2,'Architect tab is away from right edge');
+ assert(edge.querySelector('svg').getBoundingClientRect().right<=document.querySelector('.codex-conversations').getBoundingClientRect().right,'Architect chevrons are clipped');
+ const accent=getComputedStyle(edge).borderTopColor;
+ const findArchitect=()=>document.querySelector('.architect-reader [data-message-id="architect-one-0"]')?.closest('.codex-messages');
+ edge.click();
+ let architect=await wait(findArchitect);
+ assert(architect===reader,'Architect did not reuse the conversation reader');
+ assert(document.querySelectorAll('.chat-message-column').length===1,'Architect created a second reader');
+ assert(getComputedStyle(architect.closest('.architect-reader')).borderTopColor===accent,'Architect frame and toggle colors differ');
+ await moveReader(architect,120);
+ assert(!rowNamed('Scroll architect one'),'Interactive Architect leaked into the Agent list');
+ assert(rowNamed('Saved Architect fixture'),'Automated Architect disappeared from the Agent list');
+ typeDraft(document.querySelector('.architect-reader textarea[aria-label="Message agent"]'),'Architect draft');
 
  document.querySelector('[aria-label="Hide architect"]').click();
- await wait(()=>!document.querySelector('.architect-messages'));
+ await wait(()=>!document.querySelector('.architect-reader'));
  assert(localStorage.getItem('gitcerberus.architectOpen')==='false','Architect closed state was not saved');
+ assert(document.querySelector('.chat-message-column textarea[aria-label="Message agent"]').value==='Agent draft','Hiding Architect changed the Agent draft');
  document.querySelector('.architect-edge-toggle').click();
- architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
- await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect reopen offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
- assert(document.querySelector('.architect-conversation textarea[aria-label="Message agent"]').value==='Architect draft','Architect draft was not isolated across reopening');
- assert(document.querySelector('.chat-message-column textarea[aria-label="Message agent"]').value==='Agent draft','Reopening Architect changed the Agent draft');
+ architect=await wait(findArchitect);
+ await wait(()=>Math.abs(architect.scrollTop-120)<5);
+ assert(document.querySelector('.architect-reader textarea[aria-label="Message agent"]').value==='Architect draft','Architect draft was not isolated across reopening');
 
- const savedReaderAnchor=visibleMessage(document.querySelector('.chat-message-column .codex-messages'));
+ rowNamed('Saved Architect fixture').click();
+ await wait(()=>!document.querySelector('.architect-reader')&&document.querySelector('.chat-message-column').textContent.includes('Documented architecture'));
+ assert(localStorage.getItem('gitcerberus.architectOpen')==='false','Selecting a history entry did not hide Architect');
+ reader=await openConversation('Scroll conversation two','reader-two');
+ savedReaderTop=reader.scrollTop;
+ document.querySelector('.architect-edge-toggle').click();
+ await wait(findArchitect);
+
  const projectRows=[...document.querySelectorAll('.repo-row')];
  assert(projectRows.length>1,'Project-switch fixture needs two projects');
  const selectedRow=projectRows.find(row=>row.classList.contains('selected'))||projectRows[0];
  const otherRow=projectRows.find(row=>row!==selectedRow);
  otherRow.click();
- await wait(()=>!document.querySelector('.architect-messages [data-message-id="architect-one-0"]'));
- assert(document.querySelector('.architect-messages')&&localStorage.getItem('gitcerberus.architectOpen')==='true','Architect did not stay open on project switch');
+ await wait(()=>!findArchitect());
+ assert(document.querySelector('.architect-reader')&&localStorage.getItem('gitcerberus.architectOpen')==='true','Architect did not stay open on project switch');
  selectedRow.click();
- architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
+ architect=await wait(findArchitect);
  await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect project return offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
- await wait(()=>{const current=document.querySelector('.chat-message-column .codex-messages');return current&&visibleMessage(current)===savedReaderAnchor;});
  await wait(()=>Object.keys(JSON.parse(localStorage.getItem('gitcerberus.conversationScroll')||'{}')).some(key=>key.includes('architect-one')));
  await pause();await pause();await pause();
- sessionStorage.setItem('fixture-conversation-scroll-reload',JSON.stringify({reader:savedReaderAnchor,architect:visibleMessage(architect)}));
+ sessionStorage.setItem('fixture-conversation-scroll-reload',JSON.stringify({readerTop:savedReaderTop,architect:visibleMessage(architect)}));
  location.reload();
 })().catch(e=>{window.__savedPromptCheck={passed:false,error:String(e),pane:document.querySelector('.chat-message-column')?.textContent}});
 """
@@ -202,7 +213,7 @@ window=Gtk.OffscreenWindow()
 # Seed provider visibility before React reads preferences or subscribes to changes.
 # Clipboard behavior is mocked before React mounts; never touch the host clipboard.
 manager=WebKit2.UserContentManager()
-manager.add_script(WebKit2.UserScript.new("localStorage.setItem('gitcerberus.providers',JSON.stringify({codex:true,cursor:false,copilot:false,claude:false}));let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
+manager.add_script(WebKit2.UserScript.new("localStorage.setItem('gitcerberus.architect:1','architect-one');localStorage.setItem('gitcerberus.providers',JSON.stringify({codex:true,cursor:false,copilot:false,claude:false}));let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
 # Apply the real stylesheet without waiting for external Google font imports.
 fixture_root=Path(__file__).resolve().parents[1]/"src"
 fixture_css=(fixture_root/"palette.css").read_text()+re.sub(r"""@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')\s*;""", "", (fixture_root/"styles.css").read_text())

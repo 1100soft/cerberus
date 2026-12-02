@@ -114,6 +114,10 @@ to a consecutive sequence beginning at 1.
 
 ## Architect workflows
 
+**Talk to architect** opens the project’s Architect conversation in the Agent
+reader. **Hide architect** returns to the previous conversation. Selecting a
+history entry opens that entry in the same reader.
+
 In **Talk to architect**, choose a connected Codex, Cursor or Claude account
 between turns. Cursor and Claude use the project’s assigned CLI identities.
 Accounts that expose a model list also let you choose another model. The next
@@ -138,8 +142,7 @@ handoff paths. If a clean session checkout cannot fast-forward to the reviewed
 commit, Cerberus preserves its previous tip on a checkpoint branch and updates
 the app-owned checkout to the reviewed commit. Pending edits block the update.
 
-**Talk to architect** in the Agent pane opens a separate Codex or Cursor conversation to the right of the current conversation
-for each project. Its editable role instructions apply when a session starts.
+The project Architect’s editable role instructions apply when a session starts.
 Use Restore default to restore the supplied role and Start new session to use
 the edited role in a fresh conversation.
 
