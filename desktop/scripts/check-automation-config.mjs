@@ -6,9 +6,9 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationConfig']){
+ for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -26,7 +26,37 @@ try{
  const added={id:'new',title:'New',kind:'shell',provider:'codex',prompt:'echo test',enabled:false,repositoryIds:['p1'],conditions:['manual'],scriptRuntime:{preset:'bash'}};
  assert.equal(run([...rows,added])[1].enabled,false);
  const bad=change=>{const a=structuredClone(rows);change(a);assert.throws(()=>run(a));};
- bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
+ bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditionSets=[['manual'],['commit']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
+ const rules=await import(pathToFileURL(join(dir,'automationDefinition.mjs')));
+ const {handoffPairWarnings}=await import(pathToFileURL(join(dir,'handoffNames.mjs')));
+ for(const [kind,outputs] of [
+   ['shell',['review','review']],['shell',['review','(Review)']],
+   ['shell',['review-done','review_done']],['shell',['input']],['notification',['(review)']],
+ ]){
+   assert(rules.handoffOutputsError(kind,outputs));
+   assert.throws(()=>run([{...rows[0],kind,emitsHandoffs:outputs}]),/handoff/);
+   const legacy={...job,kind,emitsHandoffs:outputs};
+   const legacyDoc={...current,automations:exported([legacy])};
+   assert.equal(parse(JSON.stringify(legacyDoc),legacyDoc,[legacy],[],[profile])[0],legacy);
+   const renamed={...legacyDoc,automations:[{...legacyDoc.automations[0],title:'Renamed'}]};
+   assert.deepEqual(parse(JSON.stringify(renamed),legacyDoc,[legacy],[],[profile])[0].emitsHandoffs,outputs);
+ }
+ const legacySets={...job,conditionSets:[['manual'],['commit']]};
+ const legacySetsDoc={...current,automations:exported([legacySets])};
+ const renamedSets={...legacySetsDoc,automations:[{...legacySetsDoc.automations[0],title:'Renamed sets'}]};
+ assert.deepEqual(parse(JSON.stringify(renamedSets),legacySetsDoc,[legacySets],['p1'],[profile])[0].conditionSets,legacySets.conditionSets);
+ const normalized=run([{...added,conditions:['handoff'],conditionSets:[['handoff','idleTime'],['commit']],handoffName:' Review ',emitsHandoffs:[' (Another) ']}])[0];
+ assert.equal(normalized.handoffName,'review');
+ assert.deepEqual(normalized.emitsHandoffs,['(another)']);
+ const producer={...job,kind:'prompt',architectureReview:true,includeFutureRepositories:true,architectureProjectIds:['p1'],emitsHandoffs:['publish']};
+ const consumer={...job,id:'consumer',trigger:'commit',conditionSets:[['commit'],['handoff','idleTime']],handoffName:'architecture-reviewed',includeFutureRepositories:true};
+ const catalog=[{id:'p1',localPath:'/one',displayName:'One'},{id:'p2',localPath:'/two',displayName:'Two'},{id:'p3',localPath:'/missing',localPresent:false}];
+ assert.deepEqual(rules.projectTargets(producer,catalog),['p1','p2']);
+ assert.deepEqual(rules.projectTargets({...producer,includeFutureRepositories:false},catalog),['p1']);
+ assert.deepEqual(handoffPairWarnings([producer,consumer],catalog).filter(line=>line.startsWith('architecture-reviewed')),['architecture-reviewed must be emitted by an automation for Two.']);
+ assert.deepEqual(handoffPairWarnings([producer,consumer],catalog.slice(0,1)).filter(line=>line.startsWith('architecture-reviewed')),[]);
+ assert.deepEqual(handoffPairWarnings([producer,{...consumer,handoffVariables:['approved']}],catalog.slice(0,1)).filter(line=>line.startsWith('architecture-reviewed')),['architecture-reviewed must provide the required flags for One.']);
+ assert.equal(handoffPairWarnings([{...producer,emitsHandoffs:['unrelated']},consumer],catalog).filter(line=>line.startsWith('architecture-reviewed'))[0],'architecture-reviewed must be emitted by an automation for 2 projects.');
  assert.throws(()=>parse(JSON.stringify({...current,revision:'old'}),current,[job],['p1'],[profile]),/revision|changed/);
  assert.throws(()=>parse(JSON.stringify(current),current,[{...job,title:'concurrent change'}],['p1'],[profile]),/changed/);
  const running={...job,state:'running',nextAt:124,lastResult:'Still running'};
@@ -40,7 +70,7 @@ try{
  assert.throws(()=>prepareSubmittedWorkflowUpdate(update,[{...job,title:'Concurrent change'}]),/changed/);
  assert.equal(JSON.parse(prepareSubmittedWorkflowUpdate(update,result).proposal).automations[0].title,'Changed');
  const {triggerConflict,matchesRecipient,compactPriorities}=await import(pathToFileURL(join(dir,'emailPrecedence.mjs')));
- const expense={...job,id:'expense',conditions:['feedback'],emailRecipient:'expense@example.test'};
+ const expense={...job,id:'expense',trigger:'feedback',conditions:['feedback'],emailRecipient:'expense@example.test'};
  const guard={...expense,id:'guard',emailRecipient:undefined};
  assert(triggerConflict(expense,[expense,guard]));
  assert(!triggerConflict({...expense,feedbackPath:['INBOX']},[{...guard,feedbackPath:['Other']}]));
@@ -51,8 +81,8 @@ try{
  assert(!triggerConflict(expense,[expense,{...guard,enabled:false}]));
  assert(!triggerConflict({...expense,feedbackPath:['INBOX'],emailPriority:1},[{...expense,id:'w0',feedbackPath:['INBOX'],emailPriority:1},{...expense,id:'w1',feedbackPath:['INBOX'],emailPriority:1}]));
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
- assert(triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff','idleTime'],handoffName:'ready'}]));
- assert(!triggerConflict({...expense,conditions:['handoff'],handoffName:'ready'},[{...guard,conditions:['handoff'],handoffName:'other'}]));
+ assert(triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff','idleTime'],handoffName:'ready'}]));
+ assert(!triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff'],handoffName:'other'}]));
  const {architectureOnly,classifyCommit,readArchitectureReview}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
  const reviewRoutes=['ordinary','architecture','architectureInvalid'].map((commitContent,index)=>({...job,id:`route-${index}`,trigger:'commit',conditions:['commit'],commitContent,architectureProducerId:'architect'}));
  assert(reviewRoutes.every(rule=>!triggerConflict(rule,reviewRoutes)),'Disjoint commit routes must not request priorities');

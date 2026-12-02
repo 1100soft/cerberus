@@ -147,12 +147,22 @@ fn validate_release_plan(repository: &Path, name: &str, source: &Path) -> Result
     let Ok(payload) = serde_json::from_slice::<serde_json::Value>(&bytes) else {
         return Ok(());
     };
-    let plan = payload.get("releasePlan").or_else(|| payload.pointer("/release/releasePlan"));
-    if plan.is_none() && payload.pointer("/variables/release").and_then(|value| value.as_bool()) != Some(true) && name != "release-ready" {
+    let plan = payload
+        .get("releasePlan")
+        .or_else(|| payload.pointer("/release/releasePlan"));
+    if plan.is_none()
+        && payload
+            .pointer("/variables/release")
+            .and_then(|value| value.as_bool())
+            != Some(true)
+        && name != "release-ready"
+    {
         return Ok(());
     }
     let plan = plan.ok_or("Release approval is missing its original release plan.")?;
-    let request = plan["requestRun"].as_str().filter(|id| valid_id(id))
+    let request = plan["requestRun"]
+        .as_str()
+        .filter(|id| valid_id(id))
         .ok_or("Release approval is missing its original request ID.")?;
     for area in ["consumed", "claimed", "pending"] {
         let original = file(repository, area, "release", request)?;
@@ -356,18 +366,31 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
     #[test]
     fn release_approval_preserves_the_original_release_plan() {
         let root = tempfile::tempdir().unwrap();
-        assert!(Command::new("git").args(["init", "-q"]).arg(root.path()).status().unwrap().success());
+        assert!(Command::new("git")
+            .args(["init", "-q"])
+            .arg(root.path())
+            .status()
+            .unwrap()
+            .success());
         let plan = serde_json::json!({
             "schema":1, "requestRun":"original", "sourceBranch":"wip",
             "targetBranch":"main", "tag":"v1.2.3", "sourceTag":"cerberus/source/v1.2.3",
             "progressLevel":"patch", "versionCheck":""
         });
-        write_payload(root.path(), "release", "original", &serde_json::json!({"releasePlan":plan}).to_string()).unwrap();
+        write_payload(
+            root.path(),
+            "release",
+            "original",
+            &serde_json::json!({"releasePlan":plan}).to_string(),
+        )
+        .unwrap();
         assert!(publish(root.path(), "release", "original").unwrap());
         let mut approval = serde_json::json!({"releasePlan":plan,"variables":{"release":true},"targetBranch":"wip"});
         approval["releasePlan"]["targetBranch"] = serde_json::json!("wip");
         write_payload(root.path(), "integrate", "drifted", &approval.to_string()).unwrap();
-        assert!(publish(root.path(), "integrate", "drifted").unwrap_err().contains("changed the original plan"));
+        assert!(publish(root.path(), "integrate", "drifted")
+            .unwrap_err()
+            .contains("changed the original plan"));
         assert!(!has_pending(root.path(), "integrate").unwrap());
 
         approval["releasePlan"] = plan;

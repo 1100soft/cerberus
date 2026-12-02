@@ -286,16 +286,25 @@ async fn read_agent_conversation(repository_id: String, conversation_id: String,
 #[tauri::command]
 fn local_activity_presence(active:bool){awake::presence(active);}
 #[tauri::command]
-async fn cleanup_automation_checkout(repository_id:String,run_id:String,state:State<'_,AppState>)->Result<bool,String>{let repo=state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_worktrees::cleanup(&root,&repo,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
+async fn cleanup_automation_checkout(repository_id:String,run_id:String,state:State<'_,AppState>)->Result<bool,String>{
+    let db=state.db.clone();
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let repo=db.repository_path(&repository_id)?;
+        automation_worktrees::cleanup(&root,&repo,&repository_id,&run_id)
+    }).await.map_err(|error|error.to_string())?
+}
 #[tauri::command]
 async fn run_agent(profile_id: String, repository_id: String, prompt: String, mode: String, model: Option<String>, reasoning_effort: Option<String>, resume: Option<agent_sessions::ResumeTarget>, automation_run_id:Option<String>, automation_commit:Option<String>, refresh_checkout:Option<bool>, tracking_run_id:Option<String>, output: tauri::ipc::Channel<setup_terminal::SetupOutput>, state: State<'_, AppState>) -> Result<(), String> {
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
-    let mut repo = state.db.list()?.into_iter().find(|r| r.id == repository_id).ok_or("Repository not found")?;
-    let agents = state.agents.clone(); let root = state.data_dir.clone();
+    let db = state.db.clone();
+    let agents = state.agents.clone();
+    let root = state.data_dir.clone();
     let codex = state.codex.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let mut repo = db.list()?.into_iter().find(|r| r.id == repository_id).ok_or("Repository not found")?;
         if let Some(ref run_id)=automation_run_id{repo.local_path=automation_worktrees::prepare(&root,Path::new(&repo.local_path),&repository_id,&run_id,automation_commit.as_deref())?.to_string_lossy().into_owned();}
         if refresh_checkout==Some(true)&&automation_run_id.is_some(){
             if let Some(revision)=automation_commit.as_deref(){
@@ -307,16 +316,25 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
 }
 #[tauri::command]
 async fn agent_resume_status(profile_id: String, repository_id: String, target: agent_sessions::ResumeTarget, automation_run_id:Option<String>, automation_commit:Option<String>, state: State<'_, AppState>) -> Result<agent_sessions::ResumeStatus, String> {
-    let repo = state.db.list()?.into_iter().find(|r| r.id == repository_id).ok_or("Repository not found")?;
-    let profile = state.agents.profiles(&state.data_dir)?.into_iter().find(|p| p.id == profile_id).ok_or("API account not found")?;
-    let root = state.data_dir.clone(); let codex = state.codex.clone();
+    let db = state.db.clone();
+    let agents = state.agents.clone();
+    let root = state.data_dir.clone();
+    let codex = state.codex.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let repo = db.list()?.into_iter().find(|r| r.id == repository_id).ok_or("Repository not found")?;
+        let profile = agents.profiles(&root)?.into_iter().find(|p| p.id == profile_id).ok_or("API account not found")?;
         let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
-        let path=if let Some(run_id)=automation_run_id{match automation_worktrees::prepare(&root,Path::new(&repo.local_path),&repository_id,&run_id,automation_commit.as_deref()){Ok(path)=>path,Err(reason)=>return agent_sessions::ResumeStatus{available:false,reason}}}else{PathBuf::from(&repo.local_path)};
-        match agent_sessions::resolve(&root, &profile, &path, &target, &codex) {
-        Ok(_) => agent_sessions::ResumeStatus {available:true, reason:"Continue this conversation".into()},
-        Err(reason) => agent_sessions::ResumeStatus {available:false, reason},
-    }}).await.map_err(|e| e.to_string())
+        let path=if let Some(run_id)=automation_run_id {
+            match automation_worktrees::prepare(&root,Path::new(&repo.local_path),&repository_id,&run_id,automation_commit.as_deref()){
+                Ok(path)=>path,
+                Err(reason)=>return Ok(agent_sessions::ResumeStatus{available:false,reason}),
+            }
+        }else{PathBuf::from(&repo.local_path)};
+        Ok(match agent_sessions::resolve(&root, &profile, &path, &target, &codex) {
+            Ok(_) => agent_sessions::ResumeStatus {available:true, reason:"Continue this conversation".into()},
+            Err(reason) => agent_sessions::ResumeStatus {available:false, reason},
+        })
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -337,27 +355,29 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
-    let record=state.db.list()?.into_iter().find(|item|item.id==repository_id).ok_or("Repository not found")?;
-    let mut repo=state.db.repository_path(&repository_id)?;
-    let key=prompt_repository_key(&record);
-    let root=state.data_dir.clone();
-    if let Some(ref run_id)=automation_run_id{let worktree_root=root.clone();let path=repo.clone();let id=repository_id.clone();let run_id=run_id.clone();repo=tauri::async_runtime::spawn_blocking(move||{let checkout=automation_worktrees::prepare(&worktree_root,&path,&id,&run_id,automation_commit.as_deref())?;if refresh_checkout==Some(true){if let Some(revision)=automation_commit.as_deref(){automation_worktrees::advance_session_checkout(&checkout,revision)?;}}Ok::<_,String>(checkout)}).await.map_err(|error|error.to_string())??;}
-    let mut tracking = tracking_run_id
-        .as_deref()
-        .or(automation_run_id.as_deref())
-        .map(|id| commit_provenance::environment(&root, &repo, &repository_id, id))
-        .transpose()?;
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
     let environment_root = root.clone();
-    let environment_project = repository_id.clone();
     let read_only = mode == "analyze";
-    let (mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
-        Ok::<_, String>((
-            feedback::environment(&environment_root, &environment_project, read_only)?,
-            issue_feedback::environment(&environment_root, &environment_project, read_only)?,
-        ))
-    })
-    .await
-    .map_err(|e| e.to_string())??;
+    let (repo, key, identity, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
+        let record = db.list()?.into_iter().find(|item| item.id == repository_id).ok_or("Repository not found")?;
+        let mut repo = db.repository_path(&repository_id)?;
+        let key = prompt_repository_key(&record);
+        if let Some(run_id) = automation_run_id.as_deref() {
+            repo = automation_worktrees::prepare(&environment_root, &repo, &repository_id, run_id, automation_commit.as_deref())?;
+            if refresh_checkout == Some(true) {
+                if let Some(revision) = automation_commit.as_deref() {
+                    automation_worktrees::advance_session_checkout(&repo, revision)?;
+                }
+            }
+        }
+        let tracking = tracking_run_id.as_deref().or(automation_run_id.as_deref())
+            .map(|id| commit_provenance::environment(&environment_root, &repo, &repository_id, id))
+            .transpose()?;
+        let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
+        let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
+        Ok::<_, String>((repo, key, record.identity, tracking, mail_env, issue_env))
+    }).await.map_err(|error| error.to_string())??;
     let has_mail = !mail_env.is_empty();
     let has_issues = !issue_env.is_empty();
     mail_env.extend(issue_env);
@@ -377,7 +397,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let registration = request_id.map(|id| state.drafts.register(id)).transpose()?;
     let cancelled = registration.as_ref().map(|item| item.cancelled.clone());
     if provider == "copilot" {
-        if record.identity.as_ref().map(|item| item.id.as_str()) != Some(identity_id.as_str()) {
+        if identity.as_ref().map(|item| item.id.as_str()) != Some(identity_id.as_str()) {
             return Err("Assign the selected GitHub identity to this repository first".into());
         }
         return copilot::new_conversation(
@@ -416,16 +436,32 @@ fn cancel_draft(request_id:String,state:State<AppState>)->Result<(),String>{stat
 #[tauri::command]
 fn script_runtime_platform()->String{script_runtime::platform().preset}
 #[tauri::command]
-fn script_runtime_settings(state:State<AppState>)->Result<script_runtime::Runtime,String>{script_runtime::settings(&state.data_dir)}
+async fn script_runtime_settings(state:State<'_,AppState>)->Result<script_runtime::Runtime,String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||script_runtime::settings(&root)).await.map_err(|error|error.to_string())?
+}
 #[tauri::command]
-fn save_script_runtime(config:script_runtime::Runtime,state:State<AppState>)->Result<(),String>{script_runtime::save(&state.data_dir,&config)}
+async fn save_script_runtime(config:script_runtime::Runtime,state:State<'_,AppState>)->Result<(),String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||script_runtime::save(&root,&config)).await.map_err(|error|error.to_string())?
+}
 #[tauri::command]
-fn script_runtime_candidates(repository_id:Option<String>,state:State<AppState>)->Result<Vec<script_runtime::Status>,String>{let repo=if let Some(id)=repository_id{state.db.repository_path(&id)?}else{std::env::current_dir().map_err(|e|e.to_string())?};Ok(script_runtime::candidates(&repo))}
+async fn script_runtime_candidates(repository_id:Option<String>,state:State<'_,AppState>)->Result<Vec<script_runtime::Status>,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let repo=if let Some(id)=repository_id{db.repository_path(&id)?}else{std::env::current_dir().map_err(|e|e.to_string())?};
+        Ok(script_runtime::candidates(&repo))
+    }).await.map_err(|error|error.to_string())?
+}
 #[tauri::command]
 async fn check_script_runtime(repository_id:Option<String>,config:script_runtime::Runtime,state:State<'_,AppState>)->Result<script_runtime::Status,String>{
- let repo=if let Some(id)=repository_id{state.db.repository_path(&id)?}else{std::env::current_dir().map_err(|e|e.to_string())?};
- let config=if config.preset=="default"{script_runtime::settings(&state.data_dir)?}else{config};
- tauri::async_runtime::spawn_blocking(move||script_runtime::check(&repo,&config)).await.map_err(|e|e.to_string())
+    let db=state.db.clone();
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let repo=if let Some(id)=repository_id{db.repository_path(&id)?}else{std::env::current_dir().map_err(|e|e.to_string())?};
+        let config=if config.preset=="default"{script_runtime::settings(&root)?}else{config};
+        Ok(script_runtime::check(&repo,&config))
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn run_automation_shell(
@@ -438,19 +474,20 @@ async fn run_automation_shell(
     context: Option<std::collections::HashMap<String, String>>,
     state: State<'_, AppState>,
 ) -> Result<shell_automation::ShellRun, String> {
-    let _project_activity=repository_activity::job(&repository_id)?;
-    let _awake = awake::acquire();
-    let repository = state.db.repository_path(&repository_id)?;
-    let runtime = match runtime {
-        Some(config) if config.preset == "default" => script_runtime::settings(&state.data_dir)?,
-        Some(config) => config,
-        None => script_runtime::Runtime {
-            preset: "bash".into(),
-            ..Default::default()
-        },
-    };
     let root = state.data_dir.clone();
+    let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let _project_activity=repository_activity::job(&repository_id)?;
+        let _awake = awake::acquire();
+        let repository = db.repository_path(&repository_id)?;
+        let runtime = match runtime {
+            Some(config) if config.preset == "default" => script_runtime::settings(&root)?,
+            Some(config) => config,
+            None => script_runtime::Runtime {
+                preset: "bash".into(),
+                ..Default::default()
+            },
+        };
         let mut context = context.unwrap_or_default();
         if let Some(id) = context.get("CERBERUS_RUN_ID").cloned() {
             context.extend(commit_provenance::environment(
@@ -477,78 +514,183 @@ async fn run_automation_shell(
 }
 #[tauri::command]
 async fn watch_automation_repositories(repository_ids:Vec<String>,state:State<'_,AppState>,app:tauri::AppHandle)->Result<Vec<String>,String>{
-    let mut errors=Vec::new();
-    let desired=repository_ids.into_iter().filter_map(|id|match state.db.repository_path(&id){Ok(path)=>Some((id,path)),Err(error)=>{errors.push(format!("{id}: {error}"));None}}).collect::<Vec<_>>();
+    let db=state.db.clone();
     let watchers=state.repository_watchers.clone();
-    errors.extend(tauri::async_runtime::spawn_blocking(move||watchers.sync(desired,app)).await.map_err(|error|error.to_string())??);
-    Ok(errors)
+    tauri::async_runtime::spawn_blocking(move||{
+        let mut errors=Vec::new();
+        let desired=repository_ids.into_iter().filter_map(|id|match db.repository_path(&id){
+            Ok(path)=>Some((id,path)),
+            Err(error)=>{errors.push(format!("{id}: {error}"));None}
+        }).collect();
+        errors.extend(watchers.sync(desired,app)?);
+        Ok(errors)
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn repository_changed_lines(repository_id:String,state:State<'_,AppState>)->Result<u64,String>{
-    let path=state.db.repository_path(&repository_id)?;
+    let db=state.db.clone();
+    let path=tauri::async_runtime::spawn_blocking(move||db.repository_path(&repository_id)).await.map_err(|error|error.to_string())??;
     repository_changes::read_summary(path).await.map(|summary|summary.changed_lines)
 }
 #[tauri::command]
 async fn repository_changed_lines_batch(repository_ids:Vec<String>,state:State<'_,AppState>)->Result<std::collections::HashMap<String,u64>,String>{
-    let paths=repository_ids.into_iter().filter_map(|id|state.db.repository_path(&id).ok().map(|path|(id,path))).collect::<Vec<_>>();
+    let db=state.db.clone();
+    let paths=tauri::async_runtime::spawn_blocking(move||repository_ids.into_iter()
+        .filter_map(|id|db.repository_path(&id).ok().map(|path|(id,path))).collect::<Vec<_>>())
+        .await.map_err(|error|error.to_string())?;
     {let mut counts=std::collections::HashMap::new();for (id,path) in paths {if let Ok(summary)=repository_changes::read_summary(path).await {counts.insert(id,summary.changed_lines);}}Ok(counts)}
 }
 #[tauri::command]
 async fn repository_change_summary(repository_id:String,state:State<'_,AppState>)->Result<repository_changes::ChangeSummary,String>{
-    let path=state.db.repository_path(&repository_id)?;
+    let db=state.db.clone();
+    let path=tauri::async_runtime::spawn_blocking(move||db.repository_path(&repository_id)).await.map_err(|error|error.to_string())??;
     repository_changes::read_summary(path).await
 }
 #[tauri::command]
 async fn repository_commit_state(repository_id:String,state:State<'_,AppState>)->Result<repository_changes::CommitState,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||repository_changes::commit_state(&path)).await.map_err(|error|error.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||repository_changes::commit_state(&db.repository_path(&repository_id)?)).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn repository_commit_states_batch(repository_ids:Vec<String>,state:State<'_,AppState>)->Result<std::collections::HashMap<String,repository_changes::CommitState>,String>{
-    let paths=repository_ids.into_iter().filter_map(|id|state.db.repository_path(&id).ok().map(|path|(id,path))).collect::<Vec<_>>();
-    tauri::async_runtime::spawn_blocking(move||paths.into_iter().filter_map(|(id,path)|repository_changes::commit_state(&path).ok().map(|state|(id,state))).collect()).await.map_err(|error|error.to_string())
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||repository_ids.into_iter().filter_map(|id|{
+        let path=db.repository_path(&id).ok()?;
+        repository_changes::commit_state(&path).ok().map(|state|(id,state))
+    }).collect()).await.map_err(|error|error.to_string())
 }
 #[tauri::command]
-fn handoff_output_path(repository_id:String,name:String,run_id:String,state:State<AppState>)->Result<String,String>{handoffs::output_path(&state.db.repository_path(&repository_id)?,&name,&run_id)}
+async fn handoff_output_path(repository_id:String,name:String,run_id:String,state:State<'_,AppState>)->Result<String,String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::output_path(&db.repository_path(&repository_id)?,&name,&run_id) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn publish_handoff(repository_id:String,name:String,run_id:String,payload:Option<String>,state:State<AppState>)->Result<bool,String>{let repository=state.db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}handoffs::publish(&repository,&name,&run_id)}
+async fn publish_handoff(repository_id:String,name:String,run_id:String,payload:Option<String>,state:State<'_,AppState>)->Result<bool,String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { let repository=db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}handoffs::publish(&repository,&name,&run_id) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn has_pending_handoff(repository_id:String,name:String,variables:Option<Vec<String>>,state:State<AppState>)->Result<bool,String>{handoffs::has_pending_matching(&state.db.repository_path(&repository_id)?,&name,&variables.unwrap_or_default())}
+async fn has_pending_handoff(repository_id:String,name:String,variables:Option<Vec<String>>,state:State<'_,AppState>)->Result<bool,String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::has_pending_matching(&db.repository_path(&repository_id)?,&name,&variables.unwrap_or_default()) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn claim_handoff(repository_id:String,name:String,variables:Option<Vec<String>>,state:State<AppState>)->Result<Option<handoffs::Claim>,String>{handoffs::claim_matching(&state.db.repository_path(&repository_id)?,&name,&variables.unwrap_or_default())}
+async fn claim_handoff(repository_id:String,name:String,variables:Option<Vec<String>>,state:State<'_,AppState>)->Result<Option<handoffs::Claim>,String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::claim_matching(&db.repository_path(&repository_id)?,&name,&variables.unwrap_or_default()) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn fork_handoff_claim(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::Claim,String>{
     let db=state.db.clone();
     tauri::async_runtime::spawn_blocking(move||handoffs::fork_claim(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
 }
-fn retention_hours(state:&AppState)->u64{std::fs::read_to_string(state.data_dir.join("handoff-retention-hours")).ok().and_then(|text|text.trim().parse::<u64>().ok()).filter(|hours|(1..=8760).contains(hours)).unwrap_or(24)}
-#[tauri::command]
-fn handoff_settings(state:State<AppState>)->serde_json::Value{serde_json::json!({"retentionHours":retention_hours(&state)})}
-#[tauri::command]
-fn save_handoff_settings(retention_hours:u64,state:State<AppState>)->Result<(),String>{
-    use std::io::Write;
-    if !(1..=8760).contains(&retention_hours){return Err("Retention must be 1–8760 hours.".into());}
-    let mut file=tempfile::NamedTempFile::new_in(&state.data_dir).map_err(|error|error.to_string())?;
-    write!(file,"{retention_hours}").map_err(|error|error.to_string())?;
-    file.persist(state.data_dir.join("handoff-retention-hours")).map_err(|error|error.to_string())?;Ok(())
+fn retention_hours(root:&Path)->u64{std::fs::read_to_string(root.join("handoff-retention-hours")).ok().and_then(|text|text.trim().parse::<u64>().ok()).filter(|hours|(1..=8760).contains(hours)).unwrap_or(24)}
+async fn read_handoff_settings(root: std::path::PathBuf) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        serde_json::json!({"retentionHours": retention_hours(&root)})
+    }).await.map_err(|error| error.to_string())
 }
 #[tauri::command]
-fn list_matching_handoffs(repository_id:String,name:String,variables:Vec<String>,state:State<AppState>)->Result<Vec<handoffs::Selection>,String>{handoffs::cleanup_with_retention(&state.db.repository_path(&repository_id)?,retention_hours(&state))?;handoffs::selections(&state.db.repository_path(&repository_id)?,&name,&variables)}
+async fn handoff_settings(state: State<'_, AppState>) -> Result<serde_json::Value, String> {
+    read_handoff_settings(state.data_dir.clone()).await
+}
+
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+fn slow_handoff_settings_yield_while_waiting_for_disk() {
+    use std::{io::Write, os::unix::ffi::OsStrExt, sync::mpsc, time::Duration};
+    let root = tempfile::tempdir().unwrap();
+    let fifo = root.path().join("handoff-retention-hours");
+    let fifo_name = std::ffi::CString::new(fifo.as_os_str().as_bytes()).unwrap();
+    assert_eq!(unsafe { libc::mkfifo(fifo_name.as_ptr(), 0o600) }, 0);
+
+    let (heartbeat, proceed) = mpsc::channel();
+    let writer = std::thread::spawn(move || {
+        let mut output = std::fs::OpenOptions::new().write(true).open(fifo).unwrap();
+        let responsive = proceed.recv_timeout(Duration::from_secs(2)).is_ok();
+        output.write_all(b"48").unwrap();
+        responsive
+    });
+    let runtime = tokio::runtime::Builder::new_current_thread().enable_time().build().unwrap();
+    runtime.block_on(async {
+        let settings = tokio::spawn(read_handoff_settings(root.path().to_owned()));
+        tokio::time::sleep(Duration::from_millis(150)).await;
+        assert!(!settings.is_finished(), "the fixture must still be waiting on I/O");
+        heartbeat.send(()).unwrap();
+        assert_eq!(settings.await.unwrap().unwrap()["retentionHours"], 48);
+    });
+    assert!(writer.join().unwrap(), "waiting on disk prevented a concurrent heartbeat");
+}
 #[tauri::command]
-fn claim_selected_handoff(repository_id:String,name:String,id:String,variables:Vec<String>,state:State<AppState>)->Result<handoffs::Claim,String>{handoffs::cleanup_with_retention(&state.db.repository_path(&repository_id)?,retention_hours(&state))?;handoffs::claim_selected(&state.db.repository_path(&repository_id)?,&name,&id,&variables)}
+async fn save_handoff_settings(retention_hours:u64,state:State<'_,AppState>)->Result<(),String>{
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        use std::io::Write;
+        if !(1..=8760).contains(&retention_hours){return Err("Retention must be 1–8760 hours.".into());}
+        let mut file=tempfile::NamedTempFile::new_in(&root).map_err(|error|error.to_string())?;
+        write!(file,"{retention_hours}").map_err(|error|error.to_string())?;
+        file.persist(root.join("handoff-retention-hours")).map_err(|error|error.to_string())?;Ok(())
+    }).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn retry_handoff(repository_id:String,name:String,id:String,state:State<AppState>)->Result<handoffs::Claim,String>{handoffs::retry_with_retention(&state.db.repository_path(&repository_id)?,&name,&id,retention_hours(&state))}
+async fn list_matching_handoffs(repository_id:String,name:String,variables:Vec<String>,state:State<'_,AppState>)->Result<Vec<handoffs::Selection>,String>{
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let repository = db.repository_path(&repository_id)?;
+        handoffs::cleanup_with_retention(&repository, retention_hours(&root))?;
+        handoffs::selections(&repository,&name,&variables)
+    })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn handoff_retained(repository_id:String,name:String,id:String,state:State<AppState>)->Result<bool,String>{handoffs::retained(&state.db.repository_path(&repository_id)?,&name,&id,retention_hours(&state))}
+async fn claim_selected_handoff(repository_id:String,name:String,id:String,variables:Vec<String>,state:State<'_,AppState>)->Result<handoffs::Claim,String>{
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let repository = db.repository_path(&repository_id)?;
+        handoffs::cleanup_with_retention(&repository, retention_hours(&root))?;
+        handoffs::claim_selected(&repository,&name,&id,&variables)
+    })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn finish_handoff(repository_id:String,name:String,id:String,state:State<AppState>)->Result<(),String>{handoffs::finish(&state.db.repository_path(&repository_id)?,&name,&id)}
+async fn retry_handoff(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::Claim,String>{
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::retry_with_retention(&db.repository_path(&repository_id)?,&name,&id,retention_hours(&root)) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
-fn release_handoff(repository_id:String,name:String,id:String,state:State<AppState>)->Result<(),String>{handoffs::release(&state.db.repository_path(&repository_id)?,&name,&id)}
+async fn handoff_retained(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<bool,String>{
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::retained(&db.repository_path(&repository_id)?,&name,&id,retention_hours(&root)) })
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn finish_handoff(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<(),String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::finish(&db.repository_path(&repository_id)?,&name,&id) })
+        .await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn release_handoff(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<(),String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || { handoffs::release(&db.repository_path(&repository_id)?,&name,&id) })
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn cleanup_stale_handoffs(repository_ids:Vec<String>,state:State<'_,AppState>)->Result<usize,String>{
-    let paths=repository_ids.into_iter().filter_map(|id|state.db.repository_path(&id).ok()).collect::<Vec<_>>();
-    let hours=retention_hours(&state);
+    let db = state.db.clone();
+    let root = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move||{
+        let paths=repository_ids.into_iter().filter_map(|id|db.repository_path(&id).ok()).collect::<Vec<_>>();
+        let hours=retention_hours(&root);
         let mut removed=0;let mut errors=Vec::new();
         for path in paths{match handoffs::cleanup_with_retention(&path,hours){Ok(count)=>removed+=count,Err(error)=>errors.push(format!("{}: {error}",path.display()))}}
         if errors.is_empty(){Ok(removed)}else{Err(errors.join("; "))}
@@ -572,9 +714,13 @@ async fn automation_history_finish(id: String, error: Option<String>, state: Sta
     tauri::async_runtime::spawn_blocking(move || automation_history_cli::finish(&root, &id, error.as_deref())).await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
-async fn sweep_automation_checkouts(repository_ids:Vec<String>,protected_run_ids:Vec<String>,state:State<'_,AppState>)->Result<usize,String>{let root=state.data_dir.clone();let repos=repository_ids.iter().map(|id|state.db.repository_path(id).map(|path|(id.clone(),path))).collect::<Result<Vec<_>,_>>()?;tauri::async_runtime::spawn_blocking(move||{let mut count=0;for(id,path)in repos{count+=automation_worktrees::sweep(&root,&path,&id,&protected_run_ids)?;}Ok(count)}).await.map_err(|e|e.to_string())?}
+async fn sweep_automation_checkouts(repository_ids:Vec<String>,protected_run_ids:Vec<String>,state:State<'_,AppState>)->Result<usize,String>{let root=state.data_dir.clone();let db=state.db.clone();tauri::async_runtime::spawn_blocking(move||{let repos=repository_ids.into_iter().map(|id|db.repository_path(&id).map(|path|(id,path))).collect::<Result<Vec<_>,_>>()?;let mut count=0;for(id,path)in repos{count+=automation_worktrees::sweep(&root,&path,&id,&protected_run_ids)?;}Ok(count)}).await.map_err(|e|e.to_string())?}
 #[tauri::command]
-fn write_automation_log(entry:automation_logs::Entry,state:State<AppState>)->Result<(),String>{automation_logs::write(&state.data_dir,&entry)}
+async fn write_automation_log(entry: automation_logs::Entry, state: State<'_, AppState>) -> Result<(), String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || automation_logs::write(&root, &entry))
+        .await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn list_automation_logs(automation_id:String,state:State<'_,AppState>)->Result<Vec<automation_logs::Summary>,String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::list(&root,&automation_id)).await.map_err(|error|error.to_string())?}
 #[tauri::command]

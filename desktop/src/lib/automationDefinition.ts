@@ -1,0 +1,94 @@
+import type { SavedPrompt, Trigger } from './savedPrompts';
+import type { Repository } from '../types';
+
+export function automationConditionSets(job: SavedPrompt): Trigger[][] {
+  if (job.conditionSets?.length) return job.conditionSets;
+  // Some saved jobs have only a trigger or an older conditions list.
+  return [job.conditions?.length && job.conditions[0] === job.trigger ? job.conditions : [job.trigger]];
+}
+
+export function automationConditions(job: SavedPrompt): Trigger[] {
+  return [...new Set(automationConditionSets(job).flat())];
+}
+
+const exclusiveEvents = new Set<Trigger>(['commit', 'ciPass', 'ciFail', 'feedback']);
+export function conditionsCompatible(current: Trigger[], next: Trigger) {
+  return !current.includes(next) && next !== 'manual' && !current.includes('manual') &&
+    !(exclusiveEvents.has(next) && current.some(item => exclusiveEvents.has(item)));
+}
+
+const triggers = new Set<Trigger>(['feedback','manual','interval','afterIdle','fileChange','changeCount','commit','ciPass','ciFail','handoff','idleTime','push','pullRequest']);
+
+export function validConditionSets(value: unknown, preserveManualAlternative = false): value is Trigger[][] {
+  return Array.isArray(value) && value.length > 0 && value.every(set => {
+    if (!Array.isArray(set) || !set.length) return false;
+    if (set.includes('manual')) return set.length === 1 && (value.length === 1 || preserveManualAlternative);
+    return set.every((condition, index) => triggers.has(condition) && conditionsCompatible(set.slice(0, index), condition));
+  });
+}
+
+export function validHandoffName(name: string) {
+  return /^[A-Za-z0-9][A-Za-z0-9_-]{0,63}$/.test(name);
+}
+
+export function emittedHandoff(value: string) {
+  const conditional = value.startsWith('(') && value.endsWith(')');
+  return { name: conditional ? value.slice(1, -1) : value, conditional };
+}
+
+export function validEmittedHandoff(value: string) {
+  return validHandoffName(emittedHandoff(value).name);
+}
+
+export function commitBranchPatterns(value: string) {
+  return value.split(',').map(part => part.trim()).filter(Boolean);
+}
+
+export function validCommitBranchPatterns(value: string) {
+  const parts = commitBranchPatterns(value);
+  return parts.length > 0 && parts.every(part => !part.startsWith('/') && !part.endsWith('/') &&
+    !part.includes('..') && ![...part].some(char => /\s/.test(char) || '~^:?[]\\'.includes(char)));
+}
+
+export const normalizeHandoffName = (value: string) => value.trim().toLowerCase();
+export const validHandoffFlag = (name: string) => /^[A-Za-z_][A-Za-z0-9_]*$/.test(name);
+
+export function handoffOutputsError(kind: SavedPrompt['kind'], outputs: string[]) {
+  if (outputs.some(value => !validEmittedHandoff(value))) return 'Enter valid outgoing handoff names.';
+  const names = outputs.map(value => emittedHandoff(value).name.toLowerCase());
+  if (new Set(names).size !== names.length) return 'List each outgoing handoff name only once.';
+  if (kind === 'notification' && outputs.some(value => emittedHandoff(value).conditional))
+    return 'Conditional handoffs need an Agent or Script action.';
+  if (kind === 'shell') {
+    const variables = names.map(name => name.replaceAll('-', '_'));
+    if (new Set(variables).size !== variables.length || variables.includes('input'))
+      return 'Outgoing handoff names must have distinct shell variables and cannot use the reserved input variable.';
+  }
+  return '';
+}
+
+export function explicitProjectIds(job: Pick<SavedPrompt, 'repositoryId' | 'repositoryIds'>) {
+  return job.repositoryIds?.length ? job.repositoryIds : [job.repositoryId].filter(Boolean);
+}
+
+type ProjectScope = Pick<SavedPrompt, 'repositoryId' | 'repositoryIds' | 'includeFutureRepositories'>;
+type Project = Pick<Repository, 'id' | 'localPresent' | 'localPath'>;
+
+export const localAutomationProjects = <T extends Project>(repositories: T[]) =>
+  repositories.filter(repo => repo.localPresent !== false && !!repo.localPath);
+
+export function targetsProject(job: ProjectScope, repositoryId: string, inLiveScope: (id: string) => boolean) {
+  return job.includeFutureRepositories ? inLiveScope(repositoryId) : explicitProjectIds(job).includes(repositoryId);
+}
+
+export function projectTargets(job: ProjectScope, repositories: Project[], live = job.includeFutureRepositories) {
+  return [...new Set(live ? localAutomationProjects(repositories).map(repo => repo.id) : explicitProjectIds(job))];
+}
+
+export function architectureReviewEnabled(job: SavedPrompt, repositoryId?: string) {
+  return !!job.architectureReview && (!repositoryId || !job.architectureProjectIds || job.architectureProjectIds.includes(repositoryId));
+}
+
+export function isArchitectureApprovalOutput(name: string) {
+  return name === 'publish' || name === 'integrate' || name === 'architecture-local-approved';
+}

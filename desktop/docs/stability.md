@@ -131,3 +131,68 @@ event ordering, missed-event recovery, and deduplication.
 
 See [desktop operations](agent-operations.md) for verification commands and
 [desktop guidance](../AGENTS.md) for the native viewport and dev server rules.
+
+## Implementation notes
+
+### Definitions and execution
+
+The editor and workflow importer share handoff naming, output, flag, branch,
+and condition-set rules. New outputs use lowercase names with unique shell
+environment variables. Older imports could contain duplicate outputs, shell
+variable collisions, or conditional notification outputs. An unchanged legacy
+output list keeps its original spelling and behavior when an unrelated field
+changes. Pairing expands live
+project scope against the local catalog and accounts for the approval outputs,
+project restrictions, and flags of generated architecture handoffs. Watcher
+readiness, mailbox access, and account eligibility are checked when scheduling
+or starting runs.
+
+The definition array remains at `gitcerberus.savedPrompts.v1`. A definition
+save includes a complete execution snapshot and a new write marker. Later
+status updates write only the affected automation's execution fields. On
+restart, a status record applies only to the definition snapshot with the
+same marker. Legacy arrays load directly, and writes that fail before
+persistence leave the published state and queues intact.
+
+An editor save, a definition change through import, disablement, and removal
+discard prospective condition, debounce, commit, and CI work for the affected
+automation after the definition is saved. Reordering and execution updates
+retain pending work. Disablement and edits retain CI deduplication receipts,
+and removal drops them. Active runs keep their existing execution context
+and checkpointed retry inputs.
+
+### Conversation snapshots
+
+Thread-list responses publish against the current snapshot by provider. A
+newer provider request supersedes an older response for that provider.
+Pagination shares equivalent in-flight reads and merges against the current
+cursor. Explicit refresh after a thread mutation supersedes older refreshes
+and in-flight pagination. The cache retains the 32 most recently used
+settled, inactive snapshots. Mounted views, in-flight refreshes, and
+snapshots with running conversations remain available to the relevant view
+or presence reconciliation.
+
+### Scheduler measurement
+
+Run `xvfb-run -a /usr/bin/python3 desktop/scripts/check-handoffs.py --benchmark`
+with the project dev server on port 3000. The isolated WebKit fixture uses
+36 consumers across 30 local projects, 12 handoff names, and a simulated
+delay on each bridge call. The external burst makes five payloads available
+at once, with three eligible consumers per payload.
+
+| Workload | Measure | Baseline | Follow-up |
+| --- | --- | ---: | ---: |
+| Idle pass | Wall time | 8.88 s | 2.83 s |
+| Idle pass | Catalog reads / handoff probes | 36 / 1,080 | 1 / 360 |
+| External burst | First consumer dispatch | 9.00 s | 3.06 s |
+| External burst | Matching-list calls | 150 | 5 |
+
+Both bursts consumed 15 inputs across five exclusive claims and ten forks.
+The follow-up app-published burst dispatched its first consumer in 73 ms
+and made about ten probes including the drain check. The app queues handoff
+wakeups by project and name, coalesces equivalent reads within each pass,
+and falls back to full reconciliation on queue overflow. Periodic
+reconciliation also picks up disk publications without app wakeups,
+including while the window is hidden. These timings describe the delayed
+fixture, and bridge counts measure the calls the scheduler would issue to
+native IPC.

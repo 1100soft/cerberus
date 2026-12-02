@@ -30,7 +30,7 @@ import { loadSavedAgentConversation, restoreAgentConversation, useAgentChats, re
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ConversationMarkdown } from "./ConversationMarkdown";
 import { cursorDisplayText } from "../lib/conversationText";
-import { loadOlderMessages, loadOlderThreads, peekList, peekMessages, refreshMessages, refreshThreadList, subscribe, warmRepository, listKey, messageKey, providerName, updatedMillis, type Thread } from "../lib/conversationCache";
+import { loadOlderMessages, loadOlderThreads, peekList, peekMessages, refreshMessages, refreshThreadList, retainThreadList, subscribe, warmRepository, listKey, messageKey, providerName, updatedMillis, type Thread } from "../lib/conversationCache";
 import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, ChevronsLeft, ChevronsRight, LoaderCircle, BookmarkPlus } from "lucide-react";
 import { useProviderPreferences } from "../lib/providerPreferences";
 import type { CodexMessage, FileEdit, Repository } from "../types";
@@ -175,8 +175,8 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     const target=contextMenu;if(!target)return;const chat=target.chat,thread=target.thread;const title=chat?.name||thread?.name||thread?.preview||'Untitled conversation';
     try {
       if(action==='retry'){if(!chat)throw new Error('No conversation selected.');await retryConversationAction(chat.id);}
-      else if(action==='rename'){const name=window.prompt('Conversation name',title)?.trim();if(!name)return;if(chat)renameAgentChat(chat.id,name);else if(thread?.provider==='codex'){await api.codexUpdateThread(repository.id,thread.id,'rename',name);await refreshThreadList(repository.id,archived,enabled);}else if(thread){const next={...cursorNames,[thread.id]:name};setCursorNames(next);localStorage.setItem('gitcerberus.cursorConversationNames',JSON.stringify(next));}}
-      else if(action==='archive'){if(chat)archiveAgentChat(chat.id,!chat.archived);else if(thread?.provider==='codex'){await api.codexUpdateThread(repository.id,thread.id,archived?'unarchive':'archive');await refreshThreadList(repository.id,archived,enabled);}else if(thread){await api.cursorArchiveThread(repository.id,thread.id,!archived);await refreshThreadList(repository.id,archived,enabled);}}
+      else if(action==='rename'){const name=window.prompt('Conversation name',title)?.trim();if(!name)return;if(chat)renameAgentChat(chat.id,name);else if(thread?.provider==='codex'){await api.codexUpdateThread(repository.id,thread.id,'rename',name);await refreshThreadList(repository.id,archived,enabled,thread.provider,true);}else if(thread){const next={...cursorNames,[thread.id]:name};setCursorNames(next);localStorage.setItem('gitcerberus.cursorConversationNames',JSON.stringify(next));}}
+      else if(action==='archive'){if(chat)archiveAgentChat(chat.id,!chat.archived);else if(thread?.provider==='codex'){await api.codexUpdateThread(repository.id,thread.id,archived?'unarchive':'archive');await refreshThreadList(repository.id,archived,enabled,thread.provider,true);}else if(thread){await api.cursorArchiveThread(repository.id,thread.id,!archived);await refreshThreadList(repository.id,archived,enabled,thread.provider,true);}}
       else {const available=thread ? (await completeMessages(repository.id,thread,()=>false)).messages : undefined;const transcript=(chat?.messages||available||[]).map(message=>`${message.role}: ${message.text}`).join('\n\n');if(!transcript)throw new Error('No conversation messages are available to copy.');if(action==='share' && navigator.share)await navigator.share({title,text:transcript});else await navigator.clipboard.writeText(transcript);}
       setMenuError('');
     }catch(error){setMenuError(String(error));}
@@ -333,6 +333,8 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const navigateRepoMatch=(delta:number)=>{const count=globalMatches(repoHits).length;if(count)selectRepoMatch(repoHits,(repoSearch.current.index+delta+count)%count,repoSearch.current.query);};
   const lastRepo = useRef(repository.id);
   const scope = `${repository.id}:${archived}:${enabledKey}`;
+  const listScope = useRef(scope);
+  listScope.current = scope;
   const [seenScope, setSeenScope] = useState(scope);
   if (scope !== seenScope) {
     setSeenScope(scope);
@@ -354,6 +356,8 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     setMessages(next.messages); setMessageCursor(next.nextCursor); setReading(false); setReadError("");
     return true;
   }
+
+  useEffect(() => active ? retainThreadList(listKey(repository.id, archived, enabled)) : undefined, [repository.id, archived, enabledKey, active]);
 
   useEffect(() => active?subscribe(() => {
     const next = peekList(listKey(repository.id, archived, enabled));
@@ -503,12 +507,17 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   }
 
   async function more(provider: Provider) {
+    const key = listScope.current;
     setLoading(true);
     try {
       const next = await loadOlderThreads(repository.id, archived, enabled, provider, cursors[provider]);
+      if (key !== listScope.current) return;
       setThreads(next.threads); setCursors(next.cursors);
-    } catch (error) { setListError(`${providerName(provider)}: ${String(error)}`); }
-    finally { setLoading(false); }
+    } catch (error) {
+      if (key === listScope.current) setListError(`${providerName(provider)}: ${String(error)}`);
+    } finally {
+      if (key === listScope.current) setLoading(false);
+    }
   }
 
   const relatedRun=architectOpen?undefined:selectedScript||(appChat&&(activity.runs.find(run=>activityKey(run)===selectedRunContext&&(run.conversationId===appChat.id||run.runId===appChat.automationContext?.runId))||activity.runs.find(run=>run.conversationId===appChat.id||!!appChat.automationContext&&run.runId===appChat.automationContext.runId)));

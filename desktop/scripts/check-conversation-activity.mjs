@@ -66,3 +66,64 @@ await new Promise(resolve=>setTimeout(resolve,400));assert.equal(calls.length,0,
 stop();assert.equal(globalThis.__activityUnsubscribed,true);
 globalThis.setInterval=realInterval;globalThis.clearInterval=realClearInterval;
 console.log('Native event listener applies start/completion hints immediately, scopes refreshes, respects provider opt-in and unsubscribes');
+
+// Resolve calls out of order so no timing assumptions determine the winners.
+const requests=[];
+const request=(provider,repo,cursor)=>new Promise((resolve,reject)=>requests.push({provider,repo,cursor,resolve,reject}));
+Object.assign(globalThis.__activityApi,{
+ codexThreads:(repo,_archived,cursor)=>request('codex',repo,cursor),
+ cursorThreads:(repo,_archived,cursor)=>request('cursor',repo,cursor),
+});
+const page=(id,nextCursor=null)=>({data:[{id,updatedAt:1,working:false}],nextCursor});
+const providers=['codex','cursor'];
+const scope=cache.listKey('racing',false,providers);
+const full=cache.refreshThreadList('racing',false,providers);
+const one=cache.refreshThreadList('racing',false,providers,'codex');
+requests[2].resolve(page('fresh','page-2'));
+await one;
+requests[0].resolve(page('stale'));
+requests[1].resolve(page('cursor'));
+await full;
+assert.deepEqual(cache.peekList(scope).threads.map(thread=>thread.id),['fresh','cursor']);
+
+const older=cache.loadOlderThreads('racing',false,providers,'codex','page-2');
+const refreshing=cache.refreshThreadList('racing',false,providers,'codex');
+requests[3].resolve(page('older','page-3'));
+await older;
+requests[4].resolve(page('latest','page-2'));
+await refreshing;
+assert(cache.peekList(scope).threads.some(thread=>thread.id==='older'));
+assert(!cache.peekList(scope).threads.some(thread=>thread.id==='fresh'));
+assert.equal(cache.peekList(scope).cursors.codex,'page-3');
+
+const stalePage=cache.loadOlderThreads('racing',false,providers,'codex','page-3');
+const reset=cache.refreshThreadList('racing',false,providers,'codex');
+requests[6].resolve(page('reset','new-page'));
+await reset;
+requests[5].resolve(page('discard'));
+await stalePage;
+assert(!cache.peekList(scope).threads.some(thread=>thread.id==='discard'));
+
+const switched=cache.refreshThreadList('racing',false,['cursor']);
+requests[7].resolve(page('cursor-only'));
+assert.deepEqual((await switched).threads.map(thread=>thread.id),['cursor-only']);
+await cache.refreshThreadList('racing',false,['cursor'],'codex');
+assert.equal(requests.length,8,'Disabled providers must not be queried');
+
+const stale=cache.refreshThreadList('racing',false,providers,'codex');
+const forced=cache.refreshThreadList('racing',false,providers,'codex',true);
+requests[9].resolve(page('forced'));
+await forced;
+requests[8].reject(Error('superseded failure'));
+await stale;
+assert.equal(cache.peekList(scope).error,'');
+assert(cache.peekList(scope).threads.some(thread=>thread.id==='forced'));
+
+const release=cache.retainThreadList(scope);
+const idleScope=cache.listKey('idle-0',false,['codex']);
+globalThis.__activityApi.codexThreads=async repo=>page(repo);
+for(let i=0;i<40;i++)await cache.refreshThreadList('idle-'+i,false,['codex']);
+assert.equal(cache.peekList(idleScope),undefined);
+assert(cache.peekList(scope),'Active lists must survive inactive eviction');
+release();
+console.log('Thread list results preserve provider ownership, concurrent pagination, provider filters, and bounded inactive snapshots');
