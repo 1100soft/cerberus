@@ -1,3 +1,4 @@
+import {ChatgptConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
 import { retryConversationAction } from '../lib/savedPrompts';
 import { ArrowUp, SquarePen, Square } from 'lucide-react';
 import { assignedChatgpt,useChatgptAccounts } from '../lib/chatgptAccounts';
@@ -116,6 +117,9 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
       {profile?.subscription&&capabilities.data?.models.length? <Select label={architect?"Architect model":"Codex model"} disabled={!!active||sending} value={model!} onChange={value=>architect?setArchitectModel({profileId:profile.id,model:value}):chooseModel(profile.id,value)} options={capabilities.data.models.map(item=>({value:item.model,label:item.displayName}))}/>:null}
       {profile?.subscription&&model&&capabilities.data?.models.find(item=>item.model===model)?.supportedReasoningEfforts.length?<Select label="Codex reasoning effort" disabled={!!active||sending} value={effort!} onChange={value=>chooseEffort(profile.id,model,value)} options={capabilities.data.models.find(item=>item.model===model)!.supportedReasoningEfforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))}/>:null}
       {showAccountPicker && <Select label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
+      {!architect&&chat?.profile.subscription&&chat.profile.id!==profile?.id
+        ? !chat.profile.disconnected&&<StoredChatgptConversationUsage accountId={chat.profile.id}/>
+        : <ChatgptConversationUsage data={capabilities.data}/>}
       {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
     </div>
   </form>;
