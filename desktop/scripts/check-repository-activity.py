@@ -158,12 +158,27 @@ script = r"""
  edge.click();
  let architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
  await moveReader(architect,120);
+ assert(!rowNamed('Scroll architect one'),'Interactive Architect leaked into the Agent list');
+ assert(rowNamed('Saved Architect fixture'),'Automated Architect disappeared from the Agent list');
+ const typeDraft=(input,text)=>{
+  Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,text);
+  input.dispatchEvent(new Event('input',{bubbles:true}));
+ };
+ const mainDraft=document.querySelector('.chat-message-column textarea[aria-label="Message agent"]');
+ const architectDraft=document.querySelector('.architect-conversation textarea[aria-label="Message agent"]');
+ typeDraft(mainDraft,'Agent draft');
+ typeDraft(architectDraft,'Architect draft');
+ assert(mainDraft.value==='Agent draft'&&architectDraft.value==='Architect draft','Drafts crossed between panes');
+
  document.querySelector('[aria-label="Hide architect"]').click();
  await wait(()=>!document.querySelector('.architect-messages'));
  assert(localStorage.getItem('gitcerberus.architectOpen')==='false','Architect closed state was not saved');
  document.querySelector('.architect-edge-toggle').click();
  architect=await wait(()=>document.querySelector('.architect-messages [data-message-id="architect-one-0"]')?.closest('.architect-messages'));
  await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect reopen offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
+ assert(document.querySelector('.architect-conversation textarea[aria-label="Message agent"]').value==='Architect draft','Architect draft was not isolated across reopening');
+ assert(document.querySelector('.chat-message-column textarea[aria-label="Message agent"]').value==='Agent draft','Reopening Architect changed the Agent draft');
+
  const savedReaderAnchor=visibleMessage(document.querySelector('.chat-message-column .codex-messages'));
  const projectRows=[...document.querySelectorAll('.repo-row')];
  assert(projectRows.length>1,'Project-switch fixture needs two projects');

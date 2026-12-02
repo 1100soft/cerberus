@@ -19,6 +19,9 @@ assert.equal(hits[1].messageId,'old');assert.equal(hits[2].archived,true);
 assert.ok(calls.every(call=>call.repo==='repo' && call.enabled.join(',')==='codex'));
 let published=false;await searchConversations('repo',['codex'],[],'needle',()=>true,()=>{published=true;});
 assert.equal(calls.length,2); // cancellation must stop requests
+await searchConversations('repo',['codex'],[],'needle',()=>false,next=>hits=next,new Set(['codex:one']));
+assert.deepEqual(hits.map(hit=>hit.key),['codex:archived'],'Hidden provider sessions must stay out of search');
+
 console.log('Repository conversation search covers old messages, old threads, archives, app chats, provider scope and cancellation');
 
 assert.deepEqual(textMatches([{id:'a',text:'Needle needle'},{id:'b',text:'needle'}],'needle'),[{id:'a',occurrence:0},{id:'a',occurrence:1},{id:'b',occurrence:0}]);

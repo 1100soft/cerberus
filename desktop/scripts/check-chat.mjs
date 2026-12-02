@@ -95,7 +95,7 @@ assert.equal(useAgentChats().find(chat=>chat.id===namedChat).name,'Revision auto
 complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
 console.log('Explicit conversation names are used at creation and preserved on continuation');
 
-const architect = await sendAgentMessage('architect',profile,'Remember the migration plan','analyze',undefined,[],undefined,false,false,'old-model','Architect',undefined,undefined,undefined,'Architect role');
+const architect = await sendAgentMessage('architect',profile,'Remember the migration plan','analyze',undefined,[],undefined,false,false,'old-model','Architect',undefined,undefined,undefined,'Architect role',false,false,true);
 calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'thread.started',thread_id:'old-architect-session'})});
 calls.at(-1).args.output.onmessage({text:JSON.stringify({type:'item.completed',item:{type:'agent_message',text:'Use an incremental migration.'}})});
 complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
@@ -126,6 +126,8 @@ complete.resolve({sessionId:'claude-architect-session',text:'Review complete.'})
 await new Promise(resolve=>setTimeout(resolve,0));
 const switchedChat=useAgentChats().find(chat=>chat.id===architect);
 assert.equal(switchedChat.session.sessionId,'claude-architect-session');
+assert.equal(switchedChat.interactiveArchitect,true);
+assert.deepEqual(switchedChat.architectSessionKeys,['codex:old-architect-session','codex:new-architect-session']);
 assert.equal(switchedChat.messages.at(-1).text,'Review complete.');
 
 const boundedChat=await sendAgentMessage('bounded',profile,'Inspect emails','analyze');

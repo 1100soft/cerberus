@@ -7,12 +7,12 @@ import { assignedExternalIdentity, useExternalIdentities } from '../lib/external
 import { Select } from './Select';
 import { api, inTauri } from '../lib/api';
 import { chooseModel, chooseEffort, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
-import { sendAgentMessage, stopAgentChat, useAgentChats, type AgentProfile, historyResumeTarget, type ResumeStatus } from '../lib/agentChats';
+import { sendAgentMessage, stopAgentChat, isInteractiveArchitect, useAgentChats, type AgentProfile, historyResumeTarget, type ResumeStatus } from '../lib/agentChats';
 import { matchesShortcut } from '../lib/shortcuts';
 import type { CodexMessage } from '../types';
 import type { Provider } from './ProviderSetup';
 const drafts = new Map<string,string>();
-export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup, initialInstruction, conversationName, allowCursor, architect, externalAccounts}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void;initialInstruction?:string;conversationName?:string;allowCursor?:boolean;architect?:boolean;externalAccounts?:ReturnType<typeof useExternalIdentities>}) {
+export function AgentComposer({accountKey,repositoryId, chatId, conversationKey, context, contextReady, imported, onSelect, onSetup, initialInstruction, conversationName, allowCursor, architect, externalAccounts, onViewArchitect}: {accountKey:string;repositoryId:string; chatId?:string; conversationKey?:string; context:CodexMessage[]; contextReady:boolean; imported:boolean; onSelect:(id:string)=>void; onSetup:(provider:Provider)=>void;initialInstruction?:string;conversationName?:string;allowCursor?:boolean;architect?:boolean;onViewArchitect?:()=>void;externalAccounts?:ReturnType<typeof useExternalIdentities>}) {
   const accountState=useChatgptAccounts();
   const assignedId=assignedChatgpt(accountState.settings,accountKey);
   const assignedProfile=accountState.profiles.find(profile=>profile.id===assignedId);
@@ -24,7 +24,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   const [profileId, setProfileId] = useState('');
   const [mode,setMode]=useState(()=>{try{const value=localStorage.getItem(`gitcerberus.chatPermission:${repositoryId}`);return value&&['analyze','edit','full'].includes(value)?value:'edit';}catch{return 'edit';}});
   const changeMode=(value:string)=>{setMode(value);try{localStorage.setItem(`gitcerberus.chatPermission:${repositoryId}`,value);}catch{}};
-  const draftKey = `${repositoryId}:${chatId || conversationKey || 'new'}`;
+  const draftKey = `${repositoryId}:${architect?'architect':'agent'}:${chatId || conversationKey || 'new'}`;
   const [draft, setDraft] = useState(drafts.get(draftKey) || '');
   const [error, setError] = useState('');
   const [sending, setSending] = useState(false);
@@ -90,7 +90,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     if (!profile || !draft.trim() || active || sending || checkingResume) return;
     setSending(true); setError('');
     try {
-      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction, switchingSession && !startNew, externalIdentity);
+      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction, switchingSession && !startNew, externalIdentity, architect);
       drafts.delete(draftKey); setDraft(''); onSelect(!startNew && conversationKey && historyResumeTarget(conversationKey) ? conversationKey : `app:${id}`);
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }
@@ -116,7 +116,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
       {profile?.subscription&&capabilities.data?.models.length? <Select label={architect?"Architect model":"Codex model"} disabled={!!active||sending} value={model!} onChange={value=>architect?setArchitectModel({profileId:profile.id,model:value}):chooseModel(profile.id,value)} options={capabilities.data.models.map(item=>({value:item.model,label:item.displayName}))}/>:null}
       {profile?.subscription&&model&&capabilities.data?.models.find(item=>item.model===model)?.supportedReasoningEfforts.length?<Select label="Codex reasoning effort" disabled={!!active||sending} value={effort!} onChange={value=>chooseEffort(profile.id,model,value)} options={capabilities.data.models.find(item=>item.model===model)!.supportedReasoningEfforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))}/>:null}
       {showAccountPicker && <Select label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
-      {active ? busyElsewhere?<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>:<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
+      {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
     </div>
   </form>;
 }

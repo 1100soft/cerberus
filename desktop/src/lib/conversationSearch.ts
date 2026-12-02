@@ -25,7 +25,7 @@ function match(key:string,title:string,provider:string,archived:boolean,messages
   return {key,title,provider,archived,messageId:message?.id,matches:textMatches(messages,query),snippet:text.slice(at,at+180)};
 }
 /** Explicit search reads every local history page, including archives, only for enabled providers. */
-export async function searchConversations(repositoryId:string,enabled:Provider[],chats:AgentChat[],query:string,cancelled:()=>boolean,publish:(hits:ConversationHit[],error?:string)=>void) {
+export async function searchConversations(repositoryId:string,enabled:Provider[],chats:AgentChat[],query:string,cancelled:()=>boolean,publish:(hits:ConversationHit[],error?:string)=>void,hiddenThreads:ReadonlySet<string>=new Set()) {
   const hits:ConversationHit[] = [];
   for(const chat of chats) { const hit=match(`app:${chat.id}`,chat.name,chat.profile.provider,false,chat.messages,query); if(hit) hits.push(hit); }
   publish([...hits]);
@@ -44,6 +44,7 @@ export async function searchConversations(repositoryId:string,enabled:Provider[]
     }
     for(const thread of list.threads) {
       if(cancelled()) return;
+      if(hiddenThreads.has(thread.key))continue;
       try {
         const page=await completeMessages(repositoryId,thread,cancelled);
         const hit=match(thread.key,thread.name || thread.preview || 'Untitled conversation',thread.provider,archived,page.messages,query);
