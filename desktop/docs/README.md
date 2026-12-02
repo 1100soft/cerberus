@@ -1,6 +1,7 @@
 # Desktop documentation
 
 - [Architecture and provider capabilities](architecture.md)
+- [Engineering rules and stability backlog](stability.md)
 - [Local operations and verification](agent-operations.md)
 - [Project creation and GitHub accounts](projects.md)
 - [Automation](saved-prompts.md)

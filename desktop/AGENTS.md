@@ -1,4 +1,8 @@
-# Desktop UI conventions
+# Desktop engineering guidance
+
+All desktop edits must follow the [engineering rules](docs/stability.md#accepted-rules-for-future-edits). The same document defines exceptions and the prioritized stability backlog.
+
+## Desktop UI conventions
 
 - Use `src/components/Select.tsx` for every dropdown that selects a value. Do not introduce native `<select>` or `<datalist>` controls: their OS-rendered options do not reliably follow application zoom.
 - Render menus inside the zoomed document. Portal positioning must account for `--ui-zoom`; do not portal outside the zoomed body or use fixed unscaled option text.

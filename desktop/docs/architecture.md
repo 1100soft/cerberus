@@ -2,6 +2,8 @@
 
 The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-tauri/src/`). `App.tsx` owns project selection and the Projects, Identities, Agents, Automation and Email views. The Agent pane is `components/CodexHistory.tsx`; it reads provider history and mounts `AgentComposer` for Codex conversations. Interactive Codex turns use the existing native runner and session-resume validation, independently of VS Code. Other providers remain history viewers with editor links.
 
+All desktop changes follow the [engineering rules and stability backlog](stability.md).
+
 ## Data flow
 
 1. Rust lists local projects from SQLite and discovers hosted repositories through the GitHub and Azure DevOps adapters. `lib/repositories.ts` merges these into the visible project list.
