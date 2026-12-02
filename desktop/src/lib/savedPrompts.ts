@@ -1,4 +1,4 @@
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds } from './automationDefinition';
+import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
@@ -22,7 +22,7 @@ import { getAgentChat, currentAgentChats, initializeAgentChats, restoreAgentConv
 import { automationConfigurationRevision, exportAutomationDefinitions, mergeValidatedAutomationRuntime, prepareSubmittedWorkflowUpdate, workflowDiff } from './automationConfig';
 import {validateWorkflowProposal} from './automationConfigValidation';
 import {architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
-import { automationAccount } from './automationAccounts';
+import { resolveAutomationRunAccount } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
 import { supportsHostedAutomation } from './repositories';
 import { repositoryHistoryWorking } from './conversationCache';
@@ -365,7 +365,7 @@ async function releaseIncomingHandoff(incoming:HandoffClaim){
 }
 // Email-triggered jobs and their handoff stages must stay within configured mailboxes.
 export async function mailboxEligible(job:SavedPrompt,repositoryId:string):Promise<boolean>{
-  return !(job.requiresMailbox||automationConditions(job).includes('feedback'))||!!(await feedback.config(repositoryId))?.enabled;
+  return !automationRequiresMailbox(job)||!!(await feedback.config(repositoryId))?.enabled;
 }
 async function scheduledMailboxEligible(job:SavedPrompt,repositoryId:string){
   try{return await mailboxEligible(job,repositoryId);}
@@ -439,7 +439,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     const executionRuntime:ScriptRuntime|undefined=job.kind==='shell'?(job.scriptRuntime&&['auto','default'].includes(job.scriptRuntime.preset)?resolveScriptRuntime(job.prompt,job.scriptRuntime,await api.scriptRuntimeSettings()):job.scriptRuntime||{preset:'bash'}):undefined;
     change(id,{state:'running',lastResult:'Running automation…'});
     if(job.kind!=='git'&&job.kind!=='shell'&&job.kind!=='notification'&&job.target!=='new')throw new Error('Existing-conversation delivery was retired. Create a new in-app automation from this prompt.');
-    const useLiveRepositories=job.includeFutureRepositories||(manual&&job.trigger==='manual');
+    const useLiveRepositories=manual?usesLiveManualScope(job):job.includeFutureRepositories;
     let repositories=useLiveRepositories||job.kind==='shell'?await api.repositories():[];
     if(job.includeFutureRepositories&&job.kind==='prompt'&&job.provider==='copilot'){
       try{await api.githubRepositories();repositories=await api.repositories();}
@@ -543,14 +543,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           const repository=repositories.find(item=>item.id===repositoryId);
           const chatgpt=currentChatgptAccounts();
           const identities=repository?await api.identities():[];
-          const resolveAccount=(provider:Provider)=>repository?automationAccount(repository,provider,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities):undefined;
-          const unassignedProfiles=chatgpt.profiles.filter(profile=>!profile.disconnected&&['codex','cursor'].includes(profile.provider));
-          const useArchitectureFallback=job.architectureRole||job.architectureReview;
-          const fallbackProfile=useArchitectureFallback&&unassignedProfiles.length===1?unassignedProfiles[0]:undefined;
-          const account=job.accountsByRepository?.[repositoryId]||resolveAccount(job.provider)||
-            (job.profile&&job.route?{profile:job.profile,route:job.route}:undefined)||
-            (useArchitectureFallback?(['codex','cursor','claude','copilot'] as const).map(resolveAccount).find(Boolean):undefined)||
-            (fallbackProfile?{profile:fallbackProfile,route:'profile' as const}:undefined);
+          const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities);
           if(!account)throw new Error('The assigned agent account is unavailable.');
           retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:account};
           agentStarted=true;incomingStarted=true;

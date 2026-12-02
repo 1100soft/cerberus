@@ -1,3 +1,4 @@
+import { automationRequiresMailbox, targetsProject, usesLiveManualScope } from '../lib/automationDefinition';
 import {resolveFeedbackFolder} from '../lib/feedbackFolders';
 import {feedback,type MailRef,type FeedbackMail,mailKey} from '../lib/feedback';
 import { AutomationInputFields } from './AutomationInputs';
@@ -7,19 +8,20 @@ import { X } from 'lucide-react';
 import { requestTimeout } from '../lib/requestTimeout';
 import { Select } from './Select';
 import { api, type GithubCiRun, type GithubRepositoryEvent } from '../lib/api';
-import { useAutomationRuns, isAutomationContextRunning, automationConditionSets, matchesCommitBranch, type HandoffClaim, type SavedPrompt, type Trigger } from '../lib/savedPrompts';
+import { mailboxEligible, useAutomationRuns, isAutomationContextRunning, automationConditionSets, matchesCommitBranch, type HandoffClaim, type SavedPrompt, type Trigger } from '../lib/savedPrompts';
 import type { Commit, Repository } from '../types';
 type Handoff={id:string;preview:string;retained:boolean};
 export function AutomationRunDialog({job,repositories,onClose,onRun,initialRepositoryId}:{initialRepositoryId?:string;job:SavedPrompt;repositories:Repository[];onClose:()=>void;onRun:(repositoryId:string,incoming?:HandoffClaim,ci?:GithubCiRun,branch?:string,sha?:string,conditions?:Trigger[],inputValues?:AutomationInputValues,mail?:MailRef)=>void}){
   useAutomationRuns();
   const [inputValues,setInputValues]=useState(()=>initialInputValues(job.manualInputs||[]));
   let inputError='';try{resolveInputValues(job.manualInputs||[],inputValues);}catch(reason){inputError=String(reason).replace(/^Error: /,'');}
+  const requiresMailbox=automationRequiresMailbox(job);
   const [mailboxIds,setMailboxIds]=useState<string[]>();
-  useEffect(()=>{let alive=true;if(!job.requiresMailbox){setMailboxIds(undefined);return;}void Promise.all(repositories.map(async repo=>{try{return (await feedback.config(repo.id))?.enabled?repo.id:undefined;}catch{return undefined;}})).then(ids=>{if(alive)setMailboxIds(ids.filter((id):id is string=>!!id));});return()=>{alive=false;};},[job.id,job.requiresMailbox,repositories]);
-  const scope=repositories.filter(repo=>(job.trigger==='manual'||job.includeFutureRepositories||(job.repositoryIds||[job.repositoryId]).includes(repo.id))&&(!job.requiresMailbox||mailboxIds?.includes(repo.id)));
+  useEffect(()=>{let alive=true;if(!requiresMailbox){setMailboxIds(undefined);return;}void Promise.all(repositories.map(async repo=>{try{return await mailboxEligible(job,repo.id)?repo.id:undefined;}catch{return undefined;}})).then(ids=>{if(alive)setMailboxIds(ids.filter((id):id is string=>!!id));});return()=>{alive=false;};},[job.id,requiresMailbox,repositories]);
+  const scope=repositories.filter(repo=>(usesLiveManualScope(job)||targetsProject(job,repo.id,()=>true))&&(!requiresMailbox||mailboxIds?.includes(repo.id)));
   const [repository,setRepository]=useState(initialRepositoryId||scope[0]?.id||'');
   const scopeIds=scope.map(item=>item.id).join(',');
-  useEffect(()=>{if(job.requiresMailbox&&mailboxIds===undefined)return;setRepository(current=>scope.some(item=>item.id===current)?current:scope.some(item=>item.id===initialRepositoryId)?initialRepositoryId!:scope[0]?.id||'');},[scopeIds,mailboxIds,job.requiresMailbox,initialRepositoryId]);
+  useEffect(()=>{if(requiresMailbox&&mailboxIds===undefined)return;setRepository(current=>scope.some(item=>item.id===current)?current:scope.some(item=>item.id===initialRepositoryId)?initialRepositoryId!:scope[0]?.id||'');},[scopeIds,mailboxIds,requiresMailbox,initialRepositoryId]);
   const [setIndex,setSetIndex]=useState('0');
   const sets=automationConditionSets(job),conditions=sets[Number(setIndex)]||sets[0];
   const [feedbackFolder,setFeedbackFolder]=useState('');

@@ -14,6 +14,18 @@ any runs exist. Project scope matters because one automation can participate in
 several graphs and handoffs are routed within a project. The run-level handoff
 trail continues to show actual execution lineage.
 
+The graph is an in-app projection. CLI parity applies to the automation
+operations available from either pane, including definition edits and saving
+potential outputs. Use the workflow file interface where it supports the same
+operation, and extend that interface when a new operation needs it. Both entry
+points share validation and save behavior. The graph itself needs no CLI
+command or export in this batch.
+
+An authoritative file, with configurable automatic updates when its source
+state changes, can supply current state needed by off-app operations. Add state
+to that interface when a concrete operation needs it. Derived graph data is
+outside its scope.
+
 Infer handoff connections from configured producers and consumers. The output
 editor should also let users declare potential effects such as commits and
 email. These declarations contribute graph connections only. For example, if B
@@ -48,7 +60,13 @@ semantics.
   missing-handoff diagnostics. Saving through either pane should update the graph
   from the saved definition.
 
-## Proposed implementation
+## Implementation sequence
+
+The [implementation handoff](automation-topology-handoff.md) specifies the next
+batch: derive and verify the graph, then build the two panes over that model.
+Potential outputs follow once the graph works with existing definitions.
+
+## Proposed implementation details
 
 1. Add a pure derivation module with stable node and edge identities. Verify
    existing configuration first, then render it alongside the compact list.

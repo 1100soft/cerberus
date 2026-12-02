@@ -6,9 +6,9 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig']){
+ for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -45,6 +45,39 @@ try{
  const legacySetsDoc={...current,automations:exported([legacySets])};
  const renamedSets={...legacySetsDoc,automations:[{...legacySetsDoc.automations[0],title:'Renamed sets'}]};
  assert.deepEqual(parse(JSON.stringify(renamedSets),legacySetsDoc,[legacySets],['p1'],[profile])[0].conditionSets,legacySets.conditionSets);
+ const {deriveAutomationTopology}=await import(pathToFileURL(join(dir,'automationTopology.mjs')));
+ const projects=[{id:'p1',localPath:'/one'},{id:'p2',localPath:'/two'},{id:'offline',localPath:'/old',localPresent:false}];
+ const source={...job,kind:'prompt',title:'Source',trigger:'commit',conditions:['commit'],architectureReview:true,architectureProjectIds:['p1'],includeFutureRepositories:true,emitsHandoffs:['(publish)','integrate','(fan)']};
+ const reviewed={...job,id:'reviewed',trigger:'handoff',conditions:undefined,conditionSets:[['handoff','idleTime'],['handoff','push']],handoffName:'architecture-reviewed',enabled:false,includeFutureRepositories:true,emitsHandoffs:['return']};
+ const flagged={...reviewed,id:'flagged',handoffVariables:['approved'],emitsHandoffs:[]};
+ const legacy={...job,id:'legacy',repositoryIds:undefined,trigger:'handoff',conditions:undefined,handoffName:'fan',emitsHandoffs:['return']};
+ const manual={...job,id:'manual',repositoryId:'p2',repositoryIds:['p2']};
+ const cycle={...job,id:'cycle',trigger:'handoff',conditions:undefined,handoffName:'return',emitsHandoffs:['fan']};
+ const definitions=[source,reviewed,flagged,legacy,manual,cycle];
+ const graph=(id,facts=new Map())=>deriveAutomationTopology(definitions,projects,id,facts);
+ const first=graph('p1',new Map([['manual','eligible']]));
+ assert.equal(first.edges.filter(edge=>edge.to==='reviewed').length,4,'Separate approval outputs and condition sets must have separate edges');
+ assert(first.edges.filter(edge=>edge.to==='reviewed').every(edge=>edge.output.generated==='reviewed'&&edge.output.conditional));
+ assert(!first.edges.some(edge=>edge.to==='flagged'),'Generated review payload cannot supply flags');
+ assert(!first.nodes.find(node=>node.id==='reviewed').enabled);
+ assert(first.nodes.find(node=>node.id==='manual').eligibility==='eligible');
+ assert.equal(graph('p1').nodes.find(node=>node.id==='manual').eligibility,'pending');
+ assert(!graph('p1',new Map([['manual','ineligible']])).nodes.some(node=>node.id==='manual'));
+ assert(first.edges.some(edge=>edge.from==='legacy'&&edge.to==='cycle')&&first.edges.some(edge=>edge.from==='cycle'&&edge.to==='legacy'));
+ assert(first.nodes[0].outputs.some(output=>output.name==='publish'&&!output.matched));
+ assert(!graph('p2').edges.length&&!graph('p2').nodes.some(node=>node.id==='legacy'));
+ assert(!graph('offline').nodes.some(node=>node.id===source.id));
+ assert.deepEqual(graph(undefined),{nodes:[],edges:[]});
+ const filtered={...legacy,handoffVariables:['ready'],conditionSets:[['handoff','feedback']],commitBranch:'main',feedbackPath:['Inbox'],emailRecipient:'jobs@example.test'};
+ const filterGraph=deriveAutomationTopology([source,filtered],projects,'p1',new Map());
+ const constrained=filterGraph.edges.find(edge=>edge.to===filtered.id);
+ assert.equal(constrained.compatibility,'uncertain');
+ assert.deepEqual(constrained.input.conditions,['handoff','feedback']);
+ assert.deepEqual(constrained.filters.feedbackPath,['Inbox']);
+ const reversed={...reviewed,conditionSets:[...reviewed.conditionSets].reverse()};
+ const reordered=deriveAutomationTopology([source,reversed],projects,'p1',new Map());
+ assert.deepEqual(reordered.edges.map(edge=>edge.id).sort(),first.edges.filter(edge=>edge.to==='reviewed').map(edge=>edge.id).sort());
+ assert.deepEqual(first.edges.map(edge=>edge.id),graph('p1').edges.map(edge=>edge.id));
  const normalized=run([{...added,conditions:['handoff'],conditionSets:[['handoff','idleTime'],['commit']],handoffName:' Review ',emitsHandoffs:[' (Another) ']}])[0];
  assert.equal(normalized.handoffName,'review');
  assert.deepEqual(normalized.emitsHandoffs,['(another)']);
