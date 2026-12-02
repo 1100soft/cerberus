@@ -26,7 +26,7 @@ import { api } from '../lib/api';
 import { conversationFromLog } from '../lib/conversationRecovery';
 import { loadSavedAgentConversation, restoreAgentConversation, useAgentChats, renameAgentChat, archiveAgentChat, type AgentChat } from '../lib/agentChats';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import Markdown from "react-markdown";
+import { ConversationMarkdown } from "./ConversationMarkdown";
 import { cursorDisplayText } from "../lib/conversationText";
 import { loadOlderMessages, loadOlderThreads, peekList, peekMessages, refreshMessages, refreshThreadList, subscribe, warmRepository, listKey, messageKey, providerName, updatedMillis, type Thread } from "../lib/conversationCache";
 import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, LoaderCircle, BookmarkPlus } from "lucide-react";
@@ -471,22 +471,7 @@ ${entry.thread.name || entry.thread.preview}`}>{entry.thread.name || entry.threa
   </>;
 }
 
-const markdownCache = new Map<string, React.ReactElement>();
-const markdownComponents = { a: ({ children, href }: { children?: React.ReactNode; href?: string }) => <a href={href} target="_blank" rel="noreferrer">{children}</a>, img: ({ alt }: { alt?: string }) => <span>{alt ? `[Image: ${alt}]` : "[Image]"}</span> };
-function highlight(query:string) {
-  return () => (tree:any) => {
-    const visit=(node:any)=>{if(!node.children)return;node.children=node.children.flatMap((child:any)=>{
-      if(child.type!=='text'){visit(child);return [child];}
-      const text=child.value as string,lower=text.toLocaleLowerCase(),needle=query.toLocaleLowerCase();const result:any[]=[];let start=0,at=lower.indexOf(needle);
-      while(at>=0){if(at>start)result.push({type:'text',value:text.slice(start,at)});result.push({type:'element',tagName:'mark',properties:{},children:[{type:'text',value:text.slice(at,at+needle.length)}]});start=at+needle.length;at=lower.indexOf(needle,start);}
-      if(start<text.length)result.push({type:'text',value:text.slice(start)});return result;
-    });};visit(tree);
-  };
-}
 const ConversationMessage = memo(function ConversationMessage({ message, formatCursor,query,onReview,onSavePrompt,finished=true }: { message: CodexMessage; formatCursor: boolean;query:string;onReview:(edits:FileEdit[])=>void;onSavePrompt?:()=>void;finished?:boolean }) {
   const text = formatCursor && message.role === "user" ? cursorDisplayText(message.text) : message.text;
-  const cacheKey = text+'\0'+query.trim();
-  let markdown = markdownCache.get(cacheKey);
-  if (!markdown) { markdown = <Markdown rehypePlugins={query.trim() ? [highlight(query.trim())] : []} components={markdownComponents}>{text}</Markdown>; if(markdownCache.size>40)markdownCache.clear();markdownCache.set(cacheKey, markdown); }
-  return <article data-message-id={message.id} className={`codex-message ${message.role}`}><ActivityTime timestamp={message.createdAt}/>{message.role === 'assistant' && <AgentActivity steps={message.steps} finished={finished} />}{!!text && <div className="conversation-markdown">{markdown}</div>}{message.role==='user'&&!!text&&<button type="button" className="save-prompt-edge" aria-label="Save this prompt" title="Save this prompt as an automation" onClick={onSavePrompt}><BookmarkPlus size={14}/></button>}{message.edits?.length ? <button className="turn-edits-button" onClick={()=>onReview(message.edits!)}>Review {new Set(message.edits.map(edit=>edit.path)).size} changed file{message.edits.length === 1 ? '' : 's'}</button> : null}</article>;
+  return <article data-message-id={message.id} className={`codex-message ${message.role}`}><ActivityTime timestamp={message.createdAt}/>{message.role === 'assistant' && <AgentActivity steps={message.steps} finished={finished} />}{!!text && <ConversationMarkdown text={text} query={query} agent={message.role === "assistant"}/>}{message.role==='user'&&!!text&&<button type="button" className="save-prompt-edge" aria-label="Save this prompt" title="Save this prompt as an automation" onClick={onSavePrompt}><BookmarkPlus size={14}/></button>}{message.edits?.length ? <button className="turn-edits-button" onClick={()=>onReview(message.edits!)}>Review {new Set(message.edits.map(edit=>edit.path)).size} changed file{message.edits.length === 1 ? '' : 's'}</button> : null}</article>;
 });

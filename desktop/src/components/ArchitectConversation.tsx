@@ -1,4 +1,5 @@
 import {useState} from 'react';
+import {ConversationMarkdown} from './ConversationMarkdown';
 import {AgentComposer} from './AgentComposer';
 import {useAgentChats} from '../lib/agentChats';
 import type {Provider} from './ProviderSetup';
@@ -26,7 +27,7 @@ export function ArchitectConversation({repositoryId,accountKey,onSetup,onClose}:
         {chat&&<button type="button" disabled={chat.running} onClick={()=>{localStorage.removeItem(key);setSession('');}}>Start new session</button>}
       </details>
       <div className="architect-messages" aria-label="Architect conversation">
-        {chat?.messages.map(message=><p key={message.id}><strong>{message.role==='user'?'You':'Architect'}</strong>{' '}{message.text}</p>)}
+        {chat?.messages.map(message=><article key={message.id}><strong>{message.role==='user'?'You':'Architect'}</strong><ConversationMarkdown text={message.text} agent={message.role==='assistant'}/></article>)}
         {chat?.running&&<p role="status">Working…</p>}
       </div>
       <AgentComposer accountKey={accountKey} repositoryId={repositoryId} chatId={chat?.id}
