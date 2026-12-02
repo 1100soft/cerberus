@@ -134,6 +134,9 @@ See [desktop operations](agent-operations.md) for verification commands and
 
 ## Implementation notes
 
+The P1–P3 stability work is implemented. The [architect handoff](automation-topology-handoff.md)
+describes how the separately scheduled topology work can reuse it.
+
 ### Definitions and execution
 
 The editor and workflow importer share handoff naming, output, flag, branch,
@@ -196,3 +199,8 @@ reconciliation also picks up disk publications without app wakeups,
 including while the window is hidden. These timings describe the delayed
 fixture, and bridge counts measure the calls the scheduler would issue to
 native IPC.
+
+The production build, JavaScript regression checks, and WebKit automation
+fixtures passed. The Rust suite passed 256 tests, including a Linux fixture
+that holds a handoff settings read open while the async runtime continues
+to respond. Five Rust tests were ignored.
