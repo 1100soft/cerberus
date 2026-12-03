@@ -310,3 +310,35 @@ reload and a concurrent editor save. The graph shows dotted mailbox-limited
 connectors and dashed uncertain connectors, with text on the collapsed output
 summaries. The checks passed at 900 × 620, 1100 × 700, 1720 × 1080, and
 2200 × 700 at 100%, 140%, and 150% zoom.
+
+### Live configuration and independent review · 2026-12-03
+
+Applied workflow version 2 through the local Workflow Apply interface. Enabled
+**May commit** for CI fix, Revise, Integrate, Publish, the Release preparation
+agent, Architect, and Architect repair. These prompts can create or amend
+commits that the scheduler is expected to review. The release scripts’ internal
+release commits and the autosave scripts are outside this review chain.
+The update changes only Potential outputs metadata.
+
+The saved export produces 21 potential commit edges per project, with all 17
+handoff edge identities unchanged. CI fix, Revise, Integrate, Publish, and
+Release preparation point to Review’s commit condition with the ordinary
+classification and its exclusions for main and autosave branches. Architect
+and Architect repair point to the architecture review and repair commit
+conditions. The updated live fixture verifies the saved CI fix edge directly
+when the declaration is present.
+
+**Remaining inference gap.** Five ordinary producers each also get a potential
+edge to Architect review and Architect repair. The runtime requires qualifying
+commit provenance for these two consumers. Both specify `project-architect`,
+which matches Architect and its reusable Architect repair session group.
+CI fix → Architect review is a clear example of an edge that cannot dispatch
+from CI fix’s own provenance. Show the producer restriction as route evidence
+and exclude known mismatched producer identities using the same ID and session
+group rule as the scheduler. Keep branch, changed paths, and Git diagnostics
+uncertain when the declaration supplies no evidence for them. Add a fixture
+that denies CI fix → Architect review and retains Architect repair →
+Architect review through its session group.
+
+Defer layout changes and email-move outputs. Keep declared output evidence
+separate from runtime event creation and dispatch.

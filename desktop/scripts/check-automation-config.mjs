@@ -164,7 +164,7 @@ try{
      const triage=route('Email injection guard','Email triage');
      assert(triage.length&&triage.every(edge=>edge.mailbox===mailbox));
      assert(triage.some(edge=>edge.compatibility==='uncertain'));
-     const review=live.edges.filter(edge=>titles.get(edge.to)==='Review');
+     const review=live.edges.filter(edge=>edge.trigger==='handoff'&&titles.get(edge.to)==='Review');
      assert(review.length&&review.every(edge=>!edge.filters.commitContent));
      assert.equal(route('Review','Architect').length,3);
      if(project.name==='Mountlet'){
@@ -175,6 +175,7 @@ try{
      const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,new Map(),mailbox);
      const ciReview=proposed.edges.find(edge=>edge.from===ciFix.id&&titles.get(edge.to)==='Review'&&edge.trigger==='commit');
      assert(ciReview?.filters.commitContent==='ordinary'&&ciReview.compatibility==='uncertain');
+     if(ciFix.declaredOutputs?.length)assert(live.edges.some(edge=>edge.id===ciReview.id),'Saved CI fix declaration must produce the Review edge without overrides');
      assert.deepEqual(proposed.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id),live.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id));
      reports.push({project:project.name,mailbox,emailRoute:triage[0].mailbox,architectRoutes:route('Review','Architect').length,ciFixToReview:ciReview.compatibility});
    }
