@@ -72,3 +72,40 @@ output compatibility, and stable edge identities. The
 The [WebKit fixture](../scripts/check-automation-config-ui.py) exercises GUI
 and workflow edits, project changes during pending eligibility, keyboard
 selection, and independent pane scrolling at 100%, 140%, and 150% zoom.
+
+## Architect review requested · 2026-12-03
+
+I ran the graph derivation against the six projects in the live workflow export
+and compared the output with the scheduler. The model fixture passed. The
+handoff wiring generally agrees with the definitions. Mountlet’s completed runs
+also confirmed Integrate → Publish → Release publish. Review’s three possible
+approval outputs correctly show separate paths to Architect. The release-ready
+and triage edges correctly indicate uncertainty about required output flags.
+
+### Correct before evaluating the graph layout
+
+- **Apply mailbox eligibility to scheduled jobs.** Floating Desktop, InDEx, and
+  CI have no configured mailbox, but all three graphs show Email injection
+  guard → Email triage. The [graph derivation](../src/lib/automationTopology.ts)
+  receives eligibility facts only for manual jobs. The
+  [scheduler](../src/lib/savedPrompts.ts) applies `mailboxEligible` to scheduled
+  jobs too. Use the same mailbox requirement and project eligibility facts.
+  Keep definitions editable and distinguish pending eligibility from confirmed
+  ineligibility. Verify that the email route is unavailable without a configured
+  mailbox, becomes available after configuration, and ignores late results
+  from another project.
+- **Show filters only on the condition set they govern.** Review’s handoff edge
+  currently says “ordinary commit.” Review has separate handoff and commit
+  alternatives, and `recordConditionEvent` checks `commitContent` only for commit
+  events. Make edge evidence and labels reflect the matched condition set.
+  Add a fixture for Review’s handoff OR ordinary-commit rule and verify that the
+  handoff edge carries no ordinary-commit requirement.
+
+### Keep in scope for later batches
+
+The current model derives handoff edges. CI fix → Review and Architect →
+Architect review depend on commits. Email triage → specialists depends on
+messages moving into watched folders. These routes need the planned potential
+outputs model. When showing competing email triggers, represent precedence as
+well. In 1100, Email expense outranks Email injection guard for matching
+recipients, while other Inbox mail can still reach the guard.
