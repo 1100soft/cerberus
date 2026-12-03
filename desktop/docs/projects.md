@@ -13,6 +13,14 @@ GitHub organization discovery uses the account’s `read:org` permission. Existi
 accounts may need reconnecting to grant it; discovery errors offer Retry. The
 folder browser remembers its last successful directory selection across restarts.
 
+On Linux, **Link existing folder** has a **Show hidden folders** toggle. The
+**Path** field tracks the folder you’re browsing. Enter a directory and press
+Enter or select **Go** to navigate there. The GTK chooser belongs to the Cerberus window that opened it. Cerberus uses the GTK
+runtime already required by Tauri because the standard dialog plugin does not
+expose hidden-folder visibility or Linux parent assignment. Other desktop
+platforms use an explicitly parented system chooser and its visibility settings.
+
+
 Cerberus initializes the local project and creates an empty **Initial commit**
 on the chosen default branch, then creates an empty GitHub repository and
 configures `origin` and the selected identity. Existing files remain uncommitted;

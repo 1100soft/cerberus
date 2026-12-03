@@ -469,3 +469,71 @@ at 900 × 620, 1100 × 700, 1720 × 1080, and 2200 × 700 at 100%, 140%, and 150
 For review, check whether these route labels explain the restrictions and
 precedence, and whether the proposed mail destinations reflect the intended
 live workflows.
+
+## Next batch · Focused chain presentation
+
+Implement the [accepted graph presentation](automation-topology.md#accepted-graph-presentation)
+over the current graph model. The previous checks established routing
+behavior. Repeat human review in the running app after this batch.
+
+### 1. Select from the list
+
+- Make row activation select and highlight an automation. Keep Log and Edit
+  independently accessible and preserve the existing log acknowledgement
+  behavior on opening Log. Give selection keyboard support and expose its state
+  to assistive technology. Check that row actions and existing reordering
+  still work.
+- Keep selection by automation ID and respect the shared project selection.
+  Show the connected chains for that automation in the current project.
+  Include isolated selections. If the selected automation is outside the
+  project, explain that in the graph pane and keep the row selected. Handle
+  deletion and initial selection predictably.
+
+### 2. Lay out the focused graph
+
+- Put the selected node at the center and bring it into view when selection
+  changes. Follow incoming and outgoing routes with cycle-safe traversal.
+  Place upstream above and downstream below, using unconditional paths to
+  establish order when conditional routes form cycles. Document how the
+  layout identifies an unconditional path from existing route evidence.
+  Unknown evidence alone cannot establish unconditional order.
+- Keep ambiguous groups horizontal when small and circular when larger.
+  Choose the cutoff and spacing against representative chains. Use stable
+  tie-breaking, and keep an unconditional loop visible with an anomaly
+  indication so placement stays usable even with unexpected definitions.
+- Keep route identity and condition evidence available when parallel routes
+  share endpoints. Give each route an identifiable hit target or a keyboard
+  accessible choice before opening the editor. Keep unavailable and uncertain
+  routes visually distinguishable. Preserve internal scrolling and usable
+  node spacing at the native minimum and higher zoom.
+
+### 3. Navigate directly to the matching editor control
+
+- Node activation opens the existing definition editor. Edge activation
+  opens that editor at the source output or destination trigger and condition
+  set, according to the nearer endpoint in the displayed graph. Define a
+  deterministic midpoint tie-break. Use stable route evidence to resolve the
+  target, including parallel approvals and repeated triggers across condition
+  sets. For a scheduler-generated output, focus the setting that gives rise
+  to it and identify the generated output.
+- Hovering a node highlights it and identifies it in a tooltip. Hovering an
+  edge highlights that route and the endpoint that would open. Update the
+  tooltip when the pointer crosses to the other endpoint. Provide equivalent
+  labels and highlights on keyboard focus and explicit keyboard access to
+  both edge endpoints. Verify focus goes to the requested editor control and
+  returns to the originating graph control when the dialog closes.
+
+### 4. Verify the result in the app
+
+- Cover ordinary chains, fan-in and fan-out, conditional return edges, small
+  and large ambiguous groups, unconditional loop diagnostics, isolated
+  nodes, and project changes. Verify both endpoint actions on edges, including
+  parallel routes, self-loops, generated outputs, and multiple condition sets.
+- Run the model, workflow, and WebKit automation fixtures. Check pointer
+  accuracy, keyboard navigation, tooltip behavior, and internal scrolling at
+  the [supported window sizes and zoom levels](../AGENTS.md).
+- Bring actual app views of Mountlet's release chain, the architecture chain,
+  and 1100's mail routes to human review. Use fixture copies for hypothetical
+  declarations. The reviewer should be able to trace a route from the
+  selected automation, tell why it can run, and open either endpoint's
+  matching editor control.

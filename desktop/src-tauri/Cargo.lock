@@ -1544,6 +1544,7 @@ dependencies = [
  "chrono",
  "dbus",
  "github-copilot-sdk",
+ "gtk",
  "imap",
  "keyring",
  "lettre",

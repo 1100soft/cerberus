@@ -345,7 +345,7 @@ export function App() {
     setBusy(repo.id);
     try {
       if (name === 'locate') {
-        const path = await api.selectRepositoryDirectory(`Link existing checkout for ${repo.displayName}`);
+        const path = await api.selectRepositoryDirectory(`Link existing checkout for ${repo.displayName}`, true);
         if (!path) return;
         const result = await api.linkRepositoryFolder(repo.canonicalRemote || '', path, !repo.localPath && repo.github ? undefined : repo.id);
         setRepositories(await api.repositories());
