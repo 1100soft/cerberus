@@ -194,3 +194,33 @@ scrolling in a branched graph.
 
 The WebKit checks passed at 900 × 620, 1100 × 700, 1720 × 1080, and
 2200 × 700 at 100%, 140%, and 150% zoom.
+
+### Independent acceptance check · 2026-12-03
+
+Both corrections passed. I reran the model fixture against the six live
+saved definitions and mailbox settings. The graph keeps the email definitions
+editable and marks Injection guard → Email triage unavailable for Floating
+Desktop, InDEx, and CI. It shows the route as eligible for Cerberus, Mountlet,
+and 1100, with the `screened` flag still required. Here eligibility means an
+enabled mailbox is configured. It does not establish server health or confirm
+that an agent emitted the required flag.
+
+Review’s handoff edges retain the branch exclusions and omit the
+ordinary-commit filter from its separate commit condition set. A composite
+handoff AND commit fixture retains that filter. Each project still shows
+the three distinct Review → Architect approval routes. Mountlet retains
+Integrate → Publish → Release publish and the latter edge still indicates
+uncertainty about the required release flags.
+
+The automation configuration WebKit fixture and scheduler handoff fixture
+both passed on rerun. The WebKit fixture exercised pending, missing, failed,
+and refreshed mailbox reads, including stale results after project switches,
+and checked the rendered condition labels. I found no regression in the two
+corrected behaviors.
+
+The remaining gap is coverage beyond handoffs. The graph still cannot show
+the commit-triggered CI fix and Architect paths or the mail-move paths to
+specialists. Keep these in the planned Potential outputs follow-up. Assess
+whether mailbox-blocked paths need a stronger visual distinction from
+unknown-flag paths during the layout pass. Both currently use dashed lines,
+while the expanded route details distinguish the states.
