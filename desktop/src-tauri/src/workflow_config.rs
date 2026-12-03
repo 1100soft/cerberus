@@ -23,9 +23,14 @@ pub struct Workspace {
     pub schema: Value,
 }
 pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace, String> {
-    let rows = automations.as_array().ok_or("Expected an automation array")?;
-    let version = if rows.iter().any(|row| row["declaredOutputs"].as_array()
-        .is_some_and(|outputs| outputs.iter().any(|output| output["kind"] == "mail-move"))) {
+    let rows = automations
+        .as_array()
+        .ok_or("Expected an automation array")?;
+    let version = if rows.iter().any(|row| {
+        row["declaredOutputs"]
+            .as_array()
+            .is_some_and(|outputs| outputs.iter().any(|output| output["kind"] == "mail-move"))
+    }) {
         3
     } else if rows.iter().any(|row| row.get("declaredOutputs").is_some()) {
         2
@@ -179,14 +184,26 @@ mod tests {
     fn exports_version_two_only_while_commit_declarations_exist() {
         let dir = tempfile::tempdir().unwrap();
         let legacy = json!([{"id":"job","emitsHandoffs":["(Review)"]}]);
-        assert_eq!(sync(dir.path(), legacy.clone(), json!({})).unwrap().current["schemaVersion"], 1);
+        assert_eq!(
+            sync(dir.path(), legacy.clone(), json!({})).unwrap().current["schemaVersion"],
+            1
+        );
         let rows = json!([{"id":"job","emitsHandoffs":["(Review)"],"declaredOutputs":[{"kind":"commit"}]}]);
         let declared = sync(dir.path(), rows.clone(), json!({})).unwrap();
         assert_eq!(declared.current["schemaVersion"], 2);
         assert_eq!(declared.current["automations"], rows);
-        assert_eq!(serde_json::from_str::<Value>(&declared.draft).unwrap(), declared.current);
-        assert_eq!(sync(dir.path(), rows, json!({})).unwrap().current, declared.current);
-        assert_eq!(sync(dir.path(), legacy, json!({})).unwrap().current["schemaVersion"], 1);
+        assert_eq!(
+            serde_json::from_str::<Value>(&declared.draft).unwrap(),
+            declared.current
+        );
+        assert_eq!(
+            sync(dir.path(), rows, json!({})).unwrap().current,
+            declared.current
+        );
+        assert_eq!(
+            sync(dir.path(), legacy, json!({})).unwrap().current["schemaVersion"],
+            1
+        );
     }
     #[test]
     fn mail_moves_require_version_three_without_rewriting_other_outputs() {
