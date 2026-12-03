@@ -342,3 +342,67 @@ Architect review through its session group.
 
 Defer layout changes and email-move outputs. Keep declared output evidence
 separate from runtime event creation and dispatch.
+
+## Next batch · Complete route inference through human review
+
+The commit declaration passed verification. Start with the provenance gap
+from the live review, then add mail-move declarations and assess the complete
+graph. These steps can be implemented and tested together. Bring the result
+to human review once the acceptance checks below pass.
+
+### 1. Match architecture commit provenance
+
+- Share the scheduler's producer identity predicate with the graph. A
+  producer qualifies by automation ID or by its session group when it reuses
+  a session. Apply this only where runtime classification requires that
+  provenance. Show the restriction on surviving edges. Keep branch, changed
+  paths, and Git diagnostics uncertain where a declaration supplies no facts.
+- Verify that CI fix → Architect review and the corresponding repair false
+  positives disappear, while Architect repair → Architect review survives
+  through the reusable session group. Include a group match without session
+  reuse, an exact ID match, and ordinary commit routes. Recheck the six-project
+  export and preserve the existing handoff edge identities.
+
+### 2. Add declarative mail-move outputs and explain precedence
+
+- Extend the versioned `declaredOutputs` contract with a mail-move output
+  carrying a destination folder. Reuse the mailbox tree picker and mailbox-wide
+  folder path representation. Allow distinct destinations, validate duplicates
+  centrally, and preserve existing handoff and commit outputs. Settle the
+  compatibility behavior for readers that support commit declarations only.
+  An unsupported declaration must fail explicitly or be preserved across edits.
+- Match destinations against the selected project's On email condition sets
+  using the existing folder resolution semantics, including server delimiters
+  and legacy paths. Keep unmatched outputs visible and distinguish a known
+  mismatch from unresolved folder facts. Apply the existing project scope and
+  eligibility rules. A move does not imply a known recipient or satisfaction
+  of any additional trigger conditions.
+- Explain precedence using the scheduler's competition rules and ordering.
+  For 1100, show that the expense rule takes precedence when the recipient and
+  other requirements match, while other Inbox mail can still reach the guard.
+  Keep both potential paths when recipient evidence is unknown. Cover the
+  scheduler's behavior when a competitor is disabled or ineligible.
+- Save through the shared editor and workflow apply interface. Update the
+  schema and workflow documentation together. Verify add, change, removal,
+  reload, stale edits, and round trips with existing declarations and legacy
+  handoffs. Compare scheduler dispatch with and without declarations using
+  identical events. A declaration does not move mail, send mail, or supply
+  runtime event inputs.
+
+### 3. Verify complete chains and prepare the human review
+
+- Run the model, workflow, scheduler, and WebKit fixtures. Check Review and
+  Architect provenance routes, Mountlet's release chain, email triage →
+  specialists, and 1100's competing Inbox paths. Use existing declarations or
+  fixture copies for review examples. Applying new declarations to live
+  workflows is a separate decision.
+- Check readability on the reviewed projects and a dense branched fixture.
+  Include cycles, route evidence, keyboard access, and independent scrolling
+  at the supported viewport sizes and zoom levels. Make targeted presentation
+  fixes for demonstrated problems. Keep optional grouping, larger layout
+  changes, and direct edge editing outside this batch.
+- Record the results and any remaining uncertainties in this handoff. Bring
+  representative views of the release, architecture, and email chains to
+  human review. Ask the reviewer to assess whether the route evidence and
+  precedence are understandable and whether the proposed declarations reflect
+  the intended live workflows.
