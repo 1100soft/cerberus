@@ -74,10 +74,62 @@ try{
  assert.equal(constrained.compatibility,'uncertain');
  assert.deepEqual(constrained.input.conditions,['handoff','feedback']);
  assert.deepEqual(constrained.filters.feedbackPath,['Inbox']);
+ assert.equal(constrained.filters.commitBranch,undefined);
+ const reviewOr={...legacy,commitContent:'ordinary',commitBranch:'main',conditionSets:[['handoff'],['commit']]};
+ const reviewAnd={...reviewOr,id:'review-and',conditionSets:[['handoff','commit']]};
+ const emailOr={...filtered,id:'email-or',conditionSets:[['handoff'],['feedback']]};
+ const emailSource={...source,id:'guard',conditionSets:[['feedback']],emitsHandoffs:['(triage)']};
+ const emailConsumer={...legacy,id:'triage',requiresMailbox:true,handoffName:'triage',includeFutureRepositories:true};
+ const ungatedConsumer={...emailConsumer,id:'ungated',requiresMailbox:false};
+ const gatedConsumer={...legacy,id:'mail-consumer',requiresMailbox:true};
+ for(const [id,state] of [['p1','available'],['p2','unavailable'],['p1','failed'],['p1','checking']]){
+   const graph=deriveAutomationTopology([source,reviewOr,reviewAnd,emailOr,emailSource,emailConsumer,ungatedConsumer,gatedConsumer],projects,id,new Map(),state);
+   const edgeTo=id=>graph.edges.find(edge=>edge.to===id);
+   assert.equal(edgeTo('triage').mailbox,state);
+   assert.equal(edgeTo('ungated').mailbox,state,'Producer mailbox requirement must gate the route');
+   if(id==='p1'){
+     assert.equal(edgeTo('mail-consumer').mailbox,state,'Consumer mailbox requirement must gate the route');
+     assert.equal(edgeTo(reviewOr.id).mailbox,undefined,'Unrelated handoff must stay available');
+     assert.equal(edgeTo(reviewOr.id).filters.commitContent,undefined);
+     assert.equal(edgeTo(reviewOr.id).filters.commitBranch,'main');
+     assert.equal(edgeTo(reviewAnd.id).filters.commitContent,'ordinary');
+     assert.equal(edgeTo(emailOr.id).filters.feedbackPath,undefined);
+     assert.equal(edgeTo(emailOr.id).filters.emailRecipient,undefined);
+   }
+ }
  const reversed={...reviewed,conditionSets:[...reviewed.conditionSets].reverse()};
  const reordered=deriveAutomationTopology([source,reversed],projects,'p1',new Map());
  assert.deepEqual(reordered.edges.map(edge=>edge.id).sort(),first.edges.filter(edge=>edge.to==='reviewed').map(edge=>edge.id).sort());
  assert.deepEqual(first.edges.map(edge=>edge.id),graph('p1').edges.map(edge=>edge.id));
+ const liveRoot=process.argv[2];
+ if(liveRoot){
+   const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);
+   const liveCatalog=(await readJson('automation-config/catalog.json')).projects.map(project=>({...project,localPath:project.path}));
+   const liveDefinitions=(await readJson('automation-config/current.json')).automations.map(row=>({
+     ...row,trigger:row.conditionSets?.[0]?.[0]||row.conditions?.[0],repositoryId:row.repositoryIds?.[0]||'',
+   }));
+   const reviewedProjects=new Set(['Cerberus','Mountlet','Floating Desktop','1100','InDEx','CI']);
+   const reports=[];
+   for(const project of liveCatalog.filter(item=>reviewedProjects.has(item.name))){
+     let mailbox='unavailable';
+     try{mailbox=(await readJson(`feedback-mailboxes/${project.id}.json`))?.enabled?'available':'unavailable';}
+     catch(error){if(error.code!=='ENOENT')mailbox='failed';}
+     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,new Map(),mailbox);
+     const titles=new Map(live.nodes.map(node=>[node.id,node.title]));
+     const route=(from,to)=>live.edges.filter(edge=>titles.get(edge.from)===from&&titles.get(edge.to)===to);
+     const triage=route('Email injection guard','Email triage');
+     assert(triage.length&&triage.every(edge=>edge.mailbox===mailbox));
+     assert(triage.some(edge=>edge.compatibility==='uncertain'));
+     const review=live.edges.filter(edge=>titles.get(edge.to)==='Review');
+     assert(review.length&&review.every(edge=>!edge.filters.commitContent));
+     assert.equal(route('Review','Architect').length,3);
+     if(project.name==='Mountlet'){
+       assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
+     }
+     reports.push({project:project.name,mailbox,emailRoute:triage[0].mailbox,architectRoutes:route('Review','Architect').length});
+   }
+   console.log(JSON.stringify(reports));
+ }
  const normalized=run([{...added,conditions:['handoff'],conditionSets:[['handoff','idleTime'],['commit']],handoffName:' Review ',emitsHandoffs:[' (Another) ']}])[0];
  assert.equal(normalized.handoffName,'review');
  assert.deepEqual(normalized.emitsHandoffs,['(another)']);

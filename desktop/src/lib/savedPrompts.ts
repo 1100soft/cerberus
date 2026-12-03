@@ -364,8 +364,11 @@ async function releaseIncomingHandoff(incoming:HandoffClaim){
   else await api.releaseHandoff(incoming.repositoryId,incoming.name,incoming.id);
 }
 // Email-triggered jobs and their handoff stages must stay within configured mailboxes.
+export async function projectMailboxEnabled(repositoryId:string):Promise<boolean>{
+  return !!(await feedback.config(repositoryId))?.enabled;
+}
 export async function mailboxEligible(job:SavedPrompt,repositoryId:string):Promise<boolean>{
-  return !automationRequiresMailbox(job)||!!(await feedback.config(repositoryId))?.enabled;
+  return !automationRequiresMailbox(job)||await projectMailboxEnabled(repositoryId);
 }
 async function scheduledMailboxEligible(job:SavedPrompt,repositoryId:string){
   try{return await mailboxEligible(job,repositoryId);}

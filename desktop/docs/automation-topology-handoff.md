@@ -109,3 +109,88 @@ messages moving into watched folders. These routes need the planned potential
 outputs model. When showing competing email triggers, represent precedence as
 well. In 1100, Email expense outranks Email injection guard for matching
 recipients, while other Inbox mail can still reach the guard.
+
+## Next batch · Correct route evidence and verify the graph
+
+### 1. Apply project mailbox eligibility to scheduled routes
+
+- Use the shared `automationRequiresMailbox` rule and the same enabled
+  mailbox configuration fact as `mailboxEligible` in
+  [savedPrompts.ts](../src/lib/savedPrompts.ts). Apply it to both endpoints of
+  each potential route, including scheduled handoff stages. Preserve the
+  existing manual account eligibility checks and keep the scheduler's own
+  checks in place.
+- Read the mailbox configuration once per relevant project through the
+  existing configuration API and pass the result into the pure graph model.
+  Distinguish checking, confirmed unavailable, and a failed read. Keep
+  definitions editable and make an unavailable route visibly unavailable.
+  Revalidate after a configuration change and discard results superseded by
+  a project switch or a newer read.
+- Extend the model and WebKit fixtures. Use the same email chain in a
+  project with an enabled mailbox and one without it. Check both producer
+  and consumer gating, configuration changes while the graph is open,
+  failed reads, and a delayed response after switching projects. Check
+  that unrelated handoff routes stay available.
+
+### 2. Scope route evidence to the matched condition set
+
+- Build edge evidence from the condition set identified by the matching
+  handoff input. Attach commit content and mailbox folder or recipient
+  filters only when that set includes the corresponding trigger. Use
+  scheduler behavior for branch restrictions, which can apply to a handoff
+  path as well. Keep the renderer driven by the evidence returned by the
+  model.
+- Add regression cases for Review's handoff OR ordinary-commit alternatives
+  and for a handoff AND ordinary-commit set. The first handoff edge carries
+  no ordinary-commit requirement and the second does. Verify both model
+  evidence and rendered labels. Cover an analogous email alternative and
+  a branch-restricted handoff.
+
+### 3. Recheck the reviewed projects before evaluating layout
+
+Rerun the model, scheduler handoff, and WebKit automation fixtures. Repeat
+the review against the same six project configurations where available.
+Confirm unavailable email routes for Floating Desktop, InDEx, and CI if
+they still lack enabled mailboxes. Check Review's labels and preserve its
+separate Architect routes, Mountlet's release chain, and uncertain flag
+matches. Use the corrected graphs to evaluate readability, keyboard
+access, and scrolling with branched routes at the supported viewport
+sizes and zoom levels. Record the configurations and checks exercised.
+
+### Proposed follow-up · Declared commit outputs
+
+Once the correctness checks pass, start Potential outputs with declared
+commit effects. Use CI fix → Review as the first existing workflow example.
+Agree on the canonical workflow representation, versioning, and mixed
+legacy/new import handling before changing storage. Exercise saves through
+the shared editor and workflow apply interface, including legacy handoff
+round trips. Verify that adding or removing a commit declaration changes
+the graph and leaves execution eligibility and dispatch unchanged.
+
+For a later email slice, define how a message moved into a watched folder
+is represented and how the graph explains competing triggers. Use 1100's
+recipient-specific expense route and general Inbox guard to verify how
+precedence is shown.
+
+## Route evidence verification · 2026-12-03
+
+Rechecked the six projects in the local workflow export against their saved
+mailbox settings. Email injection guard → Email triage is available in
+Cerberus, Mountlet, and 1100. It is marked unavailable in Floating Desktop,
+InDEx, and CI. The definitions remain editable in each graph.
+
+Review's handoff edges carry the branch restriction and omit the ordinary
+commit filter from the separate commit alternative. The graph preserves all
+three Review → Architect approval routes, Mountlet's Integrate → Publish →
+Release publish chain, and the uncertain flag matches on release-ready and
+triage outputs.
+
+The model fixture accepts the application data directory as an optional
+argument to repeat this read-only review. The WebKit fixture covers enabled
+and missing mailbox configurations, read failures, project switches, and
+overlapping refreshes. It also checks rendered filters on standalone and
+composite handoff conditions and exercises keyboard selection and internal
+scrolling in a branched graph.
+
+The WebKit checks passed at 900 × 620, 1100 × 700, 1720 × 1080, and
+2200 × 700 at 100%, 140%, and 150% zoom.

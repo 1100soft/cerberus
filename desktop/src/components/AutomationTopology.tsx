@@ -1,8 +1,8 @@
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { deriveAutomationTopology, type ManualEligibility, type TopologyEdge, type TopologyNode } from '../lib/automationTopology';
-import { automationRequiresMailbox, localAutomationProjects } from '../lib/automationDefinition';
+import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyNode } from '../lib/automationTopology';
+import { automationRequiresMailbox } from '../lib/automationDefinition';
 import { resolveAutomationRunAccount } from '../lib/automationAccounts';
-import { mailboxEligible, type SavedPrompt } from '../lib/savedPrompts';
+import { projectMailboxEnabled, type SavedPrompt } from '../lib/savedPrompts';
 import type { Repository } from '../types';
 
 type AccountInputs = Parameters<typeof resolveAutomationRunAccount> extends [unknown, unknown, unknown, ...infer Inputs] ? Inputs : never;
@@ -14,44 +14,37 @@ type Props = {
   edit: (id: string) => void;
 };
 
-function useManualEligibility({jobs, project, accounts}: Props) {
+function useProjectMailbox(projectId: string | undefined, relevant: boolean): MailboxAvailability {
   const [version, setVersion] = useState(0);
-  const [mailbox, setMailbox] = useState<{revision: number; eligible: boolean}>();
-  const mailboxJob = jobs.find(job => job.trigger === 'manual' && automationRequiresMailbox(job));
-  const id = project?.id;
-  const local = !!project && localAutomationProjects([project]).length > 0;
+  const [mailbox, setMailbox] = useState<{projectId: string; version: number; status: MailboxAvailability}>();
   useEffect(() => {
     const changed = (event: Event) => {
       const affected = (event as CustomEvent<string>).detail;
-      if (!affected || affected === id) setVersion(value => value + 1);
+      if (!affected || affected === projectId) setVersion(value => value + 1);
     };
     window.addEventListener('feedback-config-changed', changed);
     return () => window.removeEventListener('feedback-config-changed', changed);
-  }, [id]);
+  }, [projectId]);
   useEffect(() => {
-    if (!id || !mailboxJob || !local) return;
+    if (!projectId || !relevant) return;
     let live = true;
-    void mailboxEligible(mailboxJob, id).then(eligible => {
-      if (live) setMailbox({revision: version, eligible});
-    }, () => {
-      // A failed read leaves eligibility unresolved until configuration refresh.
-    });
+    const publish = (status: MailboxAvailability) => {
+      if (live) setMailbox({projectId, version, status});
+    };
+    void projectMailboxEnabled(projectId).then(
+      enabled => publish(enabled ? 'available' : 'unavailable'),
+      () => publish('failed'),
+    );
     return () => { live = false; };
-  }, [id, version, local, !!mailboxJob]);
-
-  const facts = new Map<string, ManualEligibility>();
-  if (!project) return facts;
-  for (const job of jobs) {
-    if (job.trigger !== 'manual') continue;
-    const agent = !job.kind || job.kind === 'prompt';
-    const account = !agent || (job.target === 'new' &&
-      resolveAutomationRunAccount(job, project.id, project, ...accounts));
-    if (!local || job.handoffOnly || !account) facts.set(job.id, 'ineligible');
-    else if (!automationRequiresMailbox(job)) facts.set(job.id, 'eligible');
-    else facts.set(job.id, mailbox?.revision !== version ? 'pending' : mailbox.eligible ? 'eligible' : 'ineligible');
-  }
-  return facts;
+  }, [projectId, version, relevant]);
+  return mailbox && mailbox.projectId === projectId && mailbox.version === version ? mailbox.status : 'checking';
 }
+
+const mailboxLabel: Record<Exclude<MailboxAvailability, 'available'>, string> = {
+  checking: 'Checking mailbox eligibility…',
+  unavailable: 'Unavailable · No enabled mailbox',
+  failed: 'Mailbox eligibility could not be checked',
+};
 
 function graphColumns(nodes: TopologyNode[], edges: TopologyEdge[]) {
   const nodesById = new Map(nodes.map(node => [node.id, node]));
@@ -92,14 +85,13 @@ function edgeContext(edge: TopologyEdge) {
   const flags = input.flags.length ? ` · flags ${input.flags.join(', ')}` : '';
   const branch = filters.commitBranch && (filters.commitBranch !== '*' || filters.commitAllExcept) ?
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
-  const mail = input.conditions.includes('feedback') ?
-    [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ') : '';
+  const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
   const approval = output.approvalOutput ? ` · ${output.approvalOutput} approval of a commit outside architecture-only paths` : '';
   return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${edge.compatibility === 'uncertain' ? ' · output flags unknown' : ''}`;
 }
 
 function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.RefObject<HTMLDivElement>}) {
-  const [paths, setPaths] = useState<{id: string; path: string; uncertain: boolean}[]>([]);
+  const [paths, setPaths] = useState<{id: string; path: string; uncertain: boolean; blocked: boolean}[]>([]);
   const marker = useId();
   useLayoutEffect(() => {
     const root = board.current;
@@ -127,7 +119,8 @@ function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.R
         const end = edge.from === edge.to ? to.top + to.height / 4 : to.top + to.height / 2 + offset;
         const entry = sameColumn ? dest + 19 + offset : dest - 28 - offset;
         const path = `M ${x} ${y} C ${x + 28 + offset} ${y}, ${entry} ${end}, ${dest} ${end}`;
-        return [{ id: edge.id, path, uncertain: edge.compatibility === 'uncertain' }];
+        const blocked = !!edge.mailbox && edge.mailbox !== 'available';
+        return [{ id: edge.id, path, uncertain: edge.compatibility === 'uncertain', blocked }];
       }));
     };
     const observer = new ResizeObserver(measure);
@@ -140,15 +133,26 @@ function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.R
     <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
       <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
     </marker></defs>
-    {paths.map(item => <path key={item.id} d={item.path} fill="none" stroke="currentColor" strokeDasharray={item.uncertain ? '4 3' : undefined} markerEnd={`url(#${marker})`}/>)}
+    {paths.map(item => <path key={item.id} d={item.path} fill="none" stroke="currentColor" className={item.blocked ? 'automation-graph-blocked' : undefined} strokeDasharray={item.uncertain || item.blocked ? '4 3' : undefined} markerEnd={`url(#${marker})`}/>)}
   </svg>;
 }
 
 export function AutomationTopology(props: Props) {
   const {jobs, repositories, project, edit} = props;
-  const facts = useManualEligibility(props);
+  const facts = new Map<string, ManualEligibility>();
+  if (project) for (const job of jobs) {
+    if (job.trigger !== 'manual') continue;
+    const agent = !job.kind || job.kind === 'prompt';
+    const account = !agent || (job.target === 'new' &&
+      resolveAutomationRunAccount(job, project.id, project, ...props.accounts));
+    facts.set(job.id, job.handoffOnly || !account ? 'ineligible' : 'eligible');
+  }
+  const relevant = !!project && jobs.some(job => automationRequiresMailbox(job) &&
+    facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project));
+  const mailbox = useProjectMailbox(project?.id, relevant);
   const factKey = JSON.stringify([...facts]);
-  const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts), [jobs, repositories, project?.id, factKey]);
+  const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox),
+    [jobs, repositories, project?.id, factKey, mailbox]);
   const columns = useMemo(() => graphColumns(graph.nodes, graph.edges), [graph]);
   const board = useRef<HTMLDivElement>(null);
   const names = new Map(graph.nodes.map(node => [node.id, node.title]));
@@ -172,12 +176,14 @@ export function AutomationTopology(props: Props) {
               <strong>{node.title}</strong>
               {!node.enabled && <small>Disabled</small>}
               {node.eligibility === 'pending' && <small role="status">Checking run eligibility…</small>}
+              {node.mailbox && node.mailbox !== 'available' && <small role="status">{mailboxLabel[node.mailbox]}</small>}
             </button>
             {(routes.length > 0 || node.outputs.length > 0) && <details>
               <summary>Outputs</summary>
               <ul>
                 {routes.map(edge => <li key={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
-                  <small>{edge.output.conditional ? 'Conditional · ' : ''}{edgeContext(edge)}</small></li>)}
+                  <small>{edge.output.conditional ? 'Conditional · ' : ''}{edgeContext(edge)}</small>
+                  {edge.mailbox && edge.mailbox !== 'available' && <small>{mailboxLabel[edge.mailbox]}</small>}</li>)}
                 {node.outputs.filter(output => !output.matched).map(output => <li key={output.id}><strong>{output.name}</strong>
                   <small>{output.conditional ? 'Conditional · ' : ''}{node.eligibility === 'pending' ? 'Eligibility pending' : 'No matching trigger'}</small></li>)}
               </ul>

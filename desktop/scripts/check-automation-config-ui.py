@@ -84,10 +84,21 @@ script = r"""
  const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
  const repositories=[{id:'p1',displayName:'Fixture One',localPath:'/tmp/one'},{id:'p2',displayName:'Fixture Two',localPath:'/tmp/two'}];
  const mailboxResolvers=new Map();
- feedback.config=id=>new Promise(resolve=>mailboxResolvers.set(id,resolve));
- const base={...existing,trigger:'commit',conditions:['commit'],commitBranch:'*',repositoryId:'p1',repositoryIds:['p1'],enabled:false};
+ const mailboxReads=new Map();
+ feedback.config=id=>new Promise((resolve,reject)=>{
+   mailboxReads.set(id,(mailboxReads.get(id)||0)+1);
+   mailboxResolvers.set(id,{resolve,reject});
+ });
+ const base={...existing,trigger:'commit',conditions:['commit'],commitBranch:'*',repositoryId:'p1',repositoryIds:['p1'],emailPriority:1,enabled:false};
  saved.savePrompt({...base,id:'producer',title:'Producer',emitsHandoffs:['(review)']});
- saved.savePrompt({...base,id:'consumer',title:'Consumer',trigger:'handoff',conditions:['handoff'],handoffName:'review'});
+ saved.savePrompt({...base,id:'consumer',title:'Consumer',trigger:'handoff',conditions:['handoff'],handoffName:'review',conditionSets:[['handoff'],['commit']],commitContent:'ordinary',commitBranch:'main'});
+ saved.savePrompt({...base,id:'consumer-and',title:'AND review',trigger:'handoff',conditions:['handoff','commit'],handoffName:'review',commitContent:'ordinary'});
+ saved.savePrompt({...base,id:'consumer-email',title:'Email alternative',trigger:'handoff',conditions:['handoff'],conditionSets:[['handoff'],['feedback']],handoffName:'review',feedbackPath:['Saved Inbox'],emailRecipient:'jobs@example.test'});
+ saved.savePrompt({...base,id:'email-source',title:'Email guard',trigger:'feedback',conditions:['feedback'],includeFutureRepositories:true,emitsHandoffs:['triage']});
+ saved.savePrompt({...base,id:'email-consumer',title:'Email triage',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,requiresMailbox:true,handoffName:'triage'});
+ saved.savePrompt({...base,id:'plain-producer',title:'Plain producer',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,handoffName:'incoming',emitsHandoffs:['ordinary']});
+ saved.savePrompt({...base,id:'plain-consumer',title:'Plain consumer',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,handoffName:'ordinary'});
+
  saved.savePrompt({...base,id:'other-project',title:'Other project',repositoryId:'p2',repositoryIds:['p2']});
  saved.savePrompt({...base,id:'mailbox-job',title:'Manual mailbox',trigger:'manual',conditions:['manual'],requiresMailbox:true});
  saved.savePrompt({...base,id:'manual-agent',title:'Manual agent',kind:'prompt',target:'new',trigger:'manual',conditions:['manual'],
@@ -103,6 +114,7 @@ script = r"""
  renderWorkspace();
  const graph=()=>mount.querySelector('.automation-graph-pane');
  const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
+ const routeText=(id,route)=>[...node(id).parentElement.querySelectorAll('li')].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
  const pick=()=>graph().querySelector('[aria-label="Graph project"]');
  await wait(()=>graph()?.textContent.includes('Select a project to view'));
  assert(mount.querySelector('[aria-label="Open Other project"]'),'Global list hidden without a project');
@@ -110,10 +122,15 @@ script = r"""
  document.querySelector('[role=option][data-value=p1]').click();
  stage='wait for first project eligibility';
  await wait(()=>node('producer')&&node('mailbox-job')&&mailboxResolvers.has('p1'));
+ assert(mailboxReads.get('p1')===1,'Multiple definitions caused repeated mailbox reads');
  assert(node('mailbox-job').textContent.includes('Checking'),'Pending eligibility was hidden');
  assert(node('manual-agent'),'Manual agent’s project account was ignored');
  await wait(()=>graph().querySelector('svg > path'));
- assert(graph().textContent.includes('review → Consumer'),'Missing directed handoff evidence');
+ assert(routeText('producer','review → Consumer').includes('branch main')&&!routeText('producer','review → Consumer').includes('ordinary commit'),'Handoff alternative showed the wrong commit evidence');
+ assert(routeText('producer','review → AND review').includes('ordinary commit'),'Composite handoff lost its commit requirement');
+ assert(!routeText('producer','review → Email alternative').includes('Saved Inbox')&&!routeText('producer','review → Email alternative').includes('jobs@example.test'),'Email alternative leaked filters onto a handoff');
+ assert(routeText('email-source','triage → Email triage').includes('Checking'),'Scheduled email route missing its pending status');
+
  stage='switch projects with delayed checks';
  await pause(80);
  pick().focus();pick().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
@@ -122,12 +139,32 @@ script = r"""
  await wait(()=>projectMenu.querySelector('[data-value=p2].active'));
  projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
  await wait(()=>node('other-project')&&mailboxResolvers.has('p2'));
- mailboxResolvers.get('p1')({enabled:true});
+ mailboxResolvers.get('p1').resolve({enabled:true});
  await pause(80);
  assert(node('mailbox-job').textContent.includes('Checking')&&!node('producer'),'Previous project response contaminated current graph');
  assert(!node('manual-agent'),'Manual agent appeared without a usable account');
- mailboxResolvers.get('p2')({enabled:false});
- await wait(()=>!node('mailbox-job'));
+ mailboxResolvers.get('p2').resolve({enabled:false});
+ await wait(()=>routeText('email-source','triage → Email triage').includes('Unavailable'));
+ assert(node('mailbox-job').textContent.includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
+ assert(!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
+ const refreshMailbox=async()=>{
+   const previous=mailboxResolvers.get('p2');
+   window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:'p2'}));
+   await wait(()=>mailboxResolvers.get('p2')!==previous);
+   return mailboxResolvers.get('p2');
+ };
+ const failedRead=await refreshMailbox();
+ failedRead.reject(Error('fixture offline'));
+ await wait(()=>routeText('email-source','triage → Email triage').includes('could not be checked'));
+ const superseded=await refreshMailbox();
+ const latest=await refreshMailbox();
+ latest.resolve({enabled:true});
+ await wait(()=>!routeText('email-source','triage → Email triage').includes('Checking'));
+ superseded.resolve({enabled:false});
+ await pause(100);
+ const available=routeText('email-source','triage → Email triage');
+ assert(available&&!available.includes('Unavailable')&&!available.includes('could not be checked'),'Newer mailbox configuration was superseded');
+
  assert(mount.querySelector('[aria-label="Open Producer"]'),'Out-of-project item missing from global rows');
  stage='edit graph and list';
  pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
@@ -192,7 +229,7 @@ script = r"""
    await wait(()=>!document.querySelector('[role=listbox]'));
  }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, stale eligibility, GUI/workflow edit parity, internal scrolling, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow edit parity, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()
