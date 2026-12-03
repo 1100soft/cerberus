@@ -168,6 +168,19 @@ pub fn git_proxy_main() -> Option<i32> {
             .unwrap_or(1),
     )
 }
+fn tracking_executable() -> std::io::Result<std::path::PathBuf> {
+    #[cfg(target_os = "linux")]
+    {
+        // Use the running image even if a dev build replaces its directory entry.
+        // A child resolving /proc/self/exe would see its own executable instead.
+        let live = std::path::PathBuf::from(format!("/proc/{}/exe", std::process::id()));
+        if live.metadata().is_ok() {
+            return Ok(live);
+        }
+    }
+    std::env::current_exe()
+}
+
 pub fn environment(
     root: &Path,
     repo: &Path,
@@ -286,7 +299,7 @@ pub fn environment(
         ("CERBERUS_ACTIVITY_RUN_ID".into(), run_id.into()),
         (
             "CERBERUS_TRACK_EXECUTABLE".into(),
-            std::env::current_exe()
+            tracking_executable()
                 .map_err(|e| e.to_string())?
                 .to_string_lossy()
                 .into(),
@@ -385,6 +398,22 @@ pub fn repository_commits(root: &Path, repository_id: &str) -> HashMap<String, V
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn executable_path_uses_the_live_app_image() {
+        let path = tracking_executable().unwrap();
+        assert_eq!(
+            path,
+            Path::new("/proc")
+                .join(std::process::id().to_string())
+                .join("exe")
+        );
+        assert_eq!(
+            fs::read_link(path).unwrap(),
+            std::env::current_exe().unwrap()
+        );
+    }
+
     fn git(repo: &Path, args: &[&str], env: Option<&HashMap<String, String>>) -> String {
         // Unit tests exercise hooks directly; the executable proxy is covered by
         // tests/commit_tracking.rs, since current_exe here is the libtest harness.

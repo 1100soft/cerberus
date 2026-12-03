@@ -406,3 +406,66 @@ to human review once the acceptance checks below pass.
   human review. Ask the reviewer to assess whether the route evidence and
   precedence are understandable and whether the proposed declarations reflect
   the intended live workflows.
+
+## Human review · Provenance and mail routes
+
+The six-project export review excludes CI fix from the architect-only review
+and repair commit routes. Architect and Architect repair qualify by exact ID
+and reusable session group respectively. Ordinary Review routes retain their
+existing branch and classification requirements. All three Review → Architect
+approval handoffs and the Mountlet release handoff chain remain present.
+
+The 1100 examples use copies of the saved definitions and a representative
+folder tree constructed from the saved paths. The Inbox example adds a
+hypothetical move to show precedence. It represents a routing case for review.
+
+### Release · Mountlet
+
+```mermaid
+flowchart LR
+  I[Integrate] -->|conditional publish| P[Publish]
+  P -->|conditional release-ready| R[Release publish]
+```
+
+The Release publish edge still requires its handoff flags. The output evidence
+leaves those flags uncertain.
+
+### Architecture · All six reviewed projects
+
+```mermaid
+flowchart LR
+  CI[CI fix] -->|ordinary commit| R[Review]
+  R -->|three separate approval routes| A[Architect]
+  A -->|exact producer ID| AR[Architect review]
+  P[Architect repair] -->|reusable project-architect group| AR
+```
+
+The Architect review edge shows the producer restriction. Branch, changed
+paths, and Git diagnostics depend on the eventual commit.
+
+### Email · 1100
+
+```mermaid
+flowchart LR
+  T[Email triage] -->|move to Support| S[Email support]
+  T -->|move to Reports| F[Email feedback]
+  I[Potential move to Inbox] -->|recipient matches expense rule| E[Email expense]
+  I -->|other eligible mail| G[Email injection guard]
+```
+
+The graph keeps both Inbox edges when recipient evidence is unknown. The
+guard's edge explains that the expense rule takes precedence when its
+recipient and eligibility requirements match. Other eligible Inbox mail can
+reach the guard. Disabled or out-of-project expense rules do not preempt it.
+
+Workflow version 3 protects saved mail destinations from older full proposals.
+The model, schema, and workflow tests covered legacy handoffs and mixed
+declarations. The scheduler fixture verified identical email dispatch inputs
+with and without a declaration, plus recipient, enablement, and project scope
+precedence. The WebKit fixture exercised the shared editor, keyboard folder
+selection, add/change/remove, reload, and Workflow Apply in the branched graph
+at 900 × 620, 1100 × 700, 1720 × 1080, and 2200 × 700 at 100%, 140%, and 150% zoom.
+
+For review, check whether these route labels explain the restrictions and
+precedence, and whether the proposed mail destinations reflect the intended
+live workflows.

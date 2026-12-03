@@ -46,8 +46,8 @@ at most one commit entry. It accepts no branch, classification, or other hints.
 The commit declaration only adds potential graph routes. Saving it uses the
 same pending-event invalidation rules as other definition edits.
 
-Cerberus exports version 3 when a mail move exists, version 2 when the only
-declared effect is a commit, and version 1 when there are no declared effects.
+Cerberus exports version 3 when a mail move exists, version 2 when all
+declared effects are commits, and version 1 when there are no declared effects.
 Version 1 proposals cannot contain the field or replace a live configuration
 with declarations. To remove the last declaration, apply a version 2 proposal
 with the field omitted. The next export uses version 1. Older Cerberus workflow readers reject versions
