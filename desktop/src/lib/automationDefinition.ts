@@ -92,3 +92,11 @@ export function architectureReviewEnabled(job: SavedPrompt, repositoryId?: strin
 export function isArchitectureApprovalOutput(name: string) {
   return name === 'publish' || name === 'integrate' || name === 'architecture-local-approved';
 }
+
+export function usesLiveManualScope(job: Pick<SavedPrompt, 'trigger' | 'includeFutureRepositories'>) {
+  return job.trigger === 'manual' || !!job.includeFutureRepositories;
+}
+
+export function automationRequiresMailbox(job: SavedPrompt) {
+  return !!job.requiresMailbox || automationConditions(job).includes('feedback');
+}

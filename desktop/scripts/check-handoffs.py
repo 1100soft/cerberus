@@ -184,6 +184,31 @@ script = r"""
  }finally{Storage.prototype.setItem=originalSet;}
  module.acknowledgeAutomationError(failedJob.id);
  assert(!module.savedPrompts().find(job=>job.id===failedJob.id).errorUnread,'Retry did not acknowledge the error');
+ // Verify graph evidence against the normal scheduler runner's generated payload.
+ const {deriveAutomationTopology}=await import(apiPath.replace('/lib/api.ts','/lib/automationTopology.ts'));
+ const reviewJob={...base,id:'architecture-source',title:'Architecture source',kind:'shell',prompt:'Review fixture',
+   trigger:'commit',enabled:false,repositoryIds:['1','2'],architectureReview:true,architectureProjectIds:['1'],emitsHandoffs:['(publish)']};
+ const consumer={...base,id:'architecture-consumer',title:'Architecture consumer',kind:'shell',prompt:'Review follow-up',
+   trigger:'handoff',handoffName:'architecture-reviewed',repositoryIds:['1','2'],enabled:false};
+ module.savePrompt(reviewJob);module.savePrompt(consumer);
+ const emittedReviews=[];
+ let reviewedPaths=['src/main.ts'];
+ api.runAutomationShell=async()=>({result:'done',stdout:'done',stderr:''});
+ api.architectureApprovalRevision=async()=>({reviewedSha:'fixture-sha',localOnly:true});
+ api.inspectAutomationCommit=async()=>({paths:reviewedPaths});
+ api.publishHandoff=async(repo,name,_id,payload)=>{
+   if(name==='architecture-reviewed')emittedReviews.push({repo,payload:JSON.parse(payload)});
+   return true;
+ };
+ await module.runSavedPrompt(reviewJob.id,true,'1');
+ await module.runSavedPrompt(reviewJob.id,true,'2');
+ reviewedPaths=['AGENTS.md'];
+ await module.runSavedPrompt(reviewJob.id,true,'1');
+ assert(emittedReviews.length===1&&emittedReviews[0].repo==='1'&&!emittedReviews[0].payload.variables,'Generated review payload ignored project, commit paths or flag rules');
+ const projectOne=deriveAutomationTopology([reviewJob,consumer],repoList,'1',new Map());
+ const projectTwo=deriveAutomationTopology([reviewJob,consumer],repoList,'2',new Map());
+ const flagged=deriveAutomationTopology([reviewJob,{...consumer,handoffVariables:['approved']}],repoList,'1',new Map());
+ assert(projectOne.edges.length===1&&!projectTwo.edges.length&&!flagged.edges.length,'Review topology disagrees with the runner');
  window.__handoffCheck={passed:true,claims,finishes,calls:calls.length};
 })().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
 """

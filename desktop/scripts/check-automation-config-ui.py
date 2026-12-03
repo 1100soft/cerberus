@@ -16,7 +16,8 @@ script = r"""
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  let stage="load";
- const wait=async(fn)=>{for(let i=0;i<120;i++){if(fn())return;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200));};
+ const browserErrors=[];window.addEventListener('error',event=>browserErrors.push(event.error?.stack||event.message));
+ const wait=async(fn)=>{for(let i=0;i<120;i++){const result=fn();if(result)return result;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200)+' '+browserErrors.join(' | '));};
  const source=await(await fetch('/src/components/AutomationConfigDialog.tsx')).text();
  const lib=name=>source.match(new RegExp('from "([^"\\n]*/'+name+'\\.ts[^"\\n]*)"'))[1];
  const {api}=await import(lib('api'));const saved=await import(lib('savedPrompts'));
@@ -75,8 +76,123 @@ script = r"""
  assert(document.querySelector('[role="listbox"]'),'App-rendered dropdown missing at '+zoom);
  document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause(40);
  }
+ stage='render topology';
+ document.body.style.zoom='';
+ document.documentElement.style.setProperty('--ui-zoom','1');
+ const {SavedPromptsPanel}=await import('/src/components/SavedPromptsPanel.tsx');
+ const schedulerSource=await(await fetch(lib('savedPrompts'))).text();
+ const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
+ const repositories=[{id:'p1',displayName:'Fixture One',localPath:'/tmp/one'},{id:'p2',displayName:'Fixture Two',localPath:'/tmp/two'}];
+ const mailboxResolvers=new Map();
+ feedback.config=id=>new Promise(resolve=>mailboxResolvers.set(id,resolve));
+ const base={...existing,trigger:'commit',conditions:['commit'],commitBranch:'*',repositoryId:'p1',repositoryIds:['p1'],enabled:false};
+ saved.savePrompt({...base,id:'producer',title:'Producer',emitsHandoffs:['(review)']});
+ saved.savePrompt({...base,id:'consumer',title:'Consumer',trigger:'handoff',conditions:['handoff'],handoffName:'review'});
+ saved.savePrompt({...base,id:'other-project',title:'Other project',repositoryId:'p2',repositoryIds:['p2']});
+ saved.savePrompt({...base,id:'mailbox-job',title:'Manual mailbox',trigger:'manual',conditions:['manual'],requiresMailbox:true});
+ saved.savePrompt({...base,id:'manual-agent',title:'Manual agent',kind:'prompt',target:'new',trigger:'manual',conditions:['manual'],
+   accountsByRepository:{p1:{route:'profile',profile:{id:'fixture',label:'Fixture account',provider:'codex'}}}});
+ for(let i=0;i<24;i++)saved.savePrompt({...base,id:'large-'+i,title:'Large graph node '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-'+(i-1),emitsHandoffs:['output-'+i]});
+ const h=React.createElement;
+ let project;
+ const setProject=id=>{project=id;renderWorkspace();};
+ function renderWorkspace(){
+   root.render(h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
+     h(SavedPromptsPanel,{initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]})))));
+ }
+ renderWorkspace();
+ const graph=()=>mount.querySelector('.automation-graph-pane');
+ const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
+ const pick=()=>graph().querySelector('[aria-label="Graph project"]');
+ await wait(()=>graph()?.textContent.includes('Select a project to view'));
+ assert(mount.querySelector('[aria-label="Open Other project"]'),'Global list hidden without a project');
+ pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
+ document.querySelector('[role=option][data-value=p1]').click();
+ stage='wait for first project eligibility';
+ await wait(()=>node('producer')&&node('mailbox-job')&&mailboxResolvers.has('p1'));
+ assert(node('mailbox-job').textContent.includes('Checking'),'Pending eligibility was hidden');
+ assert(node('manual-agent'),'Manual agent’s project account was ignored');
+ await wait(()=>graph().querySelector('svg > path'));
+ assert(graph().textContent.includes('review → Consumer'),'Missing directed handoff evidence');
+ stage='switch projects with delayed checks';
+ await pause(80);
+ pick().focus();pick().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+ const projectMenu=await wait(()=>document.querySelector('[role=listbox]'));
+ projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
+ await wait(()=>projectMenu.querySelector('[data-value=p2].active'));
+ projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
+ await wait(()=>node('other-project')&&mailboxResolvers.has('p2'));
+ mailboxResolvers.get('p1')({enabled:true});
+ await pause(80);
+ assert(node('mailbox-job').textContent.includes('Checking')&&!node('producer'),'Previous project response contaminated current graph');
+ assert(!node('manual-agent'),'Manual agent appeared without a usable account');
+ mailboxResolvers.get('p2')({enabled:false});
+ await wait(()=>!node('mailbox-job'));
+ assert(mount.querySelector('[aria-label="Open Producer"]'),'Out-of-project item missing from global rows');
+ stage='edit graph and list';
+ pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
+ document.querySelector('[role=option][data-value=p1]').click();
+ await wait(()=>node('producer'));
+ const editName=async (opener,value)=>{
+   opener.focus();assert(document.activeElement===opener,'Edit control is not keyboard focusable');opener.click();
+   const input=await wait(()=>mount.querySelector('[aria-label="Automation name"]'));
+   Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,value);
+   input.dispatchEvent(new Event('input',{bubbles:true}));
+   await wait(()=>button('Update automation')&&!button('Update automation').disabled);
+   button('Update automation').click();
+   await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ };
+ await editName(node('producer'),'Graph edit');
+ assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Open Graph edit"]'),'Graph edit missed a pane');
+ await editName(mount.querySelector('[aria-label="Edit Graph edit"]'),'List edit');
+ assert(node('producer').textContent.includes('List edit'),'List edit missed graph');
+ current={schemaVersion:1,revision:'topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
+ draft=JSON.stringify({...current,automations:current.automations.map(row=>row.id==='producer'?{...row,title:'Workflow edit'}:row)});
+ mount.querySelector('[aria-label="Automation settings"]').click();
+ (await wait(()=>button('Configure workflows'))).click();
+ await wait(()=>mount.querySelector('.automation-config-dialog textarea')?.value.includes('Workflow edit'));
+ (await wait(()=>button('Validate')&&!button('Validate').disabled&&button('Validate'))).click();
+ (await wait(()=>button('Apply')&&!button('Apply').disabled&&button('Apply'))).click();
+ await wait(()=>node('producer').textContent.includes('Workflow edit')&&mount.querySelector('[aria-label="Open Workflow edit"]'));
+ const closeConfiguration=await wait(()=>{const close=mount.querySelector('[aria-label="Close workflow configuration"]');return close&&!close.disabled&&close;});
+ closeConfiguration.click();
+ await wait(()=>!mount.querySelector('.automation-config-dialog'));
+ assert(saved.savedPrompts().find(job=>job.id==='producer').emitsHandoffs[0]==='(review)','Editor or workflow apply changed the conditional output');
+ stage='topology viewport and dropdown';
+ for(const zoom of [1,1.4,1.5]){
+   document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause(100);
+   const main=mount.querySelector('main').getBoundingClientRect();
+   const list=mount.querySelector('.saved-prompt-list');
+   const scroll=graph().querySelector('.automation-graph-scroll');
+   for(const pane of [list,scroll]){
+     const rect=pane.getBoundingClientRect();
+     assert(rect.width>100&&rect.height>20&&rect.right<=innerWidth+2&&rect.bottom<=innerHeight+2,'Pane bounds at '+zoom+' '+JSON.stringify(rect.toJSON()));
+   }
+   const listBounds=mount.querySelector('.automation-list-pane').getBoundingClientRect();
+   const graphBounds=graph().getBoundingClientRect();
+   assert(listBounds.right<=graphBounds.left+1||listBounds.bottom<=graphBounds.top+1,'Pane tracks overlap at '+zoom);
+   const paneBottom=mount.querySelector('.automation-panes').getBoundingClientRect().bottom;
+   assert(innerHeight-paneBottom<90&&main.bottom>=paneBottom,'Panes do not fill the window at '+zoom);
+   assert(list.scrollHeight>list.clientHeight&&scroll.scrollWidth>scroll.clientWidth,'Large graph or list cannot scroll independently');
+   list.scrollTop=50;scroll.scrollLeft=50;
+   assert(list.scrollTop>0&&scroll.scrollLeft>0,'Scrolling did not stay inside the panes');
+   await pause(100);
+   stage='open graph dropdown at '+zoom;
+   pick().focus();
+   pick().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
+   await wait(()=>document.querySelector('[role=listbox]'));
+   const menu=document.querySelector('[role=listbox]').getBoundingClientRect();
+   assert(menu.left>=-1&&menu.top>=-1&&menu.right<=innerWidth+2&&menu.bottom<=innerHeight+2,'Graph project popup clipped');
+   stage='dismiss graph dropdown at '+zoom;
+   document.querySelector('[role=listbox]').dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));
+   await wait(()=>!document.querySelector('[role=listbox]'));
+   stage='outside dismissal at '+zoom;
+   pick().click();await wait(()=>document.querySelector('[role=listbox]'));
+   document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
+   await wait(()=>!document.querySelector('[role=listbox]'));
+ }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, stale eligibility, GUI/workflow edit parity, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()

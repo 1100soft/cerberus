@@ -1454,3 +1454,34 @@ input[type="number"] { text-align: right; }
   overflow-wrap: anywhere;
 }
 .chat-composer-actions > .conversation-usage { margin: 0 2px; }
+
+/* The shared shell sets the viewport bounds. Each topology pane owns its scroll. */
+.automation-page { max-width: none; grid-template-rows: minmax(0, 1fr); }
+.automation-page .saved-prompts { container: automation-workspace / inline-size; }
+.automation-panes { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; flex: 1; min-height: 0; min-width: 0; }
+.automation-list-pane, .automation-graph-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
+.automation-graph-pane { border: 1px solid var(--border-control); border-radius: 8px; }
+.automation-graph-pane > header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 8px 10px; }
+.automation-graph-pane h3 { margin: 0; font-size: .95rem; }
+.automation-graph-pane > header .app-select { max-width: 100%; }
+.automation-graph-pane > .panel-copy { padding: 0 10px; }
+.automation-list-pane > .automation-pair-warnings { flex: 0 1 auto; max-height: 30%; overflow: auto; }
+.automation-page .saved-prompt-list { gap: 0; padding: 2px; }
+.automation-page .saved-prompt-list .automation-definition-row { border: 0; border-bottom: 1px solid var(--border-control); border-radius: 0; padding: 6px 4px; gap: 4px 8px; align-items: center; }
+.automation-definition-row:hover { background: var(--surface-control); }
+.automation-definition-row .automation-context-runs { padding-top: 4px; }
+.automation-graph-scroll { overflow: auto; flex: 1; min-height: 0; min-width: 0; }
+.automation-graph-board { position: relative; display: flex; align-items: flex-start; gap: 42px; width: max-content; min-width: 100%; padding: 18px 28px; box-sizing: border-box; }
+.automation-graph-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--accent-codex); }
+.automation-graph-column { display: flex; flex-direction: column; gap: 20px; width: 180px; flex: none; }
+.automation-graph-node { position: relative; min-width: 0; overflow-wrap: anywhere; }
+.automation-graph-node > button { display: grid; gap: 4px; width: 100%; min-height: 44px; padding: 7px 9px; text-align: left; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); overflow-wrap: anywhere; }
+.automation-graph-node > button:hover { border-color: var(--accent-codex); }
+.automation-graph-node > .automation-graph-disabled { border-style: dashed; }
+.automation-graph-node small { display: block; color: var(--text-secondary); }
+.automation-graph-node details { margin-top: 3px; font-size: .8rem; }
+.automation-graph-node summary, .automation-pair-warnings summary { cursor: pointer; }
+.automation-graph-node ul { display: grid; gap: 5px; margin: 4px 0 0; padding-left: 18px; }
+@container automation-workspace (max-width: 700px) {
+  .automation-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; }
+}

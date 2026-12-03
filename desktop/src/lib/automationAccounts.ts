@@ -26,3 +26,16 @@ export function automationAccount(repository:Repository,provider:Provider,profil
     if(candidates.length===1)return {profile:candidates[0],route:'profile'};
   }
 }
+
+export function resolveAutomationRunAccount(
+  job: import('./savedPrompts').SavedPrompt, repositoryId: string, repository: Repository | undefined,
+  profiles: AgentProfile[], settings: AccountSettings, external: {identities: ExternalIdentity[]; settings: Settings}, identities: Identity[],
+): AutomationAccount | undefined {
+  const resolve = (provider: Provider) => repository && automationAccount(repository, provider, profiles, settings, external, identities);
+  const saved = job.accountsByRepository?.[repositoryId] || resolve(job.provider) ||
+    (job.profile && job.route ? {profile: job.profile, route: job.route} : undefined);
+  if (saved || (!job.architectureRole && !job.architectureReview)) return saved;
+  const assigned = (['codex', 'cursor', 'claude', 'copilot'] as const).map(resolve).find(Boolean);
+  const unassigned = profiles.filter(profile => !profile.disconnected && (profile.provider === 'codex' || profile.provider === 'cursor'));
+  return assigned || (unassigned.length === 1 ? {profile: unassigned[0], route: 'profile'} : undefined);
+}
