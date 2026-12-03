@@ -1,8 +1,8 @@
 import {feedback,type MailboxConfig,type MailFolder} from './feedback';
 export type FeedbackFolderRule={feedbackPath?:string[];feedbackFolder?:string};
 export type MailboxTree={id:string;label:string;config:MailboxConfig;nodes:MailFolder[];error?:string;unverified?:boolean};
-// Reserved internal path segment; IMAP folder names cannot contain NUL.
-export const mailboxFolderScope='\0mailbox';
+import {mailboxFolderScope} from './mailboxPath';
+export {mailboxFolderScope} from './mailboxPath';
 export const folderPathLabel=(parts:string[])=>parts.filter(part=>part!==mailboxFolderScope).join(' / ');
 export const folderKey=(parts:string[])=>['root',...(parts[0]===mailboxFolderScope?parts.slice(1):parts).map(encodeURIComponent)].join('/');
 export const folderParts=(key:string)=>key?[mailboxFolderScope,...key.split('/').slice(1).map(decodeURIComponent)]:[mailboxFolderScope];

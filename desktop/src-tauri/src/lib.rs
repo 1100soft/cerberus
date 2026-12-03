@@ -45,6 +45,7 @@ mod db;
 mod git;
 mod github;
 mod repository_creation;
+mod repository_folder_picker;
 mod github_credentials;
 mod branch_removal;
 mod branch_sync;
@@ -1666,6 +1667,7 @@ pub fn run() {
             github_organizations,
             github_ci_runs,
             github_repository_events,
+            repository_folder_picker::select_link_repository_folder,
             link_repository_folder,
             clone_github_repository,
             open_in_cursor,

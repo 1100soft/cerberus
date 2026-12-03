@@ -84,10 +84,21 @@ script = r"""
  const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
  const repositories=[{id:'p1',displayName:'Fixture One',localPath:'/tmp/one'},{id:'p2',displayName:'Fixture Two',localPath:'/tmp/two'}];
  const mailboxResolvers=new Map();
- feedback.config=id=>new Promise(resolve=>mailboxResolvers.set(id,resolve));
- const base={...existing,trigger:'commit',conditions:['commit'],commitBranch:'*',repositoryId:'p1',repositoryIds:['p1'],enabled:false};
+ const mailboxReads=new Map();
+ feedback.config=id=>new Promise((resolve,reject)=>{
+   mailboxReads.set(id,(mailboxReads.get(id)||0)+1);
+   mailboxResolvers.set(id,{resolve,reject});
+ });
+ const base={...existing,trigger:'commit',conditions:['commit'],commitBranch:'*',repositoryId:'p1',repositoryIds:['p1'],emailPriority:1,enabled:false};
  saved.savePrompt({...base,id:'producer',title:'Producer',emitsHandoffs:['(review)']});
- saved.savePrompt({...base,id:'consumer',title:'Consumer',trigger:'handoff',conditions:['handoff'],handoffName:'review'});
+ saved.savePrompt({...base,id:'consumer',title:'Consumer',trigger:'handoff',conditions:['handoff'],handoffName:'review',conditionSets:[['handoff'],['commit']],commitContent:'ordinary',commitBranch:'main'});
+ saved.savePrompt({...base,id:'consumer-and',title:'AND review',trigger:'handoff',conditions:['handoff','commit'],handoffName:'review',commitContent:'ordinary'});
+ saved.savePrompt({...base,id:'consumer-email',title:'Email alternative',trigger:'handoff',conditions:['handoff'],conditionSets:[['handoff'],['feedback']],handoffName:'review',feedbackPath:['Saved Inbox'],emailRecipient:'jobs@example.test'});
+ saved.savePrompt({...base,id:'email-source',title:'Email guard',trigger:'feedback',conditions:['feedback'],includeFutureRepositories:true,emitsHandoffs:['triage']});
+ saved.savePrompt({...base,id:'email-consumer',title:'Email triage',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,requiresMailbox:true,handoffName:'triage',handoffVariables:['screened']});
+ saved.savePrompt({...base,id:'plain-producer',title:'Plain producer',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,handoffName:'incoming',emitsHandoffs:['ordinary']});
+ saved.savePrompt({...base,id:'plain-consumer',title:'Plain consumer',trigger:'handoff',conditions:['handoff'],includeFutureRepositories:true,handoffName:'ordinary'});
+
  saved.savePrompt({...base,id:'other-project',title:'Other project',repositoryId:'p2',repositoryIds:['p2']});
  saved.savePrompt({...base,id:'mailbox-job',title:'Manual mailbox',trigger:'manual',conditions:['manual'],requiresMailbox:true});
  saved.savePrompt({...base,id:'manual-agent',title:'Manual agent',kind:'prompt',target:'new',trigger:'manual',conditions:['manual'],
@@ -103,6 +114,7 @@ script = r"""
  renderWorkspace();
  const graph=()=>mount.querySelector('.automation-graph-pane');
  const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
+ const routeText=(id,route)=>[...node(id).parentElement.querySelectorAll('li')].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
  const pick=()=>graph().querySelector('[aria-label="Graph project"]');
  await wait(()=>graph()?.textContent.includes('Select a project to view'));
  assert(mount.querySelector('[aria-label="Open Other project"]'),'Global list hidden without a project');
@@ -110,10 +122,15 @@ script = r"""
  document.querySelector('[role=option][data-value=p1]').click();
  stage='wait for first project eligibility';
  await wait(()=>node('producer')&&node('mailbox-job')&&mailboxResolvers.has('p1'));
+ assert(mailboxReads.get('p1')===1,'Multiple definitions caused repeated mailbox reads');
  assert(node('mailbox-job').textContent.includes('Checking'),'Pending eligibility was hidden');
  assert(node('manual-agent'),'Manual agent’s project account was ignored');
  await wait(()=>graph().querySelector('svg > path'));
- assert(graph().textContent.includes('review → Consumer'),'Missing directed handoff evidence');
+ assert(routeText('producer','review → Consumer').includes('branch main')&&!routeText('producer','review → Consumer').includes('ordinary commit'),'Handoff alternative showed the wrong commit evidence');
+ assert(routeText('producer','review → AND review').includes('ordinary commit'),'Composite handoff lost its commit requirement');
+ assert(!routeText('producer','review → Email alternative').includes('Saved Inbox')&&!routeText('producer','review → Email alternative').includes('jobs@example.test'),'Email alternative leaked filters onto a handoff');
+ assert(routeText('email-source','triage → Email triage').includes('Checking'),'Scheduled email route missing its pending status');
+
  stage='switch projects with delayed checks';
  await pause(80);
  pick().focus();pick().dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true}));
@@ -122,12 +139,36 @@ script = r"""
  await wait(()=>projectMenu.querySelector('[data-value=p2].active'));
  projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
  await wait(()=>node('other-project')&&mailboxResolvers.has('p2'));
- mailboxResolvers.get('p1')({enabled:true});
+ mailboxResolvers.get('p1').resolve({enabled:true});
  await pause(80);
  assert(node('mailbox-job').textContent.includes('Checking')&&!node('producer'),'Previous project response contaminated current graph');
  assert(!node('manual-agent'),'Manual agent appeared without a usable account');
- mailboxResolvers.get('p2')({enabled:false});
- await wait(()=>!node('mailbox-job'));
+ mailboxResolvers.get('p2').resolve({enabled:false});
+ await wait(()=>routeText('email-source','triage → Email triage').includes('Unavailable'));
+ assert(node('mailbox-job').textContent.includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
+ assert(node('email-source').parentElement.querySelector('summary').textContent.includes('mailbox limited'),'Blocked routes need a collapsed status');
+ assert(graph().querySelector('path[stroke-dasharray="1 4"]'),'Blocked connectors need a distinct pattern');
+ assert(!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
+ const refreshMailbox=async()=>{
+   const previous=mailboxResolvers.get('p2');
+   window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:'p2'}));
+   await wait(()=>mailboxResolvers.get('p2')!==previous);
+   return mailboxResolvers.get('p2');
+ };
+ const failedRead=await refreshMailbox();
+ failedRead.reject(Error('fixture offline'));
+ await wait(()=>routeText('email-source','triage → Email triage').includes('could not be checked'));
+ const superseded=await refreshMailbox();
+ const latest=await refreshMailbox();
+ latest.resolve({enabled:true});
+ await wait(()=>!routeText('email-source','triage → Email triage').includes('Checking'));
+ superseded.resolve({enabled:false});
+ await pause(100);
+ const available=routeText('email-source','triage → Email triage');
+ assert(available&&!available.includes('Unavailable')&&!available.includes('could not be checked'),'Newer mailbox configuration was superseded');
+ assert(node('email-source').parentElement.querySelector('summary').textContent.includes('uncertain'),'Unknown flags need a collapsed status');
+ assert(graph().querySelector('path[stroke-dasharray="6 3"]'),'Uncertain connectors need a distinct pattern');
+
  assert(mount.querySelector('[aria-label="Open Producer"]'),'Out-of-project item missing from global rows');
  stage='edit graph and list';
  pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
@@ -146,18 +187,115 @@ script = r"""
  assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Open Graph edit"]'),'Graph edit missed a pane');
  await editName(mount.querySelector('[aria-label="Edit Graph edit"]'),'List edit');
  assert(node('producer').textContent.includes('List edit'),'List edit missed graph');
- current={schemaVersion:1,revision:'topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
- draft=JSON.stringify({...current,automations:current.automations.map(row=>row.id==='producer'?{...row,title:'Workflow edit'}:row)});
- mount.querySelector('[aria-label="Automation settings"]').click();
- (await wait(()=>button('Configure workflows'))).click();
- await wait(()=>mount.querySelector('.automation-config-dialog textarea')?.value.includes('Workflow edit'));
- (await wait(()=>button('Validate')&&!button('Validate').disabled&&button('Validate'))).click();
- (await wait(()=>button('Apply')&&!button('Apply').disabled&&button('Apply'))).click();
- await wait(()=>node('producer').textContent.includes('Workflow edit')&&mount.querySelector('[aria-label="Open Workflow edit"]'));
- const closeConfiguration=await wait(()=>{const close=mount.querySelector('[aria-label="Close workflow configuration"]');return close&&!close.disabled&&close;});
- closeConfiguration.click();
- await wait(()=>!mount.querySelector('.automation-config-dialog'));
+ const setDeclaration=async(opener,enabled)=>{
+   opener.click();
+   const checkbox=await wait(()=>[...mount.querySelectorAll('.automation-emits label')].find(label=>label.textContent.trim()==='May commit')?.querySelector('input'));
+   if(checkbox.checked!==enabled)checkbox.click();
+   (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
+   await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ };
+ await setDeclaration(node('producer'),true);
+ const commitRoute=()=>routeText('producer','May commit → Consumer');
+ const graphEvidence=await wait(commitRoute);
+ assert(graphEvidence.includes('ordinary commit')&&graphEvidence.includes('output branch and commit classification unknown'),'Declared route lost its evidence');
+ const restartUrl=new URL(lib('savedPrompts'),location.href);
+ restartUrl.searchParams.set('commitDeclarationFixture','restart');
+ const reloaded=await import(restartUrl.href);
+ assert(reloaded.savedPrompts().find(job=>job.id==='producer')?.declaredOutputs?.[0]?.kind==='commit','Reload lost the declaration');
+ await setDeclaration(mount.querySelector('[aria-label="Edit List edit"]'),false);
+ await wait(()=>!commitRoute());
+ const applyWorkflowOutput=async(enabled)=>{
+   current={schemaVersion:enabled?1:2,revision:'topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
+   draft=JSON.stringify({...current,schemaVersion:2,automations:current.automations.map(row=>row.id==='producer'?
+     {...row,title:'Workflow edit',declaredOutputs:enabled?[{kind:'commit'}]:undefined}:row)});
+   mount.querySelector('[aria-label="Automation settings"]').click();
+   (await wait(()=>button('Configure workflows'))).click();
+   await wait(()=>mount.querySelector('.automation-config-dialog textarea')?.value.includes('Workflow edit'));
+   (await wait(()=>button('Validate')&&!button('Validate').disabled&&button('Validate'))).click();
+   (await wait(()=>button('Apply')&&!button('Apply').disabled&&button('Apply'))).click();
+   await wait(()=>mount.innerText.includes('Applied.'));
+   const close=await wait(()=>{const control=mount.querySelector('[aria-label="Close workflow configuration"]');return control&&!control.disabled&&control;});
+   close.click();
+   await wait(()=>!mount.querySelector('.automation-config-dialog'));
+ };
+ await applyWorkflowOutput(true);
+ assert(commitRoute()===graphEvidence,'Equivalent editor and workflow declarations produced different graph evidence');
+ await applyWorkflowOutput(false);
+ assert(!commitRoute()&&mount.querySelector('[aria-label="Open Workflow edit"]'),'Workflow removal did not update the graph and list');
  assert(saved.savedPrompts().find(job=>job.id==='producer').emitsHandoffs[0]==='(review)','Editor or workflow apply changed the conditional output');
+ // Simulate a workflow update while a previously opened editor changes only the title.
+ node('producer').click();
+ const staleEditor=await wait(()=>mount.querySelector('[aria-label="Automation name"]'));
+ saved.savePrompt({...saved.savedPrompts().find(job=>job.id==='producer'),declaredOutputs:[{kind:'commit'}]});
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(staleEditor,'Concurrent declaration');
+ staleEditor.dispatchEvent(new Event('input',{bubbles:true}));
+ (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
+ await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ assert(commitRoute(),'A stale editor stripped a concurrently saved declaration');
+ await setDeclaration(node('producer'),false);
+ stage='mail destination editor and workflow apply';
+ const mailboxPath='\0mailbox';
+ const mailOutput=folder=>({kind:'mail-move',destination:[mailboxPath,folder]});
+ feedback.config=async()=>({enabled:true,inbox:'INBOX'});
+ feedback.setup=async(id,setting,password,parent,name)=>{
+   assert(parent===undefined&&name===undefined,'Graph or editor tried to create a folder');
+   return ['INBOX','Support','Reports'].map(path=>({path,delimiter:id==='p2'?'.':'/',selectable:true}));
+ };
+ window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:'p1'}));
+ saved.savePrompt({...base,id:'mail-output',title:'Mail output',trigger:'interval',conditions:['interval']});
+ saved.savePrompt({...base,id:'mail-support',title:'Support',trigger:'feedback',conditions:['feedback'],emailPriority:2,enabled:true,feedbackPath:[mailboxPath,'Support']});
+ const mailExpense={...base,id:'mail-expense',title:'Expense',trigger:'feedback',conditions:['feedback'],emailPriority:1,enabled:false,emailRecipient:'expense@example.test',feedbackPath:[mailboxPath,'Support']};
+ saved.savePrompt(mailExpense);
+ saved.savePrompt({...base,id:'architect-group',title:'Architect source',declaredOutputs:[{kind:'commit'}]});
+ saved.savePrompt({...base,id:'architecture-review',title:'Architecture review',commitContent:'architecture',architectureProducerId:'architect-group'});
+ saved.savePrompt({...base,id:'mail-reports',title:'Reports',trigger:'feedback',conditions:['feedback'],feedbackPath:[mailboxPath,'Reports']});
+ const changeDestination=async(action,folder)=>{
+   await wait(()=>node('mail-output'));
+   node('mail-output').click();
+   (await wait(()=>[...mount.querySelectorAll('.automation-mail-outputs button')].find(button=>button.textContent===action))).click();
+   if(folder){
+     const pickFolder=await wait(()=>mount.querySelector(`[aria-label="Mail output destination"] [data-folder-path="root/${folder}"] .mail-folder-name`));
+     pickFolder.focus();
+     assert(document.activeElement===pickFolder,'Mailbox tree destination is not keyboard focusable');
+     pickFolder.click();
+   }
+   (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
+   await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ };
+ await changeDestination('Add mail destination','Support');
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
+ assert(!routeText('mail-output','May move mail to Support → Reports'),'Known folder mismatch produced an edge');
+ assert(!routeText('mail-output','May move mail to Support → Support').includes('takes precedence'),'Disabled mail rule preempted an eligible rule');
+ saved.savePrompt({...mailExpense,enabled:true});
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('Expense (priority 1) takes precedence for expense@example.test'));
+ assert(routeText('mail-output','May move mail to Support → Expense').includes('recipient unknown'),'Recipient-specific route was hidden');
+ assert(routeText('architect-group','May commit → Architecture review').includes('producer architect-group'),'Architecture producer restriction was not rendered');
+ await changeDestination('Change','Reports');
+ await wait(()=>routeText('mail-output','May move mail to Reports → Reports'));
+ const mailReloadUrl=new URL(restartUrl);
+ mailReloadUrl.searchParams.set('commitDeclarationFixture','mail-restart');
+ const mailReload=await import(mailReloadUrl.href);
+ assert(mailReload.savedPrompts().find(job=>job.id==='mail-output')?.declaredOutputs?.[0]?.destination[1]==='Reports','Reload lost the changed mail declaration');
+ await changeDestination('Remove');
+ assert(!routeText('mail-output','May move mail to Reports → Reports'),'Removing the mail declaration left a route');
+ const applyMail=async(adding)=>{
+   current={schemaVersion:adding?2:3,revision:'mail-topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
+   draft=JSON.stringify({...current,schemaVersion:3,automations:current.automations.map(row=>row.id==='mail-output'?
+     {...row,title:'Workflow mail output',declaredOutputs:adding?[mailOutput('Support')]:undefined}:row)});
+   mount.querySelector('[aria-label="Automation settings"]').click();
+   (await wait(()=>button('Configure workflows'))).click();
+   await wait(()=>mount.querySelector('.automation-config-dialog textarea')?.value.includes('Workflow mail output'));
+   (await wait(()=>button('Validate')&&!button('Validate').disabled&&button('Validate'))).click();
+   (await wait(()=>button('Apply')&&!button('Apply').disabled&&button('Apply'))).click();
+   await wait(()=>mount.innerText.includes('Applied.'));
+   const close=await wait(()=>{const control=mount.querySelector('[aria-label="Close workflow configuration"]');return control&&!control.disabled&&control;});
+   close.click();
+   await wait(()=>!mount.querySelector('.automation-config-dialog'));
+ };
+ await applyMail(true);
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
+ await applyMail(false);
+ assert(!routeText('mail-output','May move mail to Support → Support'),'Workflow removal left a mail edge');
  stage='topology viewport and dropdown';
  for(const zoom of [1,1.4,1.5]){
    document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause(100);
@@ -192,14 +330,14 @@ script = r"""
    await wait(()=>!document.querySelector('[role=listbox]'));
  }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, stale eligibility, GUI/workflow edit parity, internal scrolling, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()
 # Clipboard behavior is mocked before React mounts; never touch the host clipboard.
 manager=WebKit2.UserContentManager()
 manager.add_script(WebKit2.UserScript.new("let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
-view=WebKit2.WebView.new_with_user_content_manager(manager)
+view=WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral(), user_content_manager=manager)
 view.set_size_request(*(map(int,sys.argv[1:3]) if len(sys.argv)>2 else (900,620)))
 window.add(view)
 window.show_all()

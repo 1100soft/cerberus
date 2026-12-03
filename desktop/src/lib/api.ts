@@ -286,16 +286,13 @@ export const api = {
     const selected=await open({title,directory:false,multiple:false,...(extensions?.length?{filters:[{name:'Certificate files',extensions}]}:{})});
     return typeof selected==='string'?selected:null;
   },
-  async selectRepositoryDirectory(title = "Choose a folder"): Promise<string | null> {
+  async selectRepositoryDirectory(title = "Choose a folder", linkExisting = false): Promise<string | null> {
     if (!inTauri()) return window.prompt("Absolute path to a local Git repository");
     let defaultPath:string|undefined;
     try{defaultPath=localStorage.getItem('gitcerberus.lastRepositoryDirectory')||undefined;}catch{}
-    const selected = await open({
-      defaultPath,
-      directory: true,
-      multiple: false,
-      title
-    });
+    const selected = linkExisting
+      ? await invoke<string|null>('select_link_repository_folder',{title,defaultPath:defaultPath??null})
+      : await open({defaultPath, directory:true, multiple:false, title});
     if(typeof selected==='string'){try{localStorage.setItem('gitcerberus.lastRepositoryDirectory',selected);}catch{}return selected;}
     return null;
   },

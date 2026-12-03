@@ -35,6 +35,24 @@ project. Saving the declaration does not create a commit, send mail, publish a
 handoff, or change scheduling. Handoff outputs retain their existing runtime
 semantics.
 
+## Accepted graph presentation
+
+Selecting a row in the global automation list selects the automation. A
+separate Log action opens its log. The graph shows the selected automation's
+connected chains in the shared project, with the selection centered and
+highlighted. Upstream nodes sit above it and downstream nodes below it.
+Unconditional paths determine order where conditional routes form cycles.
+Where conditional routes leave order ambiguous, use a horizontal arrangement
+for small groups or a circular arrangement for larger groups. An unconditional
+loop is a configuration anomaly.
+
+Click a graph node to open its editor. Clicking an edge near its source opens
+that automation's matching output. Clicking near its destination opens the
+matching trigger and condition set. Hover highlights the node or the edge and
+the endpoint that would open. Tooltips identify the target. See the
+[presentation handoff](automation-topology-handoff.md#next-batch--focused-chain-presentation)
+for keyboard behavior and acceptance checks.
+
 ## Derivation requirements
 
 - Derive the graph for any known project from normalized saved definitions and
@@ -84,7 +102,7 @@ Potential outputs follow once the graph works with existing definitions.
    documentation together when the format ships.
 
 Connected components are a candidate for optional list grouping. Exact sort and
-group controls, storage shape, and graph layout remain open. Persisted named
+group controls, storage shape, and layout details remain open. Persisted named
 groups and direct edge rewiring are deferred.
 
 ## Verification before shipping

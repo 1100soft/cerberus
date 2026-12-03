@@ -45,3 +45,4 @@ lettre = "0.11"
 # back to select() and corrupts its stack for descriptors >= FD_SETSIZE.
 [target.'cfg(target_os = "linux")'.dependencies]
 dbus = "0.9"
+gtk = "0.18"

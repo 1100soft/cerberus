@@ -6,9 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology']){
+ for(const name of ['mailboxPath','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames)'/g,"from './$1.mjs'");
+ if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -27,6 +28,34 @@ try{
  assert.equal(run([...rows,added])[1].enabled,false);
  const bad=change=>{const a=structuredClone(rows);change(a);assert.throws(()=>run(a));};
  bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditionSets=[['manual'],['commit']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
+ const legacyOutputJob={...job,kind:'shell',emitsHandoffs:['(Review)']};
+ const legacyOutputDoc={...current,automations:exported([legacyOutputJob])};
+ const declared={kind:'commit'};
+ const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
+ const parseOutputs=(doc,prior=legacyOutputDoc,jobs=[legacyOutputJob])=>parse(JSON.stringify(doc),prior,jobs,['p1'],[profile]);
+ const [withOutput]=parseOutputs(version2);
+ assert.deepEqual(withOutput.emitsHandoffs,['(Review)']);
+ assert.deepEqual(exported([withOutput]),version2.automations);
+ assert.throws(()=>parseOutputs({...version2,schemaVersion:1}),/schemaVersion 2/);
+ assert.throws(()=>parseOutputs(legacyOutputDoc,version2,[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>parseOutputs({...version2,revision:'stale'},version2,[withOutput]),/revision/);
+ for(const value of [null,{},[declared,declared],[{kind:'email'}],[{kind:'commit',branch:'main'}]]){
+   assert.throws(()=>parseOutputs({...version2,automations:[{...version2.automations[0],declaredOutputs:value}]}),/declaredOutputs/);
+ }
+ assert.equal(parseOutputs({...legacyOutputDoc,schemaVersion:2},version2,[withOutput])[0].declaredOutputs,undefined);
+ assert.equal(parseOutputs({...version2,automations:[{...version2.automations[0],declaredOutputs:[]}]},version2,[withOutput])[0].declaredOutputs,undefined);
+ const request=(schemaVersion,before,after)=>JSON.stringify({schemaVersion,id:'output-fixture',apply:true,changes:[{id:before.id,before,after}]});
+ const patch=prepareSubmittedWorkflowUpdate(request(2,legacyOutputDoc.automations[0],version2.automations[0]),[legacyOutputJob]);
+ assert.deepEqual(parse(patch.proposal,patch.current,[legacyOutputJob],['p1'],[profile])[0].declaredOutputs,[declared]);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(1,version2.automations[0],legacyOutputDoc.automations[0]),[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(1,legacyOutputDoc.automations[0],{...legacyOutputDoc.automations[0],title:'Old client edit'}),[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(2,legacyOutputDoc.automations[0],{...legacyOutputDoc.automations[0],title:'Stale patch'}),[withOutput]),/changed since/);
+ const remove=prepareSubmittedWorkflowUpdate(request(2,version2.automations[0],legacyOutputDoc.automations[0]),[withOutput]);
+ assert.equal(parse(remove.proposal,remove.current,[withOutput],['p1'],[profile])[0].declaredOutputs,undefined);
+ const other={...job,id:'unrelated'};
+ const [untouched]=exported([other]);
+ const unrelated=prepareSubmittedWorkflowUpdate(request(1,untouched,{...untouched,title:'Edited by version 1'}),[withOutput,other]);
+ assert.deepEqual(parse(unrelated.proposal,unrelated.current,[withOutput,other],['p1'],[profile])[0].declaredOutputs,[declared]);
  const rules=await import(pathToFileURL(join(dir,'automationDefinition.mjs')));
  const {handoffPairWarnings}=await import(pathToFileURL(join(dir,'handoffNames.mjs')));
  for(const [kind,outputs] of [
@@ -74,10 +103,150 @@ try{
  assert.equal(constrained.compatibility,'uncertain');
  assert.deepEqual(constrained.input.conditions,['handoff','feedback']);
  assert.deepEqual(constrained.filters.feedbackPath,['Inbox']);
+ assert.equal(constrained.filters.commitBranch,undefined);
+ const reviewOr={...legacy,commitContent:'ordinary',commitBranch:'main',conditionSets:[['handoff'],['commit']]};
+ const reviewAnd={...reviewOr,id:'review-and',conditionSets:[['handoff','commit']]};
+ const emailOr={...filtered,id:'email-or',conditionSets:[['handoff'],['feedback']]};
+ const emailSource={...source,id:'guard',conditionSets:[['feedback']],emitsHandoffs:['(triage)']};
+ const emailConsumer={...legacy,id:'triage',requiresMailbox:true,handoffName:'triage',includeFutureRepositories:true};
+ const ungatedConsumer={...emailConsumer,id:'ungated',requiresMailbox:false};
+ const gatedConsumer={...legacy,id:'mail-consumer',requiresMailbox:true};
+ for(const [id,state] of [['p1','available'],['p2','unavailable'],['p1','failed'],['p1','checking']]){
+   const graph=deriveAutomationTopology([source,reviewOr,reviewAnd,emailOr,emailSource,emailConsumer,ungatedConsumer,gatedConsumer],projects,id,new Map(),state);
+   const edgeTo=id=>graph.edges.find(edge=>edge.to===id);
+   assert.equal(edgeTo('triage').mailbox,state);
+   assert.equal(edgeTo('ungated').mailbox,state,'Producer mailbox requirement must gate the route');
+   if(id==='p1'){
+     assert.equal(edgeTo('mail-consumer').mailbox,state,'Consumer mailbox requirement must gate the route');
+     assert.equal(edgeTo(reviewOr.id).mailbox,undefined,'Unrelated handoff must stay available');
+     assert.equal(edgeTo(reviewOr.id).filters.commitContent,undefined);
+     assert.equal(edgeTo(reviewOr.id).filters.commitBranch,'main');
+     assert.equal(edgeTo(reviewAnd.id).filters.commitContent,'ordinary');
+     assert.equal(edgeTo(emailOr.id).filters.feedbackPath,undefined);
+     assert.equal(edgeTo(emailOr.id).filters.emailRecipient,undefined);
+   }
+ }
  const reversed={...reviewed,conditionSets:[...reviewed.conditionSets].reverse()};
  const reordered=deriveAutomationTopology([source,reversed],projects,'p1',new Map());
  assert.deepEqual(reordered.edges.map(edge=>edge.id).sort(),first.edges.filter(edge=>edge.to==='reviewed').map(edge=>edge.id).sort());
  assert.deepEqual(first.edges.map(edge=>edge.id),graph('p1').edges.map(edge=>edge.id));
+ const ciFix={...source,id:'ci-fix',title:'CI fix',trigger:'ciFail',conditions:['ciFail'],declaredOutputs:[declared],emitsHandoffs:[]};
+ const architectReview={...reviewOr,id:'architect-review',commitContent:'architecture',conditionSets:[['commit','push']]};
+ const plainReview={...reviewOr,conditionSets:[['handoff'],['commit'],['commit','idleTime']]};
+ const outside={...architectReview,id:'outside',repositoryId:'p2',repositoryIds:['p2']};
+ const targets=[plainReview,architectReview,outside,source,reviewed];
+ const withoutCommit=deriveAutomationTopology(targets,projects,'p1',new Map());
+ const withCommit=deriveAutomationTopology([ciFix,...targets],projects,'p1',new Map());
+ const commitEdges=withCommit.edges.filter(edge=>edge.from===ciFix.id);
+ assert.equal(commitEdges.length,4);
+ assert(commitEdges.every(edge=>edge.trigger==='commit'&&edge.compatibility==='uncertain'&&edge.to!==outside.id));
+ assert.equal(commitEdges.filter(edge=>edge.to===plainReview.id).length,2);
+ assert.equal(commitEdges.find(edge=>edge.to===architectReview.id).filters.commitContent,'architecture');
+ assert.equal(commitEdges.find(edge=>edge.to===plainReview.id).filters.commitBranch,'main');
+ assert.deepEqual(withCommit.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id),withoutCommit.edges.map(edge=>edge.id));
+ assert.equal(deriveAutomationTopology([ciFix],projects,'p1',new Map()).nodes[0].outputs[0].matched,false);
+ assert.equal(deriveAutomationTopology([{...ciFix,declaredOutputs:undefined},...targets],projects,'p1',new Map()).edges.some(edge=>edge.trigger==='commit'),false);
+ const gatedReview={...architectReview,architectureProducerId:'project-architect'};
+ const gatedRepair={...gatedReview,id:'gated-repair',commitContent:'architectureInvalid'};
+ const architect={...ciFix,id:'project-architect'};
+ const repair={...ciFix,id:'repair',reuseSession:true,sessionGroup:architect.id};
+ const ungrouped={...repair,id:'no-session-reuse',reuseSession:false};
+ const provenance=deriveAutomationTopology([ciFix,architect,repair,ungrouped,gatedReview,gatedRepair,plainReview],projects,'p1',new Map());
+ for(const target of [gatedReview,gatedRepair]){
+   const edges=provenance.edges.filter(edge=>edge.to===target.id);
+   assert.deepEqual(edges.map(edge=>edge.from),[architect.id,repair.id]);
+   assert(edges.every(edge=>edge.filters.architectureProducerId===architect.id&&edge.compatibility==='uncertain'));
+ }
+ assert(provenance.edges.some(edge=>edge.from===ciFix.id&&edge.to===plainReview.id));
+ const mail=(...parts)=>({kind:'mail-move',destination:['\0mailbox',...parts]});
+ const mailDoc={...version2,schemaVersion:3,automations:[{...version2.automations[0],declaredOutputs:[declared,mail('INBOX'),mail('INBOX','Support')]}]};
+ const [withMail]=parseOutputs(mailDoc);
+ assert.deepEqual(exported([withMail]),mailDoc.automations);
+ assert.throws(()=>parseOutputs({...mailDoc,schemaVersion:2}),/schemaVersion 3/);
+ assert.throws(()=>parseOutputs(version2,mailDoc,[withMail]),/schemaVersion 3/);
+ for(const rejected of [[mail('INBOX'),mail('INBOX')],[mail()],[mail('bad\rname')],[{kind:'mail-move',destination:['legacy']}],[{...mail('INBOX'),recipient:'fixture@example.test'}]]){
+   assert.throws(()=>parseOutputs({...mailDoc,automations:[{...mailDoc.automations[0],declaredOutputs:rejected}]}),/declaredOutputs/);
+ }
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(2,mailDoc.automations[0],version2.automations[0]),[withMail]),/schemaVersion 3/);
+ const mailPatch=prepareSubmittedWorkflowUpdate(request(3,version2.automations[0],mailDoc.automations[0]),[withOutput]);
+ assert.deepEqual(parse(mailPatch.proposal,mailPatch.current,[withOutput],['p1'],[profile])[0].declaredOutputs,[declared,mail('INBOX'),mail('INBOX','Support')]);
+ const unrelatedV2=prepareSubmittedWorkflowUpdate(request(2,untouched,{...untouched,title:'Version 2 edit'}),[withMail,other]);
+ assert.deepEqual(parse(unrelatedV2.proposal,unrelatedV2.current,[withMail,other],['p1'],[profile])[0].declaredOutputs,withMail.declaredOutputs);
+
+ const mover={...ciFix,id:'mover',declaredOutputs:[mail('INBOX'),mail('INBOX','Support'),mail('Missing')]};
+ const inboxGuard={...job,id:'guard-mail',title:'Inbox guard',trigger:'feedback',conditions:['feedback'],emailPriority:2,feedbackPath:mail('INBOX').destination};
+ const expenseRule={...inboxGuard,id:'expense-mail',title:'Expense',emailPriority:1,emailRecipient:'expense@example.test'};
+ const legacyRelative={...inboxGuard,id:'support-mail',title:'Support',feedbackPath:['Support']};
+ const legacyAbsolute={...legacyRelative,id:'absolute-mail',feedbackPath:undefined,feedbackFolder:'INBOX.Support'};
+ const scopedOut={...expenseRule,id:'outside-mail',repositoryIds:['p2']};
+ const pathFacts={config:{enabled:true,inbox:'INBOX'},nodes:['INBOX','INBOX.Support'].map(path=>({path,delimiter:'.',selectable:true}))};
+ const mailGraph=(expense=expenseRule,mailbox='available',folders=pathFacts)=>deriveAutomationTopology(
+   [mover,inboxGuard,expense,legacyRelative,legacyAbsolute,scopedOut],projects,'p1',new Map(),mailbox,folders);
+ const mailRoutes=mailGraph();
+ assert.deepEqual(mailRoutes.edges.map(edge=>edge.to),['guard-mail','expense-mail','support-mail','absolute-mail']);
+ assert.equal(mailRoutes.edges[0].precedence[0].recipient,expenseRule.emailRecipient);
+ assert.equal(mailRoutes.edges[0].precedence[0].phase,'poll');
+ assert(mailRoutes.edges.every(edge=>edge.folderMatch==='matched'&&edge.compatibility==='uncertain'));
+ assert.equal(mailRoutes.nodes.find(node=>node.id===mover.id).outputs[2].folderMatch,'missing');
+ assert.equal(mailGraph({...expenseRule,enabled:false}).edges[0].precedence.length,0);
+ assert.equal(mailGraph(expenseRule,'unavailable').edges[0].precedence.length,0);
+ const compositeMail=mailGraph({...expenseRule,conditionSets:[['feedback','idleTime']]});
+ assert.equal(compositeMail.edges[0].precedence[0].phase,'dispatch');
+ const pendingMail=mailGraph(expenseRule,'available',null);
+ assert(pendingMail.edges.every(edge=>edge.folderMatch==='unresolved'&&!edge.precedence.length));
+ const liveRoot=process.argv[2];
+ if(liveRoot){
+   const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);
+   const liveCatalog=(await readJson('automation-config/catalog.json')).projects.map(project=>({...project,localPath:project.path}));
+   const liveDefinitions=(await readJson('automation-config/current.json')).automations.map(row=>({
+     ...row,trigger:row.conditionSets?.[0]?.[0]||row.conditions?.[0],repositoryId:row.repositoryIds?.[0]||'',
+   }));
+   const reviewedProjects=new Set(['Cerberus','Mountlet','Floating Desktop','1100','InDEx','CI']);
+   const reports=[];
+   for(const project of liveCatalog.filter(item=>reviewedProjects.has(item.name))){
+     let mailbox='unavailable', config;
+     try{config=await readJson(`feedback-mailboxes/${project.id}.json`);mailbox=config?.enabled?'available':'unavailable';}
+     catch(error){if(error.code!=='ENOENT')mailbox='failed';}
+     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,new Map(),mailbox);
+     const titles=new Map(live.nodes.map(node=>[node.id,node.title]));
+     const route=(from,to)=>live.edges.filter(edge=>titles.get(edge.from)===from&&titles.get(edge.to)===to);
+     const triage=route('Email injection guard','Email triage');
+     assert(triage.length&&triage.every(edge=>edge.mailbox===mailbox));
+     assert(triage.some(edge=>edge.compatibility==='uncertain'));
+     const review=live.edges.filter(edge=>edge.trigger==='handoff'&&titles.get(edge.to)==='Review');
+     assert(review.length&&review.every(edge=>!edge.filters.commitContent));
+     assert.equal(route('Review','Architect').length,3);
+     if(project.name==='Mountlet'){
+       assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
+     }
+     const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
+     assert(ciFix,'CI fix is missing from the reviewed export');
+     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,new Map(),mailbox);
+     const ciReview=proposed.edges.find(edge=>edge.from===ciFix.id&&titles.get(edge.to)==='Review'&&edge.trigger==='commit');
+     assert(ciReview?.filters.commitContent==='ordinary'&&ciReview.compatibility==='uncertain');
+     if(ciFix.declaredOutputs?.length)assert(live.edges.some(edge=>edge.id===ciReview.id),'Saved CI fix declaration must produce the Review edge without overrides');
+     assert.deepEqual(proposed.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id),live.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id));
+     assert(!proposed.edges.some(edge=>edge.from===ciFix.id&&edge.trigger==='commit'&&['Architect review','Architect repair'].includes(titles.get(edge.to))));
+     assert(route('Architect repair','Architect review').some(edge=>edge.trigger==='commit'&&edge.filters.architectureProducerId==='project-architect'));
+     if(project.name==='1100'&&config?.enabled){
+       const destinations=[mail('INBOX'),...liveDefinitions.filter(job=>job.title.startsWith('Email')&&job.feedbackPath?.[1]==='Folders')
+         .map(job=>mail(...job.feedbackPath.slice(1)))];
+       const unique=[...new Map(destinations.map(output=>[JSON.stringify(output),output])).values()];
+       const nodes=['INBOX','Folders',...unique.map(output=>output.destination.slice(1).join('/'))]
+         .map(path=>({path,delimiter:'/',selectable:path!=='Folders'}));
+       const sample=deriveAutomationTopology(liveDefinitions.map(job=>job.title==='Email triage'?{...job,declaredOutputs:unique}:job),
+         liveCatalog,project.id,new Map(),mailbox,{config,nodes});
+       const triageId=liveDefinitions.find(job=>job.title==='Email triage').id;
+       const moves=sample.edges.filter(edge=>edge.from===triageId&&edge.trigger==='feedback');
+       assert(moves.some(edge=>titles.get(edge.to)==='Email support'));
+       const guard=moves.find(edge=>titles.get(edge.to)==='Email injection guard');
+       assert(guard.precedence.some(rule=>rule.title==='Email expense'&&rule.recipient));
+       assert(moves.some(edge=>titles.get(edge.to)==='Email expense'));
+     }
+     reports.push({project:project.name,mailbox,emailRoute:triage[0].mailbox,architectRoutes:route('Review','Architect').length,ciFixToReview:ciReview.compatibility});
+   }
+   console.log(JSON.stringify(reports));
+ }
  const normalized=run([{...added,conditions:['handoff'],conditionSets:[['handoff','idleTime'],['commit']],handoffName:' Review ',emitsHandoffs:[' (Another) ']}])[0];
  assert.equal(normalized.handoffName,'review');
  assert.deepEqual(normalized.emitsHandoffs,['(another)']);
