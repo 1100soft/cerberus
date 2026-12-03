@@ -1489,3 +1489,6 @@ input[type="number"] { text-align: right; }
 .automation-route-count { display: inline-block; margin-inline-start: 5px; padding: 0 4px; border: 1px solid var(--border-control); border-radius: 4px; }
 .automation-route-count.blocked { border-style: dotted; }
 .automation-route-count.uncertain { border-style: dashed; }
+.automation-mail-outputs { flex: 1 1 100%; min-width: 0; display: grid; gap: 5px; justify-items: start; }
+.automation-mail-output { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
+.automation-mail-outputs > section { width: 100%; min-width: 0; }

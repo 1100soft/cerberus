@@ -233,6 +233,69 @@ script = r"""
  await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  assert(commitRoute(),'A stale editor stripped a concurrently saved declaration');
  await setDeclaration(node('producer'),false);
+ stage='mail destination editor and workflow apply';
+ const mailboxPath='\0mailbox';
+ const mailOutput=folder=>({kind:'mail-move',destination:[mailboxPath,folder]});
+ feedback.config=async()=>({enabled:true,inbox:'INBOX'});
+ feedback.setup=async(id,setting,password,parent,name)=>{
+   assert(parent===undefined&&name===undefined,'Graph or editor tried to create a folder');
+   return ['INBOX','Support','Reports'].map(path=>({path,delimiter:id==='p2'?'.':'/',selectable:true}));
+ };
+ window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:'p1'}));
+ saved.savePrompt({...base,id:'mail-output',title:'Mail output',trigger:'interval',conditions:['interval']});
+ saved.savePrompt({...base,id:'mail-support',title:'Support',trigger:'feedback',conditions:['feedback'],emailPriority:2,enabled:true,feedbackPath:[mailboxPath,'Support']});
+ const mailExpense={...base,id:'mail-expense',title:'Expense',trigger:'feedback',conditions:['feedback'],emailPriority:1,enabled:false,emailRecipient:'expense@example.test',feedbackPath:[mailboxPath,'Support']};
+ saved.savePrompt(mailExpense);
+ saved.savePrompt({...base,id:'architect-group',title:'Architect source',declaredOutputs:[{kind:'commit'}]});
+ saved.savePrompt({...base,id:'architecture-review',title:'Architecture review',commitContent:'architecture',architectureProducerId:'architect-group'});
+ saved.savePrompt({...base,id:'mail-reports',title:'Reports',trigger:'feedback',conditions:['feedback'],feedbackPath:[mailboxPath,'Reports']});
+ const changeDestination=async(action,folder)=>{
+   await wait(()=>node('mail-output'));
+   node('mail-output').click();
+   (await wait(()=>[...mount.querySelectorAll('.automation-mail-outputs button')].find(button=>button.textContent===action))).click();
+   if(folder){
+     const pickFolder=await wait(()=>mount.querySelector(`[aria-label="Mail output destination"] [data-folder-path="root/${folder}"] .mail-folder-name`));
+     pickFolder.focus();
+     assert(document.activeElement===pickFolder,'Mailbox tree destination is not keyboard focusable');
+     pickFolder.click();
+   }
+   (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
+   await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ };
+ await changeDestination('Add mail destination','Support');
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
+ assert(!routeText('mail-output','May move mail to Support → Reports'),'Known folder mismatch produced an edge');
+ assert(!routeText('mail-output','May move mail to Support → Support').includes('takes precedence'),'Disabled mail rule preempted an eligible rule');
+ saved.savePrompt({...mailExpense,enabled:true});
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('Expense (priority 1) takes precedence for expense@example.test'));
+ assert(routeText('mail-output','May move mail to Support → Expense').includes('recipient unknown'),'Recipient-specific route was hidden');
+ assert(routeText('architect-group','May commit → Architecture review').includes('producer architect-group'),'Architecture producer restriction was not rendered');
+ await changeDestination('Change','Reports');
+ await wait(()=>routeText('mail-output','May move mail to Reports → Reports'));
+ const mailReloadUrl=new URL(restartUrl);
+ mailReloadUrl.searchParams.set('commitDeclarationFixture','mail-restart');
+ const mailReload=await import(mailReloadUrl.href);
+ assert(mailReload.savedPrompts().find(job=>job.id==='mail-output')?.declaredOutputs?.[0]?.destination[1]==='Reports','Reload lost the changed mail declaration');
+ await changeDestination('Remove');
+ assert(!routeText('mail-output','May move mail to Reports → Reports'),'Removing the mail declaration left a route');
+ const applyMail=async(adding)=>{
+   current={schemaVersion:adding?2:3,revision:'mail-topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
+   draft=JSON.stringify({...current,schemaVersion:3,automations:current.automations.map(row=>row.id==='mail-output'?
+     {...row,title:'Workflow mail output',declaredOutputs:adding?[mailOutput('Support')]:undefined}:row)});
+   mount.querySelector('[aria-label="Automation settings"]').click();
+   (await wait(()=>button('Configure workflows'))).click();
+   await wait(()=>mount.querySelector('.automation-config-dialog textarea')?.value.includes('Workflow mail output'));
+   (await wait(()=>button('Validate')&&!button('Validate').disabled&&button('Validate'))).click();
+   (await wait(()=>button('Apply')&&!button('Apply').disabled&&button('Apply'))).click();
+   await wait(()=>mount.innerText.includes('Applied.'));
+   const close=await wait(()=>{const control=mount.querySelector('[aria-label="Close workflow configuration"]');return control&&!control.disabled&&control;});
+   close.click();
+   await wait(()=>!mount.querySelector('.automation-config-dialog'));
+ };
+ await applyMail(true);
+ await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
+ await applyMail(false);
+ assert(!routeText('mail-output','May move mail to Support → Support'),'Workflow removal left a mail edge');
  stage='topology viewport and dropdown';
  for(const zoom of [1,1.4,1.5]){
    document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause(100);
@@ -267,7 +330,7 @@ script = r"""
    await wait(()=>!document.querySelector('[role=listbox]'));
  }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow declaration parity and reload, internal scrolling, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()

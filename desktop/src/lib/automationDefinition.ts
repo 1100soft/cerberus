@@ -1,3 +1,4 @@
+import {mailboxFolderScope} from './mailboxPath';
 import type { SavedPrompt, Trigger } from './savedPrompts';
 import type { Repository } from '../types';
 
@@ -101,12 +102,33 @@ export function automationRequiresMailbox(job: SavedPrompt) {
   return !!job.requiresMailbox || automationConditions(job).includes('feedback');
 }
 
-export type DeclaredOutput = {kind: 'commit'};
+export function matchesArchitectureProducer(job: Pick<SavedPrompt, 'id' | 'reuseSession' | 'sessionGroup'>, producer: string) {
+  return job.id === producer || !!job.reuseSession && job.sessionGroup === producer;
+}
+
+export type MailMoveOutput = {kind: 'mail-move'; destination: string[]};
+export type DeclaredOutput = {kind: 'commit'} | MailMoveOutput;
 
 export function validDeclaredOutputs(value: unknown): value is DeclaredOutput[] {
-  return Array.isArray(value) && value.length <= 1 && value.every(entry =>
-    entry !== null && typeof entry === 'object' && !Array.isArray(entry) &&
-    Object.keys(entry).length === 1 && Object.hasOwn(entry, 'kind') && entry.kind === 'commit');
+  if (!Array.isArray(value)) return false;
+  const seen = new Set<string>();
+  for (const entry of value) {
+    if (!entry || typeof entry !== 'object' || Array.isArray(entry) || !Object.hasOwn(entry, 'kind')) return false;
+    const keys = Object.keys(entry);
+    if (entry.kind === 'commit') {
+      if (keys.length !== 1 || seen.has('commit')) return false;
+      seen.add('commit');
+    } else if (entry.kind === 'mail-move') {
+      const path = entry.destination;
+      if (keys.length !== 2 || !Object.hasOwn(entry, 'destination') || !Array.isArray(path) ||
+          path[0] !== mailboxFolderScope || path.length < 2 ||
+          !path.slice(1).every(part => typeof part === 'string' && !!part.trim() && !/[\r\n\0]/.test(part))) return false;
+      const key = JSON.stringify(path);
+      if (seen.has(key)) return false;
+      seen.add(key);
+    } else return false;
+  }
+  return true;
 }
 
 export function matchingConditionSets(job: SavedPrompt, trigger: Trigger) {

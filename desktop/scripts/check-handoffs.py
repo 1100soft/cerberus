@@ -147,6 +147,68 @@ script = r"""
  await wait(()=>completed.length===2);
  assert(JSON.stringify(completed[0])===JSON.stringify(completed[1]),'A declaration changed the dispatched event context');
  module.removePrompt(eventJob.id);
+ // A mail-move declaration does not change poll, acknowledgement, or dispatch inputs.
+ const schedulerSource=await(await fetch(apiPath.replace('/lib/api.ts','/lib/savedPrompts.ts'))).text();
+ const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
+ const oldConfig=feedback.config,oldRequest=feedback.request,oldRepositories=api.repositories;
+ const mailJob={...base,id:'mail-declaration-fixture',title:'Mail fixture',kind:'notification',prompt:'Process fixture',
+   trigger:'feedback',feedbackSince:1};
+ const received=[];
+ const sample={folder:'INBOX',uid:77,validity:1,messageId:'mail-fixture',recipients:['to@example.test']};
+ const mailboxCalls=[];
+ let newMessage=false;
+ try{
+   api.repositories=async()=>repoList;
+   feedback.config=async()=>({enabled:true,inbox:'INBOX'});
+   feedback.request=async(_repo,request)=>{
+     mailboxCalls.push(request.action);
+     if(request.action==='poll'&&newMessage){newMessage=false;return [sample];}
+     return [];
+   };
+   api.writeAutomationLog=async log=>{
+     if(log.automationId===mailJob.id&&log.status==='completed')received.push(log.feedback);
+     return originalLog(log);
+   };
+   for(const declaredOutputs of [undefined,[{kind:'mail-move',destination:['\0mailbox','Support']}]]) {
+     newMessage=true;
+     module.savePrompt({...mailJob,declaredOutputs});
+     await module.pollFeedback();
+     const expected=declaredOutputs?2:1;
+     await wait(()=>received.length===expected&&!module.currentAutomationRuns().some(run=>run.automationId===mailJob.id));
+   }
+   assert(JSON.stringify(received[0])===JSON.stringify(received[1]),'Mail declaration altered the dispatched message');
+   assert(mailboxCalls.filter(action=>action==='ack').length===2&&mailboxCalls.every(action=>['poll','ack'].includes(action)),'Mail declaration changed mailbox side effects');
+   module.removePrompt(mailJob.id);
+   const guard={...mailJob,id:'mail-guard-fixture',emailPriority:2};
+   const expense={...mailJob,id:'mail-expense-fixture',emailPriority:1,emailRecipient:'to@example.test'};
+   const observed=[];
+   api.writeAutomationLog=async log=>{
+     if([guard.id,expense.id].includes(log.automationId)&&log.status==='completed')observed.push(log.automationId);
+     return originalLog(log);
+   };
+   for(const [expenseState,recipient,expected] of [
+     [{enabled:true},'to@example.test',expense.id],
+     [{enabled:true},'other@example.test',guard.id],
+     [{enabled:false},'to@example.test',guard.id],
+     [{enabled:true,repositoryIds:['2'],repositoryId:'2'},'to@example.test',guard.id],
+   ]){
+     const nextIndex=observed.length+1;
+     const delivered=new Set();
+     feedback.request=async(repo,request)=>{
+       if(repo!=='1'||request.action!=='poll'||delivered.has(request.subscription))return [];
+       delivered.add(request.subscription);
+       return [{...sample,uid:80+nextIndex,recipients:[recipient]}];
+     };
+     module.savePrompt(guard);module.savePrompt({...expense,...expenseState});
+     await module.pollFeedback();
+     await wait(()=>observed.length>=nextIndex&&!module.currentAutomationRuns().some(run=>[guard.id,expense.id].includes(run.automationId)));
+     assert(observed.length===nextIndex&&observed.at(-1)===expected,'Unexpected email precedence with disabled, scoped, or recipient-specific rule');
+   }
+   module.removePrompt(guard.id);module.removePrompt(expense.id);
+ }finally{
+   module.removePrompt(mailJob.id);
+   api.repositories=oldRepositories;feedback.config=oldConfig;feedback.request=oldRequest;
+ }
  // A publication made outside Cerberus has no in-app wakeup. Drive the periodic
  // reconciliation callback with the document hidden and check it consumes once.
  module.savePrompt({...base,id:'reconcile-hidden',title:'Hidden reconciliation',kind:'notification',prompt:'Caught up',trigger:'handoff',handoffName:'hidden'});

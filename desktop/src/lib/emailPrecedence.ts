@@ -59,3 +59,13 @@ export function triggerPriorityGroup(job: SavedPrompt, jobs: SavedPrompt[]) {
   }
   return group;
 }
+
+export const higherEmailPriority = (candidate: SavedPrompt, current: SavedPrompt) =>
+  (candidate.emailPriority ?? Infinity) < (current.emailPriority ?? Infinity);
+
+export const preemptsEmailAtPoll = (candidate: SavedPrompt, current: SavedPrompt) =>
+  higherEmailPriority(candidate, current) &&
+  automationConditionSets(candidate).some(set => set.length === 1 && set[0] === 'feedback');
+
+export const preemptsSharedTrigger = (candidate: SavedPrompt, current: SavedPrompt) =>
+  (candidate.emailPriority ?? 1) < (current.emailPriority ?? 1);

@@ -1,8 +1,9 @@
+import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyNode } from '../lib/automationTopology';
+import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyNode, type TopologyFolders } from '../lib/automationTopology';
 import { automationRequiresMailbox } from '../lib/automationDefinition';
 import { resolveAutomationRunAccount } from '../lib/automationAccounts';
-import { projectMailboxEnabled, type SavedPrompt } from '../lib/savedPrompts';
+import { type SavedPrompt } from '../lib/savedPrompts';
 import type { Repository } from '../types';
 
 type AccountInputs = Parameters<typeof resolveAutomationRunAccount> extends [unknown, unknown, unknown, ...infer Inputs] ? Inputs : never;
@@ -14,9 +15,9 @@ type Props = {
   edit: (id: string) => void;
 };
 
-function useProjectMailbox(projectId: string | undefined, relevant: boolean): MailboxAvailability {
+function useProjectMailbox(projectId: string | undefined, relevant: boolean, needsFolders: boolean): {status: MailboxAvailability; folders?: TopologyFolders} {
   const [version, setVersion] = useState(0);
-  const [mailbox, setMailbox] = useState<{projectId: string; version: number; status: MailboxAvailability}>();
+  const [mailbox, setMailbox] = useState<{projectId: string; version: number; status: MailboxAvailability; folders?: TopologyFolders}>();
   useEffect(() => {
     const changed = (event: Event) => {
       const affected = (event as CustomEvent<string>).detail;
@@ -28,16 +29,26 @@ function useProjectMailbox(projectId: string | undefined, relevant: boolean): Ma
   useEffect(() => {
     if (!projectId || !relevant) return;
     let live = true;
-    const publish = (status: MailboxAvailability) => {
-      if (live) setMailbox({projectId, version, status});
+    const publish = (status: MailboxAvailability, folders?: TopologyFolders) => {
+      if (live) setMailbox({projectId, version, status, folders});
     };
-    void projectMailboxEnabled(projectId).then(
-      enabled => publish(enabled ? 'available' : 'unavailable'),
-      () => publish('failed'),
-    );
+    void feedback.config(projectId).then(async config => {
+      if (!live) return;
+      if (!config?.enabled) { publish('unavailable'); return; }
+      publish('available');
+      if (needsFolders) {
+        try {
+          const nodes = await feedback.setup(projectId, config);
+          publish('available', {config, nodes});
+        } catch {
+          // Keep the enabled mailbox fact. Folder compatibility remains unresolved.
+        }
+      }
+    }, () => publish('failed'));
     return () => { live = false; };
-  }, [projectId, version, relevant]);
-  return mailbox && mailbox.projectId === projectId && mailbox.version === version ? mailbox.status : 'checking';
+  }, [projectId, version, relevant, needsFolders]);
+  return mailbox && mailbox.projectId === projectId && mailbox.version === version ?
+    mailbox : {status: 'checking' as const};
 }
 
 const mailboxLabel: Record<Exclude<MailboxAvailability, 'available'>, string> = {
@@ -87,7 +98,13 @@ function edgeContext(edge: TopologyEdge) {
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
   const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
   const approval = output.approvalOutput ? ` · ${output.approvalOutput} approval of a commit outside architecture-only paths` : '';
-  return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${edge.trigger === 'commit' ? ' · output branch and commit classification unknown' : edge.compatibility === 'uncertain' ? ' · output flags unknown' : ''}`;
+  const producer = edge.trigger === 'commit' && filters.architectureProducerId ?
+    ` · producer ${filters.architectureProducerId} · changed paths and Git checks unknown` : '';
+  const uncertainty = edge.trigger === 'feedback' ?
+    ` · recipient unknown${edge.folderMatch === 'unresolved' ? ' · folder match unresolved' : ''}` :
+    edge.trigger === 'commit' ? ' · output branch and commit classification unknown' :
+    edge.compatibility === 'uncertain' ? ' · output flags unknown' : '';
+  return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${producer}${uncertainty}`;
 }
 
 function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.RefObject<HTMLDivElement>}) {
@@ -147,12 +164,12 @@ export function AutomationTopology(props: Props) {
       resolveAutomationRunAccount(job, project.id, project, ...props.accounts));
     facts.set(job.id, job.handoffOnly || !account ? 'ineligible' : 'eligible');
   }
-  const relevant = !!project && jobs.some(job => automationRequiresMailbox(job) &&
-    facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project));
-  const mailbox = useProjectMailbox(project?.id, relevant);
+  const scoped = project ? jobs.filter(job => facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project)) : [];
+  const needsFolders = scoped.some(job => job.declaredOutputs?.some(output => output.kind === 'mail-move'));
+  const {status: mailbox, folders} = useProjectMailbox(project?.id, needsFolders || scoped.some(automationRequiresMailbox), needsFolders);
   const factKey = JSON.stringify([...facts]);
-  const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox),
-    [jobs, repositories, project?.id, factKey, mailbox]);
+  const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox, folders),
+    [jobs, repositories, project?.id, factKey, mailbox, folders]);
   const columns = useMemo(() => graphColumns(graph.nodes, graph.edges), [graph]);
   const board = useRef<HTMLDivElement>(null);
   const names = new Map(graph.nodes.map(node => [node.id, node.title]));
@@ -184,13 +201,14 @@ export function AutomationTopology(props: Props) {
               {node.mailbox && node.mailbox !== 'available' && <small role="status">{mailboxLabel[node.mailbox]}</small>}
             </button>
             {(routes.length > 0 || node.outputs.length > 0) && <details>
-              <summary>{node.outputs.some(output=>output.kind==='commit') ? 'Outputs · May commit' : 'Outputs'}{counts.blocked > 0 && <span className="automation-route-count blocked">{counts.blocked} mailbox limited</span>}{counts.unknown > 0 && <span className="automation-route-count uncertain">{counts.unknown} uncertain</span>}</summary>
+              <summary>Outputs{node.outputs.some(output=>output.kind==='commit') && ' · May commit'}{node.outputs.some(output=>output.kind==='mail-move') && ' · Mail moves'}{counts.blocked > 0 && <span className="automation-route-count blocked">{counts.blocked} mailbox limited</span>}{counts.unknown > 0 && <span className="automation-route-count uncertain">{counts.unknown} uncertain</span>}</summary>
               <ul>
                 {routes.map(edge => <li key={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
                   <small>{edge.output.conditional ? 'Conditional · ' : ''}{edgeContext(edge)}</small>
-                  {edge.mailbox && edge.mailbox !== 'available' && <small>{mailboxLabel[edge.mailbox]}</small>}</li>)}
+                  {edge.mailbox && edge.mailbox !== 'available' && <small>{mailboxLabel[edge.mailbox]}</small>}
+                  {edge.precedence?.map(rule => <small key={rule.id}>{rule.title}{rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence {rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}{rule.phase === 'dispatch' ? ' when its conditions are satisfied' : ' when eligible'}.</small>)}</li>)}
                 {node.outputs.filter(output => !output.matched).map(output => <li key={output.id}><strong>{output.name}</strong>
-                  <small>{output.conditional ? 'Conditional · ' : ''}{node.eligibility === 'pending' ? 'Eligibility pending' : 'No matching trigger'}</small></li>)}
+                  <small>{output.conditional ? 'Conditional · ' : ''}{node.eligibility === 'pending' ? 'Eligibility pending' : output.folderMatch === 'missing' ? 'Destination unavailable' : output.folderMatch === 'unresolved' ? 'Folder match unresolved' : 'No matching trigger'}</small></li>)}
               </ul>
             </details>}
           </div>;

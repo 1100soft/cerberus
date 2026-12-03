@@ -24,7 +24,14 @@ pub struct Workspace {
 }
 pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace, String> {
     let rows = automations.as_array().ok_or("Expected an automation array")?;
-    let version = if rows.iter().any(|row| row.get("declaredOutputs").is_some()) { 2 } else { 1 };
+    let version = if rows.iter().any(|row| row["declaredOutputs"].as_array()
+        .is_some_and(|outputs| outputs.iter().any(|output| output["kind"] == "mail-move"))) {
+        3
+    } else if rows.iter().any(|row| row.get("declaredOutputs").is_some()) {
+        2
+    } else {
+        1
+    };
     let dir = root.join("automation-config");
     std::fs::create_dir_all(&dir).map_err(|e| e.to_string())?;
     let current_path = dir.join("current.json");
@@ -180,6 +187,16 @@ mod tests {
         assert_eq!(serde_json::from_str::<Value>(&declared.draft).unwrap(), declared.current);
         assert_eq!(sync(dir.path(), rows, json!({})).unwrap().current, declared.current);
         assert_eq!(sync(dir.path(), legacy, json!({})).unwrap().current["schemaVersion"], 1);
+    }
+    #[test]
+    fn mail_moves_require_version_three_without_rewriting_other_outputs() {
+        let dir = tempfile::tempdir().unwrap();
+        let rows = json!([{"id":"job","emitsHandoffs":["(Review)"],"declaredOutputs":[
+            {"kind":"commit"},{"kind":"mail-move","destination":["\u{0}mailbox","INBOX"]}]}]);
+        let workspace = sync(dir.path(), rows.clone(), json!({})).unwrap();
+        assert_eq!(workspace.current["schemaVersion"], 3);
+        assert_eq!(workspace.current["automations"], rows);
+        assert_eq!(read(dir.path()).unwrap().current, workspace.current);
     }
     #[test]
     fn oversized_proposal_is_rejected_without_replacing_it() {

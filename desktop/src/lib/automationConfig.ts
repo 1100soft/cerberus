@@ -4,7 +4,7 @@ import type {SavedPrompt} from './savedPrompts';
 import type {AgentProfile} from './agentChats';
 import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
-export type WorkflowDocument={schemaVersion:1|2;revision:string;automations:Record<string,unknown>[]};
+export type WorkflowDocument={schemaVersion:1|2|3;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
 const fields=['architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
@@ -32,21 +32,34 @@ export function exportAutomationDefinitions(jobs:SavedPrompt[]){return jobs.map(
  return result;
 });}
 function object(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value);}
+function outputVersion(row: Record<string,unknown> | null) {
+ const outputs=row?.declaredOutputs;
+ return Array.isArray(outputs)&&outputs.some(output=>object(output)&&output.kind==='mail-move')?3:
+   row&&Object.hasOwn(row,'declaredOutputs')?2:1;
+}
+const configurationVersion=(rows:Record<string,unknown>[])=>rows.reduce<WorkflowDocument['schemaVersion']>((version,row)=>{
+ const required=outputVersion(row);
+ return required>version?required:version;
+},1);
+const supportedVersion=(version:unknown):version is WorkflowDocument['schemaVersion']=>version===1||version===2||version===3;
+
 export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:SavedPrompt[],repositoryIds:string[],profiles:AgentProfile[]):SavedPrompt[]{
  if(new TextEncoder().encode(text).length>8*1024*1024)throw Error('Workflow proposals must be at most 8 MiB.');
- const doc:unknown=JSON.parse(text);if(!object(doc)||(doc.schemaVersion!==1&&doc.schemaVersion!==2)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1 or 2, revision, and an automations array.');
+ const doc:unknown=JSON.parse(text);if(!object(doc)||!supportedVersion(doc.schemaVersion)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1, 2, or 3, revision, and an automations array.');
  if(Object.keys(doc).some(k=>!['schemaVersion','revision','automations','$schema'].includes(k)))throw Error('Unknown document field. Use schema.json.');
  if(doc.revision!==current.revision)throw Error('Configuration changed since this proposal was exported. Merge your edits into the latest current.json revision, then reload.');
  if(canonical(exportAutomationDefinitions(jobs))!==canonical(current.automations))throw Error('Configuration changed in the app. Reload before applying.');
- if(doc.schemaVersion===1&&(current.schemaVersion===2||jobs.some(job=>job.declaredOutputs?.length)))throw Error('Use schemaVersion 2 to edit a configuration with declared outputs.');
+ const requiredVersion=Math.max(current.schemaVersion,configurationVersion(current.automations));
+ if(doc.schemaVersion<requiredVersion)throw Error(`Use schemaVersion ${requiredVersion} to edit this configuration.`);
+ const version=doc.schemaVersion;
  const ids=new Set<string>();const next=doc.automations.map((row,index)=>{
  const fail=(message:string):never=>{throw Error(`Automation ${index+1}: ${message}`);};
  if(!object(row))return fail('expected an object.');
  for(const key of Object.keys(row))if(![...fields,'accountId'].includes(key as typeof fields[number]))fail(`unknown field ${key}.`);
  if(typeof row.id!=='string'||!row.id.trim()||row.id.length>128||!/^[A-Za-z0-9_-]+$/.test(row.id)||ids.has(row.id))fail('use a unique ID containing letters, digits, hyphens or underscores.');ids.add(row.id as string);
  const declaredOutputs=row.declaredOutputs===undefined?undefined:
-   doc.schemaVersion===2&&validDeclaredOutputs(row.declaredOutputs)?row.declaredOutputs:
-     fail('declaredOutputs requires schemaVersion 2 and accepts at most one commit output without hints.');
+   version>=outputVersion(row)&&validDeclaredOutputs(row.declaredOutputs)?row.declaredOutputs:
+     fail('Invalid declaredOutputs. Use schemaVersion 2 for commits or schemaVersion 3 for distinct mailbox-wide mail destinations.');
  const existing=jobs.find(j=>j.id===row.id);
  const prior=existing&&exportAutomationDefinitions([existing])[0];
  if(existing&&canonical(row)===canonical(prior))return existing;
@@ -102,11 +115,11 @@ export function workflowDiff(before:SavedPrompt[],after:SavedPrompt[]){const b=n
 // Unrelated configuration and changes in run state do not invalidate it.
 export function prepareSubmittedWorkflowUpdate(text:string,jobs:SavedPrompt[]) {
  const request:unknown=JSON.parse(text);
- if(!object(request)||(request.schemaVersion!==1&&request.schemaVersion!==2)||request.apply!==true||
+ if(!object(request)||!supportedVersion(request.schemaVersion)||request.apply!==true||
     typeof request.id!=='string'||!request.id||!Array.isArray(request.changes)||!request.changes.length)
   throw Error('Expected a submitted workflow update with a request ID and changes.');
  const automations=exportAutomationDefinitions(jobs);
- const current:WorkflowDocument={schemaVersion:automations.some(row=>row.declaredOutputs)?2:1,revision:request.id,automations};
+ const current:WorkflowDocument={schemaVersion:configurationVersion(automations),revision:request.id,automations};
  const definitions=new Map(current.automations.map(row=>[row.id,row]));
  const seen=new Set<string>();
  for(const change of request.changes){
@@ -116,8 +129,8 @@ export function prepareSubmittedWorkflowUpdate(text:string,jobs:SavedPrompt[]) {
    throw Error('Invalid submitted workflow change.');
   seen.add(change.id);
   const actual=definitions.get(change.id)??null;
-  if(request.schemaVersion===1&&[actual,change.before,change.after].some(row=>object(row)&&Object.hasOwn(row,'declaredOutputs')))
-   throw Error('Use schemaVersion 2 for updates to workflows with declared outputs.');
+  const version=Math.max(outputVersion(actual),outputVersion(change.before),outputVersion(change.after));
+  if(request.schemaVersion<version)throw Error(`Use schemaVersion ${version} for updates to this workflow.`);
   if(canonical(actual)===canonical(change.after))continue;
   if(canonical(actual)!==canonical(change.before))throw Error(`Workflow ${change.id} changed since this update was prepared.`);
   if(change.after===null)definitions.delete(change.id);

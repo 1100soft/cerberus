@@ -46,12 +46,34 @@ at most one commit entry. It accepts no branch, classification, or other hints.
 The commit declaration only adds potential graph routes. Saving it uses the
 same pending-event invalidation rules as other definition edits.
 
-Cerberus exports version 2 while a declaration exists and version 1 otherwise.
+Cerberus exports version 3 when a mail move exists, version 2 when the only
+declared effect is a commit, and version 1 when there are no declared effects.
 Version 1 proposals cannot contain the field or replace a live configuration
 with declarations. To remove the last declaration, apply a version 2 proposal
-with the field omitted. The next export uses version 1. Older Cerberus
-workflow readers reject version 2. Use a build that supports version 2 to edit
-a workspace containing declarations.
+with the field omitted. The next export uses version 1. Older Cerberus workflow readers reject versions
+beyond their support. Use a build that supports the version of the workspace.
+
+### Potential mail moves
+
+Use version 3 to add, change, or remove a mail-move declaration. The editor
+uses the mailbox tree to select each destination. A destination uses the
+same mailbox-wide path segments as an email trigger. For example,
+`{"kind":"mail-move","destination":["\u0000mailbox","Folders","Support"]}`
+describes a move to Support under the Folders namespace. The project mailbox
+supplies the server delimiter. Use distinct destinations. Commit declarations,
+mail moves, and `emitsHandoffs` can coexist.
+
+Apply a version 3 full proposal to any configuration with mail declarations.
+Version 2 patch requests can still edit individual workflows whose previous
+and new definitions contain only commit declarations or no declarations.
+Use version 3 for a patch that touches a mail declaration, including deleting
+the workflow or removing its last mail move. Legacy handoff names and
+conditional markers retain their existing behavior.
+
+A move declaration gives the graph a destination. It does not move or send
+mail, determine the recipient, or satisfy additional trigger conditions. The
+graph shows potential matches and explains when a higher priority rule could
+receive the same message.
 
 ## Fields and examples
 
@@ -209,11 +231,11 @@ second update. Cerberus compares each affected definition against its expected
 value and applies the patch atomically using the same validation as the editor.
 The separate `workflows.json` file remains an editable proposal.
 
-The submission is a JSON object with `schemaVersion: 1` or `2`, a unique string `id`,
+The submission is a JSON object with `schemaVersion: 1`, `2`, or `3`, a unique string `id`,
 `apply: true`, and a `changes` array. Each entry has the workflow `id` and the
-complete exported `before` and `after` definitions. Use version 2 to add, change,
-or remove a declaration, including deleting a workflow that has one. Version 1
-requests can update unrelated workflows in a version 2 workspace. Use null for a missing
+complete exported `before` and `after` definitions. Use the highest version
+required by the affected definitions. Version 1 requests can still update
+unrelated workflows in a workspace that exports a newer version. Use null for a missing
 definition when creating or removing a workflow. `apply-result.json` records
 the result and the processed request is moved to `updates/`. Only trusted
 processes should have write access to approved requests.

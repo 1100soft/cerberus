@@ -1,6 +1,6 @@
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, type DeclaredOutput } from './automationDefinition';
+import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, type DeclaredOutput } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
-import {triggerCompetitors,triggerConflict,matchesRecipient} from './emailPrecedence';
+import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
 import {resolveFeedbackFolder,mailboxScopeKey} from './feedbackFolders';
 import {feedback,mailKey,mailReference,type MailRef} from './feedback';
@@ -193,7 +193,7 @@ function commitContentMatches(job:SavedPrompt,change?:ReviewedCommitChange){
 async function architectureCommitTarget(repositoryId:string,sha:string,producerGroup:string):Promise<ArchitectureTarget|undefined>{
   const origins=await api.repositoryCommitOrigins(repositoryId);
   const sourceRuns=Object.entries(origins).filter(([,commits])=>commits.includes(sha));
-  const producers=jobs.filter(rule=>rule.id===producerGroup||rule.reuseSession&&rule.sessionGroup===producerGroup);
+  const producers=jobs.filter(rule=>matchesArchitectureProducer(rule,producerGroup));
   for(const [runId] of sourceRuns)for(const producer of producers){
     const log=await api.readAutomationLog(producer.id,repositoryId,runId).catch(()=>undefined);
     if(log?.architectureTarget)return log.architectureTarget;
@@ -303,7 +303,7 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
- if(job.declaredOutputs!==undefined&&!validDeclaredOutputs(job.declaredOutputs))throw Error('Declare at most one commit output without hints.');
+ if(job.declaredOutputs!==undefined&&!validDeclaredOutputs(job.declaredOutputs))throw Error('Use one commit declaration and distinct mailbox-wide mail destinations.');
  const next=(jobs.some(item=>item.id===job.id)?jobs.map(item=>item.id===job.id?job:item):[...jobs,job])
    .map(item=>Object.hasOwn(priorities,item.id)?{...item,emailPriority:priorities[item.id]}:item);
  const saved=next.find(item=>item.id===job.id)!;
@@ -804,7 +804,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
       if(job.reuseSession&&sessionSlots.has(sessionSlot))continue;
       if(pendingConditionEvents.get(candidate.key)!==pending||!stillCurrent(job)||triggerConflict(job,jobs))continue;
       const event=Object.values(pending.events).find(item=>item?.ciRun)?.ciRun;
-      if(ready.some(other=>sharesEvent(candidate,other)&&(other.job.emailPriority??1)<(job.emailPriority??1)&&stillCurrent(other.job))){
+      if(ready.some(other=>sharesEvent(candidate,other)&&preemptsSharedTrigger(other.job,job)&&stillCurrent(other.job))){
         const mail=pending.events.feedback?.feedback;
         if(mail)try{await feedback.request(pending.repositoryId,{action:'ack',message:mail,subscription:job.id,since:job.feedbackSince});}
         catch(error){console.warn('Could not acknowledge lower priority email:',error);continue;}
@@ -990,7 +990,7 @@ async function routeLocalCommit(repositoryId:string,ref:ReturnType<typeof commit
     const runs=Object.entries(origins).filter(([,shas])=>shas.includes(ref.head)).map(([id])=>id);
     const producers=[...new Set(jobs.map(job=>job.architectureProducerId).filter((id):id is string=>!!id))];
     const matches=await Promise.all(producers.map(async id=>{
-      const producerJobs=jobs.filter(job=>job.id===id||job.reuseSession&&job.sessionGroup===id);
+      const producerJobs=jobs.filter(job=>matchesArchitectureProducer(job,id));
       for(const producer of producerJobs)for(const run of runs)try{
         await api.readAutomationLog(producer.id,repositoryId,run);
         return id;
@@ -1167,7 +1167,7 @@ export async function pollFeedback(){
             if(!events[0]?.recipients&&jobs.some(rule=>rule.enabled&&rule.emailRecipient&&scopedTo(rule,repo.id)))break;
             const candidates=jobs.filter(rule=>rule.enabled&&!triggerConflict(rule,jobs)&&scopedTo(rule,repo.id)&&automationConditions(rule).includes('feedback')&&matchesRecipient(rule,recipients));
             const higher=candidates.some(rule=>{
-              if((rule.emailPriority??Infinity)>=(current.emailPriority??Infinity)||!automationConditionSets(rule).some(set=>set.length===1&&set[0]==='feedback'))return false;
+              if(!preemptsEmailAtPoll(rule,current))return false;
               const otherFolder=rule.feedbackPath===undefined?rule.feedbackFolder||config.inbox:
                 resolveFeedbackFolder(config,folderNodes,rule);
               return otherFolder===folder;

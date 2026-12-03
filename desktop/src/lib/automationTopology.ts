@@ -1,4 +1,7 @@
-import { automationRequiresMailbox, localAutomationProjects, matchingConditionSets, targetsProject } from './automationDefinition';
+import {folderPathLabel, mailboxFolderScope, resolveFeedbackFolder} from './feedbackFolders';
+import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerConflict} from './emailPrecedence';
+import type {MailboxConfig, MailFolder} from './feedback';
+import { automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
 import type { SavedPrompt } from './savedPrompts';
 import type { Repository } from '../types';
@@ -6,25 +9,28 @@ import type { Repository } from '../types';
 export type MailboxAvailability = 'checking' | 'available' | 'unavailable' | 'failed';
 export type ManualEligibility = 'eligible' | 'ineligible' | 'pending';
 type TopologyOutput = (HandoffOutput & {kind: 'handoff'}) |
-  {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false; approvalOutput?: never};
+  {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false; approvalOutput?: never} |
+  {kind: 'mail-move'; id: string; name: string; destination: string[]; conditional: false; approvalOutput?: never};
 export type TopologyNode = {
   id: string;
   title: string;
   enabled: boolean;
   eligibility?: ManualEligibility;
   mailbox?: MailboxAvailability;
-  outputs: (TopologyOutput & { matched: boolean })[];
+  outputs: (TopologyOutput & { matched: boolean; folderMatch?: 'missing' | 'unresolved' })[];
 };
 export type TopologyEdge = {
   id: string;
   from: string;
   to: string;
-  trigger: 'handoff' | 'commit';
+  trigger: 'handoff' | 'commit' | 'feedback';
   output: TopologyOutput;
   input: ReturnType<typeof matchingConditionSets>[number] & {flags: string[]};
   compatibility: 'compatible' | 'uncertain';
   mailbox?: MailboxAvailability;
-  filters: Pick<SavedPrompt, 'commitBranch' | 'commitAllExcept' | 'commitContent' | 'feedbackPath' | 'feedbackFolder' | 'emailRecipient'>;
+  folderMatch?: 'matched' | 'unresolved';
+  precedence?: { id: string; title: string; priority?: number; recipient?: string; phase: 'poll' | 'dispatch' }[];
+  filters: Pick<SavedPrompt, 'commitBranch' | 'commitAllExcept' | 'commitContent' | 'architectureProducerId' | 'feedbackPath' | 'feedbackFolder' | 'emailRecipient'>;
 };
 
 export function inTopologyProject(job: SavedPrompt, project: Repository) {
@@ -43,7 +49,12 @@ function edgeFilters(job: SavedPrompt, conditions: TopologyEdge['input']['condit
     filters.commitBranch = branch;
     filters.commitAllExcept = job.commitAllExcept;
   }
-  if (conditions.includes('commit')) filters.commitContent = job.commitContent;
+  if (conditions.includes('commit')) {
+    filters.commitContent = job.commitContent;
+    if (job.commitContent === 'architecture' || job.commitContent === 'architectureInvalid') {
+      filters.architectureProducerId = job.architectureProducerId;
+    }
+  }
   if (mail) {
     filters.feedbackPath = job.feedbackPath;
     filters.feedbackFolder = job.feedbackFolder;
@@ -52,12 +63,24 @@ function edgeFilters(job: SavedPrompt, conditions: TopologyEdge['input']['condit
   return filters;
 }
 
+export type TopologyFolders = {config: MailboxConfig; nodes: MailFolder[]};
+
+function resolveTopologyFolder(folders: TopologyFolders | undefined, rule: Pick<SavedPrompt,'feedbackPath' | 'feedbackFolder'>) {
+  if (!folders) return undefined;
+  try {
+    return resolveFeedbackFolder(folders.config, folders.nodes, rule);
+  } catch {
+    return null;
+  }
+}
+
 export function deriveAutomationTopology(
   definitions: SavedPrompt[],
   catalog: Repository[],
   projectId: string | undefined,
   manual: ReadonlyMap<string, ManualEligibility>,
   mailbox: MailboxAvailability = 'checking',
+  folders?: TopologyFolders,
 ) {
   const nodes: TopologyNode[] = [];
   const edges: TopologyEdge[] = [];
@@ -67,35 +90,81 @@ export function deriveAutomationTopology(
   type Consumer = {job: SavedPrompt; node: TopologyNode; input: TopologyEdge['input']};
   const consumers = new Map<string, Consumer[]>();
   const commitConsumers: Consumer[] = [];
+  const emailConsumers: (Consumer & {folder: string | null | undefined})[] = [];
+  const jobsById = new Map(definitions.map(job => [job.id,job]));
   for (const job of definitions) {
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
     const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
       outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
-    if (job.declaredOutputs?.some(output => output.kind === 'commit')) {
-      node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});
+    for (const output of job.declaredOutputs || []) {
+      if (output.kind === 'commit') {
+        node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});
+      } else {
+        node.outputs.push({...output, id: JSON.stringify(['mail-move', output.destination]),
+          name: `May move mail to ${folderPathLabel(output.destination)}`, conditional: false, matched: false});
+      }
     }
     nodes.push(node);
     if (eligibility === 'pending') continue;
     for (const set of matchingConditionSets(job, 'commit')) commitConsumers.push({job, node, input: {...set, flags: []}});
+    const emailSets = matchingConditionSets(job, 'feedback');
+    if (emailSets.length) {
+      const folder = resolveTopologyFolder(folders, job);
+      for (const set of emailSets) emailConsumers.push({job, node, folder, input: {...set, flags: []}});
+    }
     for (const input of incomingHandoffs(job)) {
       const group = consumers.get(input.name) || [];
       group.push({ job, node, input });
       consumers.set(input.name, group);
     }
   }
+  const eligibleEmail = mailbox !== 'available' || !folders ? [] :
+    emailConsumers.filter(candidate => candidate.folder && candidate.job.enabled &&
+      !triggerConflict(candidate.job, definitions));
   for (const node of nodes) {
     if (node.eligibility === 'pending') continue;
     for (const output of node.outputs) {
+      if (output.kind === 'mail-move') {
+        const destination = resolveTopologyFolder(folders, {feedbackPath: output.destination});
+        if (destination === null) {
+          output.folderMatch = 'missing';
+          continue;
+        }
+        if (destination === undefined) output.folderMatch = 'unresolved';
+        const eligible = destination == null ? [] : eligibleEmail.filter(candidate => candidate.folder === destination);
+        for (const {job, node: target, folder, input} of emailConsumers) {
+          if (folder === null || (folder !== undefined && destination !== undefined && folder !== destination)) continue;
+          if (!folders && job.feedbackPath?.[0] === mailboxFolderScope &&
+              JSON.stringify(job.feedbackPath) !== JSON.stringify(output.destination)) continue;
+          const precedence = new Map<string, NonNullable<TopologyEdge['precedence']>[number]>();
+          for (const candidate of eligible) {
+            if (candidate.job.id === job.id || precedence.has(candidate.job.id)) continue;
+            const poll = preemptsEmailAtPoll(candidate.job, job);
+            const dispatch = preemptsSharedTrigger(candidate.job, job) && triggerCompetitors(job,[candidate.job]).length > 0;
+            if (poll || dispatch) precedence.set(candidate.job.id, {id:candidate.job.id, title: candidate.job.title, priority:candidate.job.emailPriority,
+              recipient: candidate.job.emailRecipient, phase: poll ? 'poll' : 'dispatch'});
+          }
+          output.matched = true;
+          edges.push({id: JSON.stringify([node.id,output.id,job.id,input.id]), from: node.id, to: job.id,
+            trigger: 'feedback', output, input, compatibility: 'uncertain', mailbox,
+            folderMatch: folder === undefined || destination === undefined ? 'unresolved' : 'matched',
+            precedence: [...precedence.values()], filters: edgeFilters(job,input.conditions)});
+        }
+        continue;
+      }
       const matches = output.kind === 'commit' ? commitConsumers : consumers.get(output.name) || [];
       for (const {job, node: target, input} of matches) {
+        const filters = edgeFilters(job, input.conditions);
+        if (output.kind === 'commit' && filters.architectureProducerId &&
+            !matchesArchitectureProducer(jobsById.get(node.id)!, filters.architectureProducerId)) continue;
         const compatibility = output.kind === 'commit' ? 'uncertain' : handoffCompatibility(output, input.flags);
         if (compatibility === 'incompatible') continue;
         output.matched = true;
         edges.push({ id: JSON.stringify([node.id, output.id, job.id, input.id]), from: node.id, to: job.id,
           trigger: output.kind, output, input, compatibility,
-          mailbox: node.mailbox ?? target.mailbox, filters: edgeFilters(job, input.conditions) });
+          mailbox: node.mailbox ?? target.mailbox, filters });
       }
     }
   }
