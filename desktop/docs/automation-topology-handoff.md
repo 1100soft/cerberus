@@ -224,3 +224,68 @@ specialists. Keep these in the planned Potential outputs follow-up. Assess
 whether mailbox-blocked paths need a stronger visual distinction from
 unknown-flag paths during the layout pass. Both currently use dashed lines,
 while the expanded route details distinguish the states.
+
+## Next batch · Declare potential commit outputs
+
+The independent acceptance check closes the route evidence corrections. Add
+one graph-only declaration, **May commit**, to the shared automation editor.
+Use CI fix → Review as the first workflow example. Keep email outputs for
+a later batch, when mail moves and recipient-based precedence can be
+represented together.
+
+### 1. Confirm the workflow contract
+
+- Proposed storage for this slice is an optional `declaredOutputs` array
+  accepting one `{ "kind": "commit" }` entry. Keep `emitsHandoffs` as the
+  existing runtime handoff field. The two fields can coexist and describe
+  different outputs. Omission means no declared effects. Reject duplicates,
+  unknown kinds, and unsupported hints. Defer a unified persisted output
+  format until there is a concrete reason to migrate handoffs.
+- Confirm versioning before coding. Prefer an additive workflow field if
+  supported readers and writers preserve it. The current parser rejects
+  unknown fields, so document older-reader behavior and choose an explicit
+  compatibility boundary if needed. Check full configuration import/export
+  and versioned apply requests independently. An older edit path must never
+  silently strip a stored declaration.
+- Update the [workflow schema and interface docs](automation-config.md)
+  alongside shared validation. Preserve legacy handoff names and conditional
+  markers. Apply declarations through the existing workflow file operation
+  with its conflict and durability checks.
+
+### 2. Derive and explain potential commit routes
+
+- Extend [automationTopology.ts](../src/lib/automationTopology.ts) to match
+  a declared commit output to each eligible project condition set containing
+  a commit trigger. Preserve distinct sets, endpoint availability, stable
+  identities, and unmatched outputs. Leave existing handoff routes intact.
+- The first declaration carries no branch or commit classification. Show
+  consumer restrictions and additional required conditions as route
+  evidence. A declaration alone cannot satisfy those requirements. Use the
+  scheduler's condition semantics for both ordinary and architecture commit
+  alternatives. Keep declared evidence separate from scheduler inputs.
+- In the shared editor, show the commit control alongside the existing
+  handoff controls under **Potential outputs**. Both panes open that editor
+  and rederive the graph after a successful save. In the graph, label the
+  declared effect and make unavailable routes distinguishable from routes
+  with unknown compatibility in the collapsed view, using more than color.
+  Preserve the detailed reason and keyboard access.
+
+### 3. Verify through the normal entry points
+
+- Use a fixture for CI fix → Review. Verify that the edge appears after a
+  declaration and disappears after removal. Exercise a scoped-out consumer,
+  unknown branch and classification, multiple condition sets, composite
+  conditions, and an unmatched declaration. Check that existing approval
+  and release handoff paths keep their identities.
+- Add and remove the declaration through the shared editor and workflow
+  apply. Cover legacy round trips, combined handoff and commit declarations,
+  invalid declarations, stale edits, and successful reload after restart.
+  Verify the same graph result for equivalent saved definitions.
+- Exercise a scheduler fixture with identical event inputs with and without
+  the declaration. Compare event eligibility and dispatch, including the
+  existing definition-save invalidation behavior. A declaration publishes
+  no event and contributes no scheduling rule.
+- Recheck keyboard navigation, labels, and scrolling on the reviewed branched
+  graphs at the [desktop viewport sizes and zoom levels](../AGENTS.md).
+  Verify that mailbox-blocked and unknown-flag routes can be distinguished
+  before expanding their details.
