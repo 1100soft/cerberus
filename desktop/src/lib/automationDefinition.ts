@@ -100,3 +100,22 @@ export function usesLiveManualScope(job: Pick<SavedPrompt, 'trigger' | 'includeF
 export function automationRequiresMailbox(job: SavedPrompt) {
   return !!job.requiresMailbox || automationConditions(job).includes('feedback');
 }
+
+export type DeclaredOutput = {kind: 'commit'};
+
+export function validDeclaredOutputs(value: unknown): value is DeclaredOutput[] {
+  return Array.isArray(value) && value.length <= 1 && value.every(entry =>
+    entry !== null && typeof entry === 'object' && !Array.isArray(entry) &&
+    Object.keys(entry).length === 1 && Object.hasOwn(entry, 'kind') && entry.kind === 'commit');
+}
+
+export function matchingConditionSets(job: SavedPrompt, trigger: Trigger) {
+  const occurrences = new Map<string, number>();
+  return automationConditionSets(job).flatMap((conditions, setIndex) => {
+    if (!conditions.includes(trigger)) return [];
+    const signature = JSON.stringify([...conditions].sort());
+    const count = occurrences.get(signature) || 0;
+    occurrences.set(signature, count + 1);
+    return [{id: JSON.stringify([signature, count]), conditions, setIndex}];
+  });
+}

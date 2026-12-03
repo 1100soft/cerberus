@@ -87,7 +87,7 @@ function edgeContext(edge: TopologyEdge) {
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
   const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
   const approval = output.approvalOutput ? ` · ${output.approvalOutput} approval of a commit outside architecture-only paths` : '';
-  return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${edge.compatibility === 'uncertain' ? ' · output flags unknown' : ''}`;
+  return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${edge.trigger === 'commit' ? ' · output branch and commit classification unknown' : edge.compatibility === 'uncertain' ? ' · output flags unknown' : ''}`;
 }
 
 function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.RefObject<HTMLDivElement>}) {
@@ -133,7 +133,7 @@ function GraphConnections({edges, board}: {edges: TopologyEdge[]; board: React.R
     <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
       <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
     </marker></defs>
-    {paths.map(item => <path key={item.id} d={item.path} fill="none" stroke="currentColor" className={item.blocked ? 'automation-graph-blocked' : undefined} strokeDasharray={item.uncertain || item.blocked ? '4 3' : undefined} markerEnd={`url(#${marker})`}/>)}
+    {paths.map(item => <path key={item.id} d={item.path} fill="none" stroke="currentColor" className={item.blocked ? 'automation-graph-blocked' : undefined} strokeDasharray={item.blocked ? '1 4' : item.uncertain ? '6 3' : undefined} markerEnd={`url(#${marker})`}/>)}
   </svg>;
 }
 
@@ -170,6 +170,11 @@ export function AutomationTopology(props: Props) {
       {columns.map((column, index) => <div className="automation-graph-column" key={index}>
         {column.map(node => {
           const routes = outgoing.get(node.id) || [];
+          const counts = {blocked: 0, unknown: 0};
+          for (const edge of routes) {
+            if (edge.mailbox && edge.mailbox !== 'available') counts.blocked++;
+            else if (edge.compatibility === 'uncertain') counts.unknown++;
+          }
           return <div className="automation-graph-node" key={node.id}>
             <button type="button" data-graph-node={node.id} aria-label={`Edit ${node.title} from graph`}
               onClick={() => edit(node.id)} className={node.enabled ? '' : 'automation-graph-disabled'}>
@@ -179,7 +184,7 @@ export function AutomationTopology(props: Props) {
               {node.mailbox && node.mailbox !== 'available' && <small role="status">{mailboxLabel[node.mailbox]}</small>}
             </button>
             {(routes.length > 0 || node.outputs.length > 0) && <details>
-              <summary>Outputs</summary>
+              <summary>{node.outputs.some(output=>output.kind==='commit') ? 'Outputs · May commit' : 'Outputs'}{counts.blocked > 0 && <span className="automation-route-count blocked">{counts.blocked} mailbox limited</span>}{counts.unknown > 0 && <span className="automation-route-count uncertain">{counts.unknown} uncertain</span>}</summary>
               <ul>
                 {routes.map(edge => <li key={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
                   <small>{edge.output.conditional ? 'Conditional · ' : ''}{edgeContext(edge)}</small>

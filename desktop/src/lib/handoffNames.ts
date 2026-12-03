@@ -1,4 +1,4 @@
-import { architectureReviewEnabled, automationConditionSets, emittedHandoff, isArchitectureApprovalOutput, projectTargets, validHandoffName } from './automationDefinition';
+import { architectureReviewEnabled, matchingConditionSets, emittedHandoff, isArchitectureApprovalOutput, projectTargets, validHandoffName } from './automationDefinition';
 import type { SavedPrompt } from './savedPrompts';
 import type { Repository } from '../types';
 
@@ -39,14 +39,7 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
 export function incomingHandoffs(job: SavedPrompt) {
   const name = job.handoffName;
   if (!name || !validHandoffName(name)) return [];
-  const occurrences = new Map<string, number>();
-  return automationConditionSets(job).flatMap((conditions, setIndex) => {
-    if (!conditions.includes('handoff')) return [];
-    const signature = JSON.stringify([...conditions].sort());
-    const count = occurrences.get(signature) || 0;
-    occurrences.set(signature, count + 1);
-    return [{ id: JSON.stringify([signature, count]), name, flags: job.handoffVariables || [], conditions, setIndex }];
-  });
+  return matchingConditionSets(job, 'handoff').map(set => ({...set, name, flags: job.handoffVariables || []}));
 }
 
 export function handoffCompatibility(output: HandoffOutput, flags: string[]) {

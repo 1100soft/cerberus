@@ -123,6 +123,30 @@ script = r"""
  module.recordConditionEvent('1','commit');await wait(()=>queueRuns===1);
  assert(module.savedPrompts().find(job=>job.id===queued.id).title==='Updated definition','Failed edit appeared in the saved list');
  module.removePrompt(queued.id);
+ // The declaration uses the existing save invalidation but cannot dispatch work.
+ const eventJob={...queued,id:'declared-commit-scheduler'};
+ const completed=[];
+ api.writeAutomationLog=async log=>{
+   if(log.automationId===eventJob.id&&log.status==='completed')completed.push([log.commitSha,log.branch]);
+   return originalLog(log);
+ };
+ const at=Date.now();
+ const commit={sha:'declaration-fixture',branch:'main'};
+ const push={sha:commit.sha,branch:commit.branch};
+ module.savePrompt(eventJob);
+ module.recordConditionEvent('1','commit',at,commit);
+ module.recordConditionEvent('1','push',at,push);
+ await wait(()=>completed.length===1);
+ await wait(()=>!module.currentAutomationRuns().some(run=>run.automationId===eventJob.id));
+ module.recordConditionEvent('1','commit',at,commit);
+ module.savePrompt({...eventJob,declaredOutputs:[{kind:'commit'}]});
+ module.recordConditionEvent('1','push',at,push);
+ await module.checkSavedPromptSchedule();await pause();
+ assert(completed.length===1,'Declaring a commit dispatched work or retained the old pending set');
+ module.recordConditionEvent('1','commit',at,commit);
+ await wait(()=>completed.length===2);
+ assert(JSON.stringify(completed[0])===JSON.stringify(completed[1]),'A declaration changed the dispatched event context');
+ module.removePrompt(eventJob.id);
  // A publication made outside Cerberus has no in-app wakeup. Drive the periodic
  // reconciliation callback with the document hidden and check it consumes once.
  module.savePrompt({...base,id:'reconcile-hidden',title:'Hidden reconciliation',kind:'notification',prompt:'Caught up',trigger:'handoff',handoffName:'hidden'});

@@ -289,3 +289,24 @@ represented together.
   graphs at the [desktop viewport sizes and zoom levels](../AGENTS.md).
   Verify that mailbox-blocked and unknown-flag routes can be distinguished
   before expanding their details.
+
+## Commit declaration verification · 2026-12-03
+
+**May commit** is available under **Potential outputs**. The workflow interface
+uses version 2 when declarations are present and protects them from version 1
+replacement. Version 1 patch requests still work for unrelated definitions.
+See the [workflow version rules](automation-config.md#workflow-versions-and-potential-commit-outputs).
+
+In the six-project read-only review, adding the declaration to CI fix in
+memory produced a potential edge to Review in every project. Each edge
+retained Review's ordinary commit and branch requirements. The review
+compared handoff edge identities before and after the declaration.
+
+The scheduler fixture dispatched the same event context with and without a
+declaration. A declaration saved between partial events followed the existing
+definition-save invalidation rule. The WebKit fixture exercised adding and
+removing it through both the shared editor and Workflow Apply, including a
+reload and a concurrent editor save. The graph shows dotted mailbox-limited
+connectors and dashed uncertain connectors, with text on the collapsed output
+summaries. The checks passed at 900 × 620, 1100 × 700, 1720 × 1080, and
+2200 × 700 at 100%, 140%, and 150% zoom.

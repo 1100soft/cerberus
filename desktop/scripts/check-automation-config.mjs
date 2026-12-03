@@ -27,6 +27,34 @@ try{
  assert.equal(run([...rows,added])[1].enabled,false);
  const bad=change=>{const a=structuredClone(rows);change(a);assert.throws(()=>run(a));};
  bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditionSets=[['manual'],['commit']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
+ const legacyOutputJob={...job,kind:'shell',emitsHandoffs:['(Review)']};
+ const legacyOutputDoc={...current,automations:exported([legacyOutputJob])};
+ const declared={kind:'commit'};
+ const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
+ const parseOutputs=(doc,prior=legacyOutputDoc,jobs=[legacyOutputJob])=>parse(JSON.stringify(doc),prior,jobs,['p1'],[profile]);
+ const [withOutput]=parseOutputs(version2);
+ assert.deepEqual(withOutput.emitsHandoffs,['(Review)']);
+ assert.deepEqual(exported([withOutput]),version2.automations);
+ assert.throws(()=>parseOutputs({...version2,schemaVersion:1}),/schemaVersion 2/);
+ assert.throws(()=>parseOutputs(legacyOutputDoc,version2,[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>parseOutputs({...version2,revision:'stale'},version2,[withOutput]),/revision/);
+ for(const value of [null,{},[declared,declared],[{kind:'email'}],[{kind:'commit',branch:'main'}]]){
+   assert.throws(()=>parseOutputs({...version2,automations:[{...version2.automations[0],declaredOutputs:value}]}),/declaredOutputs/);
+ }
+ assert.equal(parseOutputs({...legacyOutputDoc,schemaVersion:2},version2,[withOutput])[0].declaredOutputs,undefined);
+ assert.equal(parseOutputs({...version2,automations:[{...version2.automations[0],declaredOutputs:[]}]},version2,[withOutput])[0].declaredOutputs,undefined);
+ const request=(schemaVersion,before,after)=>JSON.stringify({schemaVersion,id:'output-fixture',apply:true,changes:[{id:before.id,before,after}]});
+ const patch=prepareSubmittedWorkflowUpdate(request(2,legacyOutputDoc.automations[0],version2.automations[0]),[legacyOutputJob]);
+ assert.deepEqual(parse(patch.proposal,patch.current,[legacyOutputJob],['p1'],[profile])[0].declaredOutputs,[declared]);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(1,version2.automations[0],legacyOutputDoc.automations[0]),[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(1,legacyOutputDoc.automations[0],{...legacyOutputDoc.automations[0],title:'Old client edit'}),[withOutput]),/schemaVersion 2/);
+ assert.throws(()=>prepareSubmittedWorkflowUpdate(request(2,legacyOutputDoc.automations[0],{...legacyOutputDoc.automations[0],title:'Stale patch'}),[withOutput]),/changed since/);
+ const remove=prepareSubmittedWorkflowUpdate(request(2,version2.automations[0],legacyOutputDoc.automations[0]),[withOutput]);
+ assert.equal(parse(remove.proposal,remove.current,[withOutput],['p1'],[profile])[0].declaredOutputs,undefined);
+ const other={...job,id:'unrelated'};
+ const [untouched]=exported([other]);
+ const unrelated=prepareSubmittedWorkflowUpdate(request(1,untouched,{...untouched,title:'Edited by version 1'}),[withOutput,other]);
+ assert.deepEqual(parse(unrelated.proposal,unrelated.current,[withOutput,other],['p1'],[profile])[0].declaredOutputs,[declared]);
  const rules=await import(pathToFileURL(join(dir,'automationDefinition.mjs')));
  const {handoffPairWarnings}=await import(pathToFileURL(join(dir,'handoffNames.mjs')));
  for(const [kind,outputs] of [
@@ -101,6 +129,22 @@ try{
  const reordered=deriveAutomationTopology([source,reversed],projects,'p1',new Map());
  assert.deepEqual(reordered.edges.map(edge=>edge.id).sort(),first.edges.filter(edge=>edge.to==='reviewed').map(edge=>edge.id).sort());
  assert.deepEqual(first.edges.map(edge=>edge.id),graph('p1').edges.map(edge=>edge.id));
+ const ciFix={...source,id:'ci-fix',title:'CI fix',trigger:'ciFail',conditions:['ciFail'],declaredOutputs:[declared],emitsHandoffs:[]};
+ const architectReview={...reviewOr,id:'architect-review',commitContent:'architecture',conditionSets:[['commit','push']]};
+ const plainReview={...reviewOr,conditionSets:[['handoff'],['commit'],['commit','idleTime']]};
+ const outside={...architectReview,id:'outside',repositoryId:'p2',repositoryIds:['p2']};
+ const targets=[plainReview,architectReview,outside,source,reviewed];
+ const withoutCommit=deriveAutomationTopology(targets,projects,'p1',new Map());
+ const withCommit=deriveAutomationTopology([ciFix,...targets],projects,'p1',new Map());
+ const commitEdges=withCommit.edges.filter(edge=>edge.from===ciFix.id);
+ assert.equal(commitEdges.length,4);
+ assert(commitEdges.every(edge=>edge.trigger==='commit'&&edge.compatibility==='uncertain'&&edge.to!==outside.id));
+ assert.equal(commitEdges.filter(edge=>edge.to===plainReview.id).length,2);
+ assert.equal(commitEdges.find(edge=>edge.to===architectReview.id).filters.commitContent,'architecture');
+ assert.equal(commitEdges.find(edge=>edge.to===plainReview.id).filters.commitBranch,'main');
+ assert.deepEqual(withCommit.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id),withoutCommit.edges.map(edge=>edge.id));
+ assert.equal(deriveAutomationTopology([ciFix],projects,'p1',new Map()).nodes[0].outputs[0].matched,false);
+ assert.equal(deriveAutomationTopology([{...ciFix,declaredOutputs:undefined},...targets],projects,'p1',new Map()).edges.some(edge=>edge.trigger==='commit'),false);
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);
@@ -126,7 +170,13 @@ try{
      if(project.name==='Mountlet'){
        assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
      }
-     reports.push({project:project.name,mailbox,emailRoute:triage[0].mailbox,architectRoutes:route('Review','Architect').length});
+     const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
+     assert(ciFix,'CI fix is missing from the reviewed export');
+     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,new Map(),mailbox);
+     const ciReview=proposed.edges.find(edge=>edge.from===ciFix.id&&titles.get(edge.to)==='Review'&&edge.trigger==='commit');
+     assert(ciReview?.filters.commitContent==='ordinary'&&ciReview.compatibility==='uncertain');
+     assert.deepEqual(proposed.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id),live.edges.filter(edge=>edge.trigger==='handoff').map(edge=>edge.id));
+     reports.push({project:project.name,mailbox,emailRoute:triage[0].mailbox,architectRoutes:route('Review','Architect').length,ciFixToReview:ciReview.compatibility});
    }
    console.log(JSON.stringify(reports));
  }

@@ -1,25 +1,27 @@
-import { automationRequiresMailbox, localAutomationProjects, targetsProject } from './automationDefinition';
+import { automationRequiresMailbox, localAutomationProjects, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
 import type { SavedPrompt } from './savedPrompts';
 import type { Repository } from '../types';
 
 export type MailboxAvailability = 'checking' | 'available' | 'unavailable' | 'failed';
 export type ManualEligibility = 'eligible' | 'ineligible' | 'pending';
+type TopologyOutput = (HandoffOutput & {kind: 'handoff'}) |
+  {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false; approvalOutput?: never};
 export type TopologyNode = {
   id: string;
   title: string;
   enabled: boolean;
   eligibility?: ManualEligibility;
   mailbox?: MailboxAvailability;
-  outputs: (HandoffOutput & { matched: boolean })[];
+  outputs: (TopologyOutput & { matched: boolean })[];
 };
 export type TopologyEdge = {
   id: string;
   from: string;
   to: string;
-  trigger: 'handoff';
-  output: HandoffOutput;
-  input: ReturnType<typeof incomingHandoffs>[number];
+  trigger: 'handoff' | 'commit';
+  output: TopologyOutput;
+  input: ReturnType<typeof matchingConditionSets>[number] & {flags: string[]};
   compatibility: 'compatible' | 'uncertain';
   mailbox?: MailboxAvailability;
   filters: Pick<SavedPrompt, 'commitBranch' | 'commitAllExcept' | 'commitContent' | 'feedbackPath' | 'feedbackFolder' | 'emailRecipient'>;
@@ -62,15 +64,21 @@ export function deriveAutomationTopology(
   const project = catalog.find(item => item.id === projectId);
   if (!project) return { nodes, edges };
 
-  const consumers = new Map<string, { job: SavedPrompt; node: TopologyNode; input: TopologyEdge['input'] }[]>();
+  type Consumer = {job: SavedPrompt; node: TopologyNode; input: TopologyEdge['input']};
+  const consumers = new Map<string, Consumer[]>();
+  const commitConsumers: Consumer[] = [];
   for (const job of definitions) {
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
-    const node = { id: job.id, title: job.title, enabled: job.enabled, eligibility,
+    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
-      outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, matched: false })) };
+      outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
+    if (job.declaredOutputs?.some(output => output.kind === 'commit')) {
+      node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});
+    }
     nodes.push(node);
     if (eligibility === 'pending') continue;
+    for (const set of matchingConditionSets(job, 'commit')) commitConsumers.push({job, node, input: {...set, flags: []}});
     for (const input of incomingHandoffs(job)) {
       const group = consumers.get(input.name) || [];
       group.push({ job, node, input });
@@ -80,12 +88,13 @@ export function deriveAutomationTopology(
   for (const node of nodes) {
     if (node.eligibility === 'pending') continue;
     for (const output of node.outputs) {
-      for (const {job, node: target, input} of consumers.get(output.name) || []) {
-        const compatibility = handoffCompatibility(output, input.flags);
+      const matches = output.kind === 'commit' ? commitConsumers : consumers.get(output.name) || [];
+      for (const {job, node: target, input} of matches) {
+        const compatibility = output.kind === 'commit' ? 'uncertain' : handoffCompatibility(output, input.flags);
         if (compatibility === 'incompatible') continue;
         output.matched = true;
         edges.push({ id: JSON.stringify([node.id, output.id, job.id, input.id]), from: node.id, to: job.id,
-          trigger: 'handoff', output, input, compatibility,
+          trigger: output.kind, output, input, compatibility,
           mailbox: node.mailbox ?? target.mailbox, filters: edgeFilters(job, input.conditions) });
       }
     }
