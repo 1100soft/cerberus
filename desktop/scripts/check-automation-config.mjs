@@ -6,7 +6,7 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology']){
+ for(const name of ['mailboxPath','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
  source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders)'/g,"from './$1.mjs'");
@@ -194,6 +194,30 @@ try{
  assert.equal(compositeMail.edges[0].precedence[0].phase,'dispatch');
  const pendingMail=mailGraph(expenseRule,'available',null);
  assert(pendingMail.edges.every(edge=>edge.folderMatch==='unresolved'&&!edge.precedence.length));
+ const {focusAutomationGraph,nearestGraphEndpoint}=await import(pathToFileURL(join(dir,'focusedAutomationGraph.mjs')));
+ const layoutNodes=ids=>ids.map(id=>({id,title:id,enabled:true,outputs:[]}));
+ const edge=(from,to,conditional=false,compatibility='compatible')=>({
+   id:from+'→'+to,from,to,trigger:'handoff',output:{conditional},input:{conditions:['handoff'],flags:[]},filters:{},compatibility,
+ });
+ const orderedLayout=focusAutomationGraph(layoutNodes(['a','b','c','d','isolated']),
+   [edge('a','b'),edge('b','c'),edge('b','d'),edge('c','a',true)],'b');
+ assert.deepEqual(orderedLayout.nodes.map(node=>node.id),['a','b','c','d']);
+ assert(orderedLayout.positions.get('a').y<orderedLayout.positions.get('b').y);
+ assert(orderedLayout.positions.get('b').y<orderedLayout.positions.get('c').y);
+ assert.equal(orderedLayout.loops.size,0);
+ const horizontal=focusAutomationGraph(layoutNodes(['a','b','c']),
+   [edge('b','a',false,'uncertain'),edge('a','b',true),edge('a','c',true),edge('c','a',true)],'a');
+ assert.equal(new Set([...horizontal.positions.values()].map(point=>point.y)).size,1);
+ const peers=['b','c','d','e','f'];
+ const circular=focusAutomationGraph(layoutNodes(['a',...peers]),peers.flatMap(id=>[edge('a',id,true),edge(id,'a',true)]),'a');
+ const center=circular.positions.get('a');
+ const radii=peers.map(id=>Math.round(Math.hypot(circular.positions.get(id).x-center.x,circular.positions.get(id).y-center.y)));
+ assert.equal(new Set(radii).size,1);
+ const anomaly=focusAutomationGraph(layoutNodes(['a','b','c']),[edge('a','b'),edge('b','a'),edge('b','c'),edge('a','a')],'a');
+ assert.deepEqual([...anomaly.loops].sort(),['a→a','a→b','b→a']);
+ assert(focusAutomationGraph(layoutNodes(['solo','other']),[],'solo').positions.has('solo'));
+ assert.equal(nearestGraphEndpoint({x:5,y:0},{x:0,y:0},{x:10,y:0}),'output');
+ assert.equal(nearestGraphEndpoint({x:6,y:0},{x:0,y:0},{x:10,y:0}),'trigger');
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);

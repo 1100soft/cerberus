@@ -8,6 +8,7 @@ export type HandoffOutput = {
   conditional: boolean;
   flags?: string[];
   approvalOutput?: string;
+  declarationIndex?: number;
   generated?: 'reviewed' | 'repair' | 'integrate';
 };
 
@@ -21,17 +22,17 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
   }
   const occurrences = new Map<string, number>();
   const outputs: HandoffOutput[] = [];
-  for (const value of job.emitsHandoffs || []) {
+  for (const [declarationIndex,value] of (job.emitsHandoffs || []).entries()) {
     const output = emittedHandoff(value);
     if (!validHandoffName(output.name) || (job.kind === 'notification' && output.conditional)) continue;
     const occurrence = occurrences.get(value) || 0;
     occurrences.set(value, occurrence + 1);
-    outputs.push({ ...output, id: JSON.stringify(['declared', value, occurrence]) });
+    outputs.push({ ...output, declarationIndex, id: JSON.stringify(['declared', value, occurrence]) });
   }
   if (job.kind === 'notification' || !architectureReviewEnabled(job, repositoryId)) return outputs;
   const derived = outputs.filter(output => isArchitectureApprovalOutput(output.name)).map(output => ({
     id: JSON.stringify(['reviewed', output.id]), name: 'architecture-reviewed', conditional: true,
-    flags: [], generated: 'reviewed' as const, approvalOutput: output.name,
+    flags: [], generated: 'reviewed' as const, approvalOutput: output.name, declarationIndex: output.declarationIndex,
   }));
   return [...outputs, ...derived];
 }

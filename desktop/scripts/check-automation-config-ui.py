@@ -105,30 +105,38 @@ script = r"""
    accountsByRepository:{p1:{route:'profile',profile:{id:'fixture',label:'Fixture account',provider:'codex'}}}});
  for(let i=0;i<24;i++)saved.savePrompt({...base,id:'large-'+i,title:'Large graph node '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-'+(i-1),emitsHandoffs:['output-'+i]});
  const h=React.createElement;
- let project;
+ let project, selectedAutomation='';
+ const setSelectedAutomation=id=>{selectedAutomation=id;renderWorkspace();};
  const setProject=id=>{project=id;renderWorkspace();};
  function renderWorkspace(){
    root.render(h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
-     h(SavedPromptsPanel,{initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]})))));
+     h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]})))));
  }
  renderWorkspace();
  const graph=()=>mount.querySelector('.automation-graph-pane');
+ const row=id=>mount.querySelector(`[data-automation-id="${id}"] .automation-row-select`);
+ const select=async id=>{(await wait(()=>row(id))).click();await wait(()=>row(id).getAttribute('aria-pressed')==='true');};
  const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
- const routeText=(id,route)=>[...node(id).parentElement.querySelectorAll('li')].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
+ const routeText=(id,route)=>[...(node(id)?.parentElement.querySelectorAll('li')||[])].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
  const pick=()=>graph().querySelector('[aria-label="Graph project"]');
  await wait(()=>graph()?.textContent.includes('Select a project to view'));
- assert(mount.querySelector('[aria-label="Open Other project"]'),'Global list hidden without a project');
+ assert(mount.querySelector('[aria-label="Select Other project"]'),'Global list hidden without a project');
  pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
  document.querySelector('[role=option][data-value=p1]').click();
  stage='wait for first project eligibility';
- await wait(()=>node('producer')&&node('mailbox-job')&&mailboxResolvers.has('p1'));
+ await wait(()=>mailboxResolvers.has('p1'));
+ await select('mailbox-job');
+ assert(graph().querySelectorAll('[data-graph-node]').length===1,'Isolated selection included other chains');
  assert(mailboxReads.get('p1')===1,'Multiple definitions caused repeated mailbox reads');
  assert(node('mailbox-job').textContent.includes('Checking'),'Pending eligibility was hidden');
+ await select('manual-agent');
  assert(node('manual-agent'),'Manual agent’s project account was ignored');
+ await select('producer');
  await wait(()=>graph().querySelector('svg > path'));
  assert(routeText('producer','review → Consumer').includes('branch main')&&!routeText('producer','review → Consumer').includes('ordinary commit'),'Handoff alternative showed the wrong commit evidence');
  assert(routeText('producer','review → AND review').includes('ordinary commit'),'Composite handoff lost its commit requirement');
  assert(!routeText('producer','review → Email alternative').includes('Saved Inbox')&&!routeText('producer','review → Email alternative').includes('jobs@example.test'),'Email alternative leaked filters onto a handoff');
+ await select('email-source');
  assert(routeText('email-source','triage → Email triage').includes('Checking'),'Scheduled email route missing its pending status');
 
  stage='switch projects with delayed checks';
@@ -138,17 +146,24 @@ script = r"""
  projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'End',bubbles:true}));
  await wait(()=>projectMenu.querySelector('[data-value=p2].active'));
  projectMenu.dispatchEvent(new KeyboardEvent('keydown',{key:'Enter',bubbles:true}));
- await wait(()=>node('other-project')&&mailboxResolvers.has('p2'));
+ await wait(()=>node('email-source')&&mailboxResolvers.has('p2'));
  mailboxResolvers.get('p1').resolve({enabled:true});
  await pause(80);
- assert(node('mailbox-job').textContent.includes('Checking')&&!node('producer'),'Previous project response contaminated current graph');
+ assert(routeText('email-source','triage → Email triage').includes('Checking')&&!node('producer'),'Previous project response contaminated current graph');
+ await select('producer');
+ assert(graph().textContent.includes('outside the selected project')&&row('producer').getAttribute('aria-pressed')==='true','Out-of-project selection was lost');
+ await select('email-source');
  assert(!node('manual-agent'),'Manual agent appeared without a usable account');
  mailboxResolvers.get('p2').resolve({enabled:false});
  await wait(()=>routeText('email-source','triage → Email triage').includes('Unavailable'));
+ await select('mailbox-job');
  assert(node('mailbox-job').textContent.includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
+ await select('email-source');
  assert(node('email-source').parentElement.querySelector('summary').textContent.includes('mailbox limited'),'Blocked routes need a collapsed status');
  assert(graph().querySelector('path[stroke-dasharray="1 4"]'),'Blocked connectors need a distinct pattern');
- assert(!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
+ await select('plain-producer');
+ assert(routeText('plain-producer','ordinary → Plain consumer')&&!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
+ await select('email-source');
  const refreshMailbox=async()=>{
    const previous=mailboxResolvers.get('p2');
    window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:'p2'}));
@@ -169,11 +184,84 @@ script = r"""
  assert(node('email-source').parentElement.querySelector('summary').textContent.includes('uncertain'),'Unknown flags need a collapsed status');
  assert(graph().querySelector('path[stroke-dasharray="6 3"]'),'Uncertain connectors need a distinct pattern');
 
- assert(mount.querySelector('[aria-label="Open Producer"]'),'Out-of-project item missing from global rows');
+ assert(mount.querySelector('[aria-label="Select Producer"]'),'Out-of-project item missing from global rows');
  stage='edit graph and list';
+ const previousProjectRead=mailboxResolvers.get('p1');
  pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
  document.querySelector('[role=option][data-value=p1]').click();
+ const projectRead=await wait(()=>mailboxResolvers.get('p1')!==previousProjectRead&&mailboxResolvers.get('p1'));
+ projectRead.resolve({enabled:true});
+ await select('producer');
  await wait(()=>node('producer'));
+ stage='edge endpoint editor and keyboard return';
+ const closeEdit=async()=>{mount.querySelector('[aria-label="Close edit automation"]').click();await wait(()=>!mount.querySelector('.automation-edit-dialog'));};
+ const route=()=>[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='review → Consumer');
+ const routeDetails=node('producer').parentElement.querySelector('details');
+ routeDetails.open=true;
+ const buttons=()=>route().querySelectorAll('.automation-route-actions button');
+ buttons()[0].focus();buttons()[0].click();
+ const outputInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));
+ assert(document.activeElement===outputInput&&outputInput.value.slice(outputInput.selectionStart,outputInput.selectionEnd)==='(review)','Output did not focus the matching handoff token');
+ await closeEdit();
+ assert(document.activeElement===buttons()[0],'Focus did not return to the route output choice');
+ buttons()[1].focus();buttons()[1].click();
+ await wait(()=>mount.querySelector('.automation-edit-dialog [data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit')===document.activeElement);
+ await closeEdit();
+ assert(document.activeElement===buttons()[1],'Focus did not return to the route trigger choice');
+ routeDetails.open=false;
+ const pointerEdge=()=>graph().querySelector('[data-edge-source="producer"][data-edge-destination="consumer"]');
+ const pointerAlong=(path,ratio)=>{
+   const point=path.getPointAtLength(path.getTotalLength()*ratio);
+   const svg=path.ownerSVGElement, rect=svg.getBoundingClientRect(), box=svg.viewBox.baseVal;
+   return {clientX:rect.left+point.x*rect.width/box.width,clientY:rect.top+point.y*rect.height/box.height,bubbles:true};
+ };
+ for(const zoom of [1,1.4,1.5]){
+   stage='route hover at zoom '+zoom;
+   document.documentElement.style.setProperty('--ui-zoom',zoom);await pause(80);
+   const hit=pointerEdge();
+   for(const [ratio,label] of [[.05,'Edit Producer · review'],[.95,'Edit Consumer · handoff · Set 1']]){
+     const point=pointerAlong(hit,ratio);
+     hit.dispatchEvent(new MouseEvent('mousemove',point));
+     await wait(()=>hit.getAttribute('title')===label||hit.dataset.zoomTitle===label);
+     await wait(()=>graph().querySelector('.automation-node-highlight')?.dataset.graphNode===(ratio<.5?'producer':'consumer'));
+   }
+   for(const [ratio,selector] of [[.08,'[aria-label="Outgoing handoff names"]'],[.92,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
+     stage='pointer endpoint '+ratio+' at zoom '+zoom;
+     hit.dispatchEvent(new MouseEvent('click',pointerAlong(hit,ratio)));
+     await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog '+selector));
+     await closeEdit();
+     assert(document.activeElement===hit,'Pointer focus did not return to the route');
+   }
+ }
+ document.documentElement.style.setProperty('--ui-zoom','1');
+ stage='parallel generated edges and self-loop';
+ saved.savePrompt({...base,id:'approvals',title:'Approvals',architectureReview:true,emitsHandoffs:['(publish)','(integrate)']});
+ saved.savePrompt({...base,id:'followup',title:'Generated follow-up',trigger:'handoff',conditions:['handoff'],handoffName:'architecture-reviewed',conditionSets:[['handoff'],['handoff','idleTime']]});
+ await select('approvals');
+ const approvalNode=await wait(()=>node('approvals'));
+ approvalNode.parentElement.querySelector('details').open=true;
+ const generatedRoutes=[...approvalNode.parentElement.querySelectorAll('[data-route-id]')].filter(item=>item.textContent.includes('architecture-reviewed →'));
+ assert(generatedRoutes.length===4&&new Set(generatedRoutes.map(item=>item.dataset.routeId)).size===4,'Parallel approvals or repeated trigger sets lost their route identity');
+ const integrate=generatedRoutes.find(item=>item.textContent.includes('Set 2')&&item.textContent.includes('integrate approval'));
+ integrate.querySelector('.automation-route-actions button').click();
+ const approvalInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));
+ assert(approvalInput.value.slice(approvalInput.selectionStart,approvalInput.selectionEnd)==='(integrate)','Generated route focused the wrong approval');
+ assert(mount.querySelector('[data-editor-output="generated"]').textContent.includes('architecture-reviewed'),'Generated output was not identified');
+ await closeEdit();
+ integrate.querySelectorAll('.automation-route-actions button')[1].click();
+ await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="1"] [data-condition="handoff"] .automation-condition-edit'));
+ await closeEdit();
+ saved.savePrompt({...base,id:'loop-fixture',title:'Loop fixture',trigger:'handoff',conditions:['handoff'],handoffName:'loop',emitsHandoffs:['loop'],enabled:true});
+ await select('loop-fixture');
+ await wait(()=>graph().querySelector('.automation-loop-warning'));
+ const loopNode=node('loop-fixture');
+ loopNode.parentElement.querySelector('details').open=true;
+ const loopChoices=loopNode.parentElement.querySelectorAll('.automation-route-actions button');
+ loopChoices[0].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));await closeEdit();
+ loopChoices[1].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-condition="handoff"] .automation-condition-edit'));await closeEdit();
+ saved.removePrompt('loop-fixture');
+ await wait(()=>!row('loop-fixture')&&mount.querySelectorAll('.automation-row-select[aria-pressed=true]').length===1);
+ await select('producer');
  const editName=async (opener,value)=>{
    opener.focus();assert(document.activeElement===opener,'Edit control is not keyboard focusable');opener.click();
    const input=await wait(()=>mount.querySelector('[aria-label="Automation name"]'));
@@ -184,7 +272,7 @@ script = r"""
    await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  };
  await editName(node('producer'),'Graph edit');
- assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Open Graph edit"]'),'Graph edit missed a pane');
+ assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Select Graph edit"]'),'Graph edit missed a pane');
  await editName(mount.querySelector('[aria-label="Edit Graph edit"]'),'List edit');
  assert(node('producer').textContent.includes('List edit'),'List edit missed graph');
  const setDeclaration=async(opener,enabled)=>{
@@ -221,7 +309,7 @@ script = r"""
  await applyWorkflowOutput(true);
  assert(commitRoute()===graphEvidence,'Equivalent editor and workflow declarations produced different graph evidence');
  await applyWorkflowOutput(false);
- assert(!commitRoute()&&mount.querySelector('[aria-label="Open Workflow edit"]'),'Workflow removal did not update the graph and list');
+ assert(!commitRoute()&&mount.querySelector('[aria-label="Select Workflow edit"]'),'Workflow removal did not update the graph and list');
  assert(saved.savedPrompts().find(job=>job.id==='producer').emitsHandoffs[0]==='(review)','Editor or workflow apply changed the conditional output');
  // Simulate a workflow update while a previously opened editor changes only the title.
  node('producer').click();
@@ -232,6 +320,14 @@ script = r"""
  (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
  await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  assert(commitRoute(),'A stale editor stripped a concurrently saved declaration');
+ await setDeclaration(node('producer'),false);
+ await setDeclaration(node('producer'),true);
+ const commitDetail=[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='May commit → Consumer');
+ commitDetail.closest('details').open=true;
+ commitDetail.querySelectorAll('.automation-route-actions button')[1].click();
+ await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="1"] [data-condition="commit"] .automation-condition-edit'));
+ await closeEdit();
+ commitDetail.closest('details').open=false;
  await setDeclaration(node('producer'),false);
  stage='mail destination editor and workflow apply';
  const mailboxPath='\0mailbox';
@@ -249,6 +345,7 @@ script = r"""
  saved.savePrompt({...base,id:'architect-group',title:'Architect source',declaredOutputs:[{kind:'commit'}]});
  saved.savePrompt({...base,id:'architecture-review',title:'Architecture review',commitContent:'architecture',architectureProducerId:'architect-group'});
  saved.savePrompt({...base,id:'mail-reports',title:'Reports',trigger:'feedback',conditions:['feedback'],feedbackPath:[mailboxPath,'Reports']});
+ await select('mail-output');
  const changeDestination=async(action,folder)=>{
    await wait(()=>node('mail-output'));
    node('mail-output').click();
@@ -269,7 +366,9 @@ script = r"""
  saved.savePrompt({...mailExpense,enabled:true});
  await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('Expense (priority 1) takes precedence for expense@example.test'));
  assert(routeText('mail-output','May move mail to Support → Expense').includes('recipient unknown'),'Recipient-specific route was hidden');
+ await select('architect-group');
  assert(routeText('architect-group','May commit → Architecture review').includes('producer architect-group'),'Architecture producer restriction was not rendered');
+ await select('mail-output');
  await changeDestination('Change','Reports');
  await wait(()=>routeText('mail-output','May move mail to Reports → Reports'));
  const mailReloadUrl=new URL(restartUrl);
@@ -296,6 +395,8 @@ script = r"""
  await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
  await applyMail(false);
  assert(!routeText('mail-output','May move mail to Support → Support'),'Workflow removal left a mail edge');
+ for(let i=0;i<18;i++)saved.savePrompt({...base,id:'fan-'+i,title:'Fan-out '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-12'});
+ await select('large-12');
  stage='topology viewport and dropdown';
  for(const zoom of [1,1.4,1.5]){
    document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause(100);
@@ -330,7 +431,7 @@ script = r"""
    await wait(()=>!document.querySelector('[role=listbox]'));
  }
  root.unmount();mount.remove();original.style.display='';
- window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, internal scrolling, zoom and dropdowns'};
+ window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, focused chains and route endpoints, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 window=Gtk.OffscreenWindow()

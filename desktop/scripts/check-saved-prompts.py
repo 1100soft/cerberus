@@ -163,7 +163,7 @@ script = r"""
  api.listAutomationLogs=async()=>[{repositoryId:jobs[0].repositoryId,runId:'copy-fixture',createdAt:copyFixtureTime,status:'completed'}];
  api.readAutomationLog=async()=>({repositoryId:jobs[0].repositoryId,runId:'copy-fixture',createdAt:copyFixtureTime,stdout:'fixture stdout',stderr:'fixture stderr',response:'fixture response',activity:'fixture activity'});
  let copiedLog='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async text=>{copiedLog=text;}}});
- document.querySelector('.saved-prompt-list article').click();await wait(()=>document.querySelector('.automation-log-dialog'));
+ document.querySelector('.saved-prompt-list article [aria-label^="Log for "]').click();await wait(()=>document.querySelector('.automation-log-dialog'));
  await wait(()=>document.querySelector('.automation-log-lines')?.textContent.includes('fixture activity'));
  document.querySelector('[aria-label="Copy automation log"]').click();await pause();
  assert(['fixture stdout','fixture stderr','fixture response','fixture activity'].every(value=>copiedLog.includes(value)),'Copy log omitted saved output sections');

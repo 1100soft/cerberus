@@ -13,7 +13,7 @@ export function MailMoveOutputs({destinations, onChange, repositories}: {
   return <div className={`automation-mail-outputs${destinations.length || editing !== undefined ? ' expanded' : ''}`}>
     {destinations.map((destination, index) => <div key={folderKey(destination)} className="automation-mail-output">
       <span>May move mail to {folderPathLabel(destination)}</span>
-      <button type="button" aria-label={`Change mail destination ${folderPathLabel(destination)}`} onClick={() => { setDuplicate(false); setEditing(index); }}>Change</button>
+      <button type="button" data-editor-mail={JSON.stringify(destination)} aria-label={`Change mail destination ${folderPathLabel(destination)}`} onClick={() => { setDuplicate(false); setEditing(index); }}>Change</button>
       <button type="button" aria-label={`Remove mail destination ${folderPathLabel(destination)}`} onClick={() => {
         onChange(destinations.filter((_, i) => i !== index)); setEditing(undefined);
       }}>Remove</button>

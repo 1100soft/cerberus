@@ -537,3 +537,30 @@ behavior. Repeat human review in the running app after this batch.
   declarations. The reviewer should be able to trace a route from the
   selected automation, tell why it can run, and open either endpoint's
   matching editor control.
+
+### Focused chain review · 2026-12-04
+
+The graph uses runtime evidence to establish unconditional order. Both
+endpoints must be enabled. The route must be a handoff with a compatible exact
+match, a single condition, no required flags or branch restriction, and a
+ready mailbox. Conditional returns remain visible while firm paths establish
+placement. Firm loops are marked on the affected routes. Ambiguous groups
+with fewer than five peers use a row. Larger groups use a ring, with stable
+ordering by automation ID.
+
+Pointer activation compares distances to the two endpoints. Ties open the
+source output. Self-loops use separate ports for the two endpoint actions.
+Each route also exposes an explicit Output and Trigger action to the keyboard.
+
+These WebKitGTK captures use the app's Automations panel and fixture copies
+of saved definitions. The 1100 mail fixture uses simulated folder facts and
+masks recipients.
+
+- [Mountlet release chain with Publish selected](review-assets/focused-topology/automation-release.png)
+- [Mountlet architecture chain with Architect selected](review-assets/focused-topology/automation-architecture.png)
+- [1100 mail routes with Email triage selected](review-assets/focused-topology/automation-mail.png)
+- [1100 mail route and precedence evidence expanded](review-assets/focused-topology/automation-mail-evidence.png)
+
+During human review, trace each chain from the selected automation, check
+what allows each route to run, and open the corresponding editor control
+from both endpoints.

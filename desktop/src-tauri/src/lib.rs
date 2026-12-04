@@ -1350,10 +1350,58 @@ async fn run_git_action(
     .map_err(|e| e.to_string())?
 }
 
+#[derive(serde::Deserialize)]
+struct EditorFile {
+    path: String,
+    line: Option<u32>,
+    column: Option<u32>,
+}
+
 #[tauri::command]
-fn open_in_editor(repository_id: String, state: State<AppState>) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
-    Command::new("code").arg(path).spawn().map(|_|()).map_err(|e|format!("Could not launch VS Code: {e}. Configure an identity editor binding in a future settings build."))
+async fn open_in_editor(
+    repository_id: String,
+    file: Option<EditorFile>,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let root = db.repository_path(&repository_id)?;
+        let mut editor = Command::new("code");
+        if let Some(file) = file {
+            let path = std::path::Path::new(&file.path);
+            if file.path.is_empty()
+                || file.path.starts_with('\\')
+                || file.path.starts_with("//")
+                || file.path.starts_with("/\\")
+                || file.path.chars().any(char::is_control)
+            {
+                return Err("Invalid local file link.".into());
+            }
+            let resolved = root.join(path);
+            if !resolved.is_absolute() || !resolved.is_file() {
+                return Err("This file is unavailable on this device.".into());
+            }
+            let mut location = resolved.into_os_string();
+            if let Some(line) = file.line.filter(|line| *line > 0) {
+                location.push(format!(":{line}"));
+                if let Some(column) = file.column.filter(|column| *column > 0) {
+                    location.push(format!(":{column}"));
+                }
+            }
+            editor.arg("--goto").arg(location);
+        } else {
+            editor.arg(root);
+        }
+        let status = editor
+            .status()
+            .map_err(|error| format!("Could not launch VS Code: {error}"))?;
+        if !status.success() {
+            return Err(format!("VS Code could not open the target ({status})."));
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
