@@ -46,6 +46,11 @@ Where conditional routes leave order ambiguous, use a horizontal arrangement
 for small groups or a circular arrangement for larger groups. An unconditional
 loop is a configuration anomaly.
 
+The top of a node accepts input from nodes above it. The bottom sends
+output to nodes below it. Routes within a row and routes going upward use
+the left or right sides at both ends. Self-loops use separate side ports
+for input and output.
+
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
 matching trigger and condition set. Hover highlights the node or the edge and

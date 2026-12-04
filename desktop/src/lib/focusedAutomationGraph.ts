@@ -166,3 +166,48 @@ export function nearestGraphEndpoint(
   const distance = (point: {x:number;y:number}) => (pointer.x-point.x)**2+(pointer.y-point.y)**2;
   return distance(source) <= distance(target) ? 'output' : 'trigger';
 }
+
+type GraphPoint = {x: number; y: number};
+
+export function graphConnector(from: GraphPoint, to: GraphPoint, loop: boolean, lane: number) {
+  const halfWidth = graphNodeWidth / 2;
+  const halfHeight = graphNodeHeight / 2;
+  const arrowGap = 5;
+  const laneOffset = Math.ceil(lane / 2) * 14 * (lane % 2 ? 1 : -1);
+  const dx = to.x - from.x;
+  const dy = to.y - from.y;
+
+  if (dy > 0.01) {
+    const source = {x: from.x, y: from.y + halfHeight};
+    const target = {x: to.x, y: to.y - halfHeight - arrowGap};
+    const bend = Math.max(22, Math.min(72, (target.y - source.y) / 2));
+    const neck = Math.min(12, bend / 2);
+    const startY = source.y + neck;
+    const endY = target.y - neck;
+    const path = `M ${source.x} ${source.y} L ${source.x} ${startY} C ${source.x + laneOffset} ${source.y + bend}, ${target.x + laneOffset} ${target.y - bend}, ${target.x} ${endY} L ${target.x} ${target.y}`;
+    return {source, target, path};
+  }
+
+  const facing = !loop && Math.abs(dx) >= graphNodeWidth + 30;
+  const sourceSide = facing ? Math.sign(dx) : 1;
+  const targetSide = facing ? -sourceSide : sourceSide;
+  const source = {x: from.x + sourceSide * halfWidth, y: from.y + 12};
+  const target = {x: to.x + targetSide * (halfWidth + arrowGap), y: to.y - 12};
+
+  if (!facing) {
+    const clearance = Math.max(source.x, target.x) + 34 + lane * 11;
+    const path = `M ${source.x} ${source.y} C ${clearance} ${source.y}, ${clearance} ${target.y}, ${target.x} ${target.y}`;
+    return {source, target, path};
+  }
+
+  const gap = Math.abs(target.x - source.x);
+  const neck = Math.min(18, gap / 6);
+  const startX = source.x + sourceSide * neck;
+  const endX = target.x + targetSide * neck;
+  const midX = (source.x + target.x) / 2;
+  const midY = Math.abs(dy) < 0.01 && Math.abs(dx) > graphNodeWidth * 2
+    ? from.y - halfHeight - 22 - lane * 12
+    : (source.y + target.y) / 2 + laneOffset;
+  const path = `M ${source.x} ${source.y} C ${startX} ${source.y}, ${startX} ${midY}, ${midX} ${midY} S ${endX} ${target.y}, ${target.x} ${target.y}`;
+  return {source, target, path};
+}

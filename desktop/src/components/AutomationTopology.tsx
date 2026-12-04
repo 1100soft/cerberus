@@ -1,4 +1,4 @@
-import {focusAutomationGraph, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
+import {focusAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
@@ -78,7 +78,6 @@ function edgeContext(edge: TopologyEdge) {
 
 type GraphLayout = ReturnType<typeof focusAutomationGraph>;
 type Highlight = {nodeId: string; edgeId?: string; side?: GraphEditorTarget['side']};
-type Point = {x:number; y:number};
 
 function GraphConnections({layout, names, highlight, setHighlight, edit}: {
   layout: GraphLayout; names: Map<string,string>; highlight?: Highlight;
@@ -96,24 +95,11 @@ function GraphConnections({layout, names, highlight, setHighlight, edit}: {
       const laneKey = JSON.stringify([edge.from,edge.to].sort());
       const lane = lanes.get(laneKey) || 0;
       lanes.set(laneKey,lane+1);
-      const offset = lane === 0 ? 0 : Math.ceil(lane/2)*14*(lane%2 ? 1 : -1);
-      const loop = edge.from === edge.to;
-      const lateral = !loop && Math.abs(from.y-to.y) < graphNodeHeight;
-      const direction = from.y <= to.y ? 1 : -1;
-      const start: Point = loop ? {x:from.x+graphNodeWidth/2,y:from.y+14} :
-        lateral ? {x:from.x,y:from.y-graphNodeHeight/2} : {x:from.x,y:from.y+direction*graphNodeHeight/2};
-      const end: Point = loop ? {x:to.x+graphNodeWidth/2+4,y:to.y-14} :
-        lateral ? {x:to.x,y:to.y-graphNodeHeight/2-5} : {x:to.x,y:to.y-direction*(graphNodeHeight/2+5)};
-      const bend = Math.max(22,Math.min(72,Math.abs(end.y-start.y)/2));
-      const path = loop ?
-        `M ${start.x} ${start.y} C ${start.x+36+lane*11} ${start.y+20}, ${end.x+36+lane*11} ${end.y-20}, ${end.x} ${end.y}` :
-        lateral ?
-          `M ${start.x} ${start.y} C ${start.x} ${start.y-32-lane*11}, ${end.x} ${end.y-32-lane*11}, ${end.x} ${end.y}` :
-          `M ${start.x} ${start.y} C ${start.x+offset} ${start.y+bend*direction}, ${end.x+offset} ${end.y-bend*direction}, ${end.x} ${end.y}`;
+      const {path, source, target} = graphConnector(from,to,edge.from === edge.to,lane);
       const sideAt = (event: MouseEvent<SVGPathElement>) => {
         const rect = svg.current!.getBoundingClientRect();
         return nearestGraphEndpoint({x:(event.clientX-rect.left)*layout.width/rect.width,
-          y:(event.clientY-rect.top)*layout.height/rect.height}, loop?start:from, loop?end:to);
+          y:(event.clientY-rect.top)*layout.height/rect.height}, source,target);
       };
       const show = (event: MouseEvent<SVGPathElement>) => {
         const side=sideAt(event);

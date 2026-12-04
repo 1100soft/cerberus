@@ -194,7 +194,7 @@ try{
  assert.equal(compositeMail.edges[0].precedence[0].phase,'dispatch');
  const pendingMail=mailGraph(expenseRule,'available',null);
  assert(pendingMail.edges.every(edge=>edge.folderMatch==='unresolved'&&!edge.precedence.length));
- const {focusAutomationGraph,nearestGraphEndpoint}=await import(pathToFileURL(join(dir,'focusedAutomationGraph.mjs')));
+ const {focusAutomationGraph,graphConnector,nearestGraphEndpoint}=await import(pathToFileURL(join(dir,'focusedAutomationGraph.mjs')));
  const layoutNodes=ids=>ids.map(id=>({id,title:id,enabled:true,outputs:[]}));
  const edge=(from,to,conditional=false,compatibility='compatible')=>({
    id:from+'→'+to,from,to,trigger:'handoff',output:{conditional},input:{conditions:['handoff'],flags:[]},filters:{},compatibility,
@@ -218,6 +218,25 @@ try{
  assert(focusAutomationGraph(layoutNodes(['solo','other']),[],'solo').positions.has('solo'));
  assert.equal(nearestGraphEndpoint({x:5,y:0},{x:0,y:0},{x:10,y:0}),'output');
  assert.equal(nearestGraphEndpoint({x:6,y:0},{x:0,y:0},{x:10,y:0}),'trigger');
+ const top={x:200,y:100};
+ const bottom={x:200,y:240};
+ const downRoute=graphConnector(top,bottom,false,0);
+ assert.deepEqual(downRoute.source,{x:200,y:132});
+ assert.deepEqual(downRoute.target,{x:200,y:203});
+ const upRoute=graphConnector(bottom,top,false,0);
+ assert.deepEqual(upRoute.source,{x:290,y:252});
+ assert.deepEqual(upRoute.target,{x:295,y:88});
+ const right={x:424,y:100};
+ const rightRoute=graphConnector(top,right,false,0);
+ const leftRoute=graphConnector(right,top,false,0);
+ assert.deepEqual(rightRoute.source,{x:290,y:112});
+ assert.deepEqual(rightRoute.target,{x:329,y:88});
+ assert.deepEqual(leftRoute.source,{x:334,y:112});
+ assert.deepEqual(leftRoute.target,{x:295,y:88});
+ assert.notEqual(graphConnector(top,right,false,1).path,rightRoute.path);
+ const selfRoute=graphConnector(top,top,true,0);
+ assert.equal(nearestGraphEndpoint(selfRoute.source,selfRoute.source,selfRoute.target),'output');
+ assert.equal(nearestGraphEndpoint(selfRoute.target,selfRoute.source,selfRoute.target),'trigger');
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);
