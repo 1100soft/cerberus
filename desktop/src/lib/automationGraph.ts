@@ -1,5 +1,6 @@
+import {candidateNodeOrders} from './automationGraphOrdering';
 import {layoutConnectedAutomationGraph} from './focusedAutomationGraph';
-import {routeAutomationGraph} from './automationGraphRouting';
+import {compareRouting, routeAutomationGraph} from './automationGraphRouting';
 import type {TopologyEdge, TopologyNode} from './automationTopology';
 
 export function displayRoutes(edges: TopologyEdge[]) {
@@ -21,6 +22,13 @@ export function routeAutomationChain(nodes: TopologyNode[], edges: TopologyEdge[
   ];
   let layout = ranked;
   let routes = routeAutomationGraph(layout.positions,layout.width,layout.height,connections);
+  for(const positions of candidateNodeOrders(ranked.positions,ranked.width,connections).slice(1)){
+    const candidate=routeAutomationGraph(positions,ranked.width,ranked.height,connections);
+    if(compareRouting(candidate.quality,routes.quality)<0){
+      layout={...ranked,positions};
+      routes=candidate;
+    }
+  }
   for (const spacing of [2,3]) {
     if (routes.size === connections.length) break;
     const width = ranked.width*spacing, height = ranked.height*spacing;
@@ -36,4 +44,4 @@ export function routeAutomationChain(nodes: TopologyNode[], edges: TopologyEdge[
 
 export type RoutedChain = ReturnType<typeof routeAutomationChain>;
 export const emptyAutomationChain = {layout: layoutConnectedAutomationGraph([],[],''),
-  routes: new Map() as RoutedChain['routes'], unrouted:0};
+  routes: new Map() as Pick<RoutedChain['routes'],'get'>, unrouted:0};

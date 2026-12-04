@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraph']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -241,7 +241,8 @@ try{
  assert(layoutAutomationGraph(layoutNodes(['solo','other']),[]).positions.has('solo'));
  assert.equal(nearestGraphEndpoint({x:5,y:0},{x:0,y:0},{x:10,y:0}),'output');
  assert.equal(nearestGraphEndpoint({x:6,y:0},{x:0,y:0},{x:10,y:0}),'trigger');
- const {routeAutomationGraph}=await import(pathToFileURL(join(dir,'automationGraphRouting.mjs')));
+ const {compareRouting,routeAutomationGraph}=await import(pathToFileURL(join(dir,'automationGraphRouting.mjs')));
+ const {routeAutomationChain}=await import(pathToFileURL(join(dir,'automationGraph.mjs')));
  const ports=new Map([['top',{x:140,y:84}],['bottom',{x:140,y:224}],['right',{x:364,y:84}]]);
  const routed=routeAutomationGraph(ports,504,364,[
    {id:'down',from:'top',to:'bottom'},{id:'up',from:'bottom',to:'top'},
@@ -326,6 +327,23 @@ try{
        const paths=routeAutomationGraph(cycle.positions,cycle.width,cycle.height,connections);
        assert.equal(paths.size,connections.length,project.name+' routes must all fit');
        verifyGrid(cycle.positions,paths);
+       const arranged=routeAutomationChain(live.nodes,live.edges,reviewNode.id);
+       assert.equal(arranged.unrouted,0);
+       assert(compareRouting(arranged.routes.quality,paths.quality)<0,'Reordering should improve on fixed node order');
+       const byTitle=title=>arranged.layout.nodes.find(node=>node.title===title).id;
+       const ciFixId=byTitle('CI fix');
+       const ciEvent=arranged.layout.events.find(event=>event.targetId===ciFixId);
+       const releaseEdge=arranged.layout.edges.find(edge=>edge.from===releaseScript.id&&edge.to===releaseAgent.id);
+       const x=id=>arranged.layout.positions.get(id).x;
+       assert.equal(x(releaseScript.id),x(releaseAgent.id));
+       assert.equal(x(ciEvent.id),x(ciFixId));
+       assert((x(ciFixId)-x(releaseAgent.id))*(x(ciFixId)-x(commitEvent.id))<0,'CI fix should sit between the other Review inputs');
+       for(const id of [ciEvent.id,releaseEdge.id]){
+         const route=arranged.routes.get(id);
+         assert(route.points.every(point=>point.x===route.source.x),'Each feeder arrow should run straight down');
+       }
+       assert.deepEqual(routeAutomationChain([...live.nodes].reverse(),[...live.edges].reverse(),releaseAgent.id).layout.positions,
+         arranged.layout.positions,'Placement must be stable across selection and definition order');
 
      }
      const ciFix=liveDefinitions.find(job=>job.title==='CI fix');

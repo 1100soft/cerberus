@@ -48,7 +48,9 @@ mouse wheel zooms around the pointer.
 Rank nodes by the longest remaining path to a leaf, then by how far they
 are from a root. Give independent direct successors of the same automation
 a shared row. A shorter branch can end on that row while a sibling branch
-continues below. Within a row, sort by automation ID. This places A and E
+continues below. Within each row, try different horizontal orders and align
+independent feeders with their destinations. Use automation IDs to keep
+the search deterministic. This places A and E
 above D, then B, then C and F, for the
 chains A → B → C, D → C, and E → B → F.
 
@@ -75,8 +77,11 @@ Place nodes and arrow tracks on an invisible grid with one grid line
 between neighboring nodes in the default layout. Use rounded right
 angles and route around nodes. Arrows may share a track or overlap
 entirely. At perpendicular crossings, leave a gap in the vertical arrow.
-Compare routing orders by how many routes fit, then by crossings and
-turns. If the initial spacing cannot fit all the arrows, try wider
+Compare node arrangements and routing orders by how many routes fit,
+then by crossings and ambiguous shared tracks, followed by turns and
+total length.
+The search compares a bounded set of candidates within the existing ranks.
+If the initial spacing cannot fit all the arrows, try wider
 spacing. Use the Outputs list to select a specific overlapping route.
 
 The graph worker derives topology, ranks nodes, and routes the arrows.

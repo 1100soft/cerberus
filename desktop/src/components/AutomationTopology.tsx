@@ -82,7 +82,7 @@ type GraphLayout = RoutedChain['layout'];
 type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'};
 
 function GraphConnections({layout, routes, names, highlight, setHighlight, edit}: {
-  layout: GraphLayout; routes: RoutedChain['routes']; names: Map<string,string>; highlight?: Highlight;
+  layout: GraphLayout; routes: Pick<RoutedChain['routes'],'get'>; names: Map<string,string>; highlight?: Highlight;
   setHighlight: (value?: Highlight) => void; edit: Props['edit'];
 }) {
   const marker = useId();

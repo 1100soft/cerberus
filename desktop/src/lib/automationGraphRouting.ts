@@ -1,7 +1,7 @@
 import {graphNodeHeight, graphNodeWidth} from './focusedAutomationGraph';
 
-type Point = {x: number; y: number};
-type Connection = {id: string; from: string; to: string};
+export type Point = {x: number; y: number};
+export type Connection = {id: string; from: string; to: string};
 type Route = {connection: Connection; cells: number[]; sourcePort: number; targetPort: number; cost: number};
 type Track = {route: Route; axis: number};
 
@@ -134,7 +134,10 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
       entries.some(b=>b.axis===1&&a.route.connection.from!==b.route.connection.from))).length;
     const turns = routed.reduce((total,route)=>total+route.cells.filter((id,index)=>
       index>0 && index<route.cells.length-1 && axis(route.cells[index-1],id)!==axis(id,route.cells[index+1])).length,0);
-    return {routed,tracks,crossings,turns,cost:routed.reduce((total,route)=>total+route.cost,0)};
+    const overlaps = [...segments.values()].filter(owners=>owners.some(a=>owners.some(b=>
+      a.connection.from!==b.connection.from && a.connection.to!==b.connection.to))).length;
+    const routeDistance = routed.reduce((total,route)=>total+route.cells.length-1,0);
+    return {routed,tracks,crossings,overlaps,turns,distance:routeDistance};
   };
 
   const shortestFirst = [...connections].sort((a,b) => {
@@ -145,9 +148,9 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
     return length(a)-length(b);
   });
   const options = [shortestFirst,[...shortestFirst].reverse(),connections];
-  const best = options.map(solve).sort((a,b)=>b.routed.length-a.routed.length ||
-    a.crossings-b.crossings || a.turns-b.turns || a.cost-b.cost)[0];
-  return new Map(best.routed.map(route => {
+  const best = options.map(solve).sort((a,b)=>compareRouting(
+    {...a,count:a.routed.length},{...b,count:b.routed.length}))[0];
+  const routes = new Map(best.routed.map(route => {
     const gaps = new Set(route.cells.filter((id,index) => index>0 && index<route.cells.length-1 &&
       axis(route.cells[index-1],id)===1 && axis(id,route.cells[index+1])===1 &&
       best.tracks.get(id)?.some(track=>track.axis===0 && track.route.connection.from!==route.connection.from)));
@@ -158,6 +161,15 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
       visiblePath: roundedPath(route.cells.map(pixels), gaps, route.cells),
     }];
   }));
+  return Object.assign(routes,{quality:{count:routes.size,crossings:best.crossings,
+    overlaps:best.overlaps,turns:best.turns,distance:best.distance}});
+}
+
+type RoutingQuality = {count: number; crossings: number; overlaps: number; turns: number; distance: number};
+
+export function compareRouting(a: RoutingQuality,b: RoutingQuality) {
+  return b.count-a.count || a.crossings+a.overlaps-(b.crossings+b.overlaps) ||
+    a.turns-b.turns || a.distance-b.distance;
 }
 
 function roundedPath(points: Point[], gaps = new Set<number>(), cells: number[] = []) {
