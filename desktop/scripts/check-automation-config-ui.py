@@ -186,7 +186,7 @@ script = r"""
  await select('mailbox-job');
  assert(node('mailbox-job').getAttribute('aria-description').includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
  await select('email-source');
- assert(graph().querySelector('.automation-graph-strokes [stroke-dasharray]'),'Blocked connectors need a distinct pattern');
+ assert(graph().querySelector('.automation-graph-strokes [opacity="0.5"] path'),'Blocked connector should be half-opacity');
  await select('plain-producer');
  assert(routeText('plain-producer','ordinary → Plain consumer')&&!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
  await select('email-source');
@@ -207,7 +207,7 @@ script = r"""
  await pause(100);
  const available=routeText('email-source','triage → Email triage');
  assert(available&&!available.includes('Unavailable')&&!available.includes('could not be checked'),'Newer mailbox configuration was superseded');
- assert(graph().querySelector('.automation-graph-strokes [stroke-dasharray]'),'Uncertain connectors need a distinct pattern');
+ assert(graph().querySelector('.automation-graph-strokes [opacity="0.5"] path'),'Uncertain connector should be half-opacity');
 
  assert(mount.querySelector('[aria-label="Select Producer"]'),'Out-of-project item missing from global rows');
  stage='edit graph and list';
@@ -464,6 +464,14 @@ script = r"""
  sampleNode.focus();
  await wait(()=>sampleNode.classList.contains('automation-node-highlight'));
  const highlightWidth=()=>parseFloat(getComputedStyle(sampleNode).outlineWidth)*graphScale();
+ const stroke=()=>graph().querySelector('.automation-graph-strokes path');
+ const arrowhead=()=>graph().querySelector('.automation-graph-connections marker');
+ const shaftSize=()=>Number(stroke().getAttribute('stroke-width'))*graphScale();
+ const headSize=()=>Number(arrowhead().getAttribute('markerWidth'))*graphScale();
+ const originalShaft=shaftSize(),originalHead=headSize();
+ assert(originalShaft>=2.99&&originalHead>=11.99,'Arrow strokes and heads should be prominent: '+originalShaft+'/'+originalHead);
+ assert(graph().querySelector('[aria-label="Arrow legend"]').textContent.includes('UnconditionalConditional'),'Arrow legend missing');
+ assert(!graph().querySelector('.automation-graph-strokes [stroke-dasharray]'),'Arrow strokes should be continuous');
  const originalLabelSize=labelSize(),originalOutlineWidth=highlightWidth();
  const fits=()=>{
    const frame=viewport.getBoundingClientRect(), drawing=board.getBoundingClientRect();
@@ -481,6 +489,8 @@ script = r"""
  await wait(()=>board.style.transform!==oldTransform);
  assert(pointUnderCursor().every((point,index)=>Math.abs(point-anchorBefore[index])<0.005),'Wheel zoom moved the point under the cursor');
  assert(Math.abs(labelSize()-originalLabelSize)<0.1,'Graph zoom changed the label size');
+ assert(Math.abs(shaftSize()-originalShaft)<0.05,'Graph zoom changed arrow thickness');
+ assert(Math.abs(headSize()-originalHead)<0.05,'Graph zoom changed arrowhead size');
  assert(Math.abs(highlightWidth()-originalOutlineWidth)<0.35,'Graph zoom changed the highlight width');
  const position=viewport.scrollLeft;
  const pointer=(type,clientX)=>canvas.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:23,pointerType:'mouse',button:0,clientX,clientY:y}));

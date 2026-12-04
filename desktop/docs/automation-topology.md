@@ -79,8 +79,11 @@ between neighboring nodes in the default layout. Use rounded right
 angles and route around nodes. Arrows can share their initial path from
 one output port or their final approach to one input port. Elsewhere they
 cross at right angles, with a gap in the vertical arrow. Draw each
-shared segment once. Use a solid stroke when any route on the segment
-is unconditional. Conditional and unconditional routes between the same
+shared segment once at full opacity when any route on it is unconditional
+and half opacity when all routes on it are conditional. The corner
+legend shows both styles. Use app zoom for stroke width, arrowhead size,
+corner radius, and crossing gaps. Clamp a bend or gap only where adjoining
+features leave too little room. Conditional and unconditional routes between the same
 two nodes leave by separate output ports and merge at the input. Compare
 arrangements and routing orders by how many routes fit, then by crossings,
 turns, and length. Try wider spacing when it helps clarify the routes.

@@ -255,7 +255,8 @@ try{
  assert.deepEqual(routed.get('fanin').points.at(-2),routed.get('down').points.at(-2),'Incoming arrows share the final segment');
  assert.equal(routed.get('up').source.y,224);
  assert.equal(routed.get('lateral').target.y,84);
- const loopRoute=routeAutomationGraph(ports,504,364,[{id:'loop',from:'right',to:'right'}]).get('loop');
+ const loopRouteMap=routeAutomationGraph(ports,504,364,[{id:'loop',from:'right',to:'right'}]);
+ const loopRoute=loopRouteMap.get('loop');
  assert.notDeepEqual(loopRoute.source,loopRoute.target);
  assert(loopRoute.path.includes(' Q '),'Turns must be rounded');
  const verifyGrid=(positions, routes)=>{
@@ -286,7 +287,23 @@ try{
  const shared=graphStrokeGeometry(mixed,mixedConnections).segments.filter(stroke=>stroke.routeIds.length===2);
  assert(shared.length>0 && shared.every(stroke=>!stroke.conditional),'The shared track is rendered once and solid');
  const crossingStrokes=graphStrokeGeometry(crossings,[{id:'vertical'},{id:'horizontal'}]).segments;
- assert(crossingStrokes.some(stroke=>(stroke.fromGap||stroke.toGap)&&graphStrokePath(stroke,0.5)!==graphStrokePath(stroke,1)));
+ const gapStrokes=crossingStrokes.filter(stroke=>stroke.fromGap||stroke.toGap);
+ assert.equal(gapStrokes.length,2);
+ const endpoints=path=>path.match(/-?[0-9]+(?:\.[0-9]+)?/g).map(Number);
+ const longCorner=[{x:0,y:0},{x:28,y:0},{x:56,y:0},{x:84,y:0},{x:112,y:0},
+   {x:112,y:28},{x:112,y:56},{x:112,y:84},{x:112,y:112}];
+ const bend=graphStrokeGeometry(new Map([['bend',{points:longCorner}]]),[{id:'bend'}]).bends[0];
+ for(const zoom of [0.25,0.5,1,2]){
+   for(const stroke of gapStrokes){
+     const coordinates=endpoints(graphStrokePath(stroke,zoom));
+     const cut=stroke.fromGap?Math.abs(coordinates[1]-stroke.from.y):Math.abs(coordinates[3]-stroke.to.y);
+     assert(Math.abs(cut*zoom-6)<0.01,'Crossing gaps should use a fixed screen size');
+   }
+   const [x,y]=endpoints(graphStrokePath(bend,zoom));
+   assert(Math.abs((Math.abs(x-bend.corner.x)+Math.abs(y-bend.corner.y))*zoom-9)<0.01,
+     'Turns should use a fixed screen radius');
+ }
+ assert(crossingStrokes.some(stroke=>stroke.arrow),'Merged straight runs preserve arrowheads');
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);

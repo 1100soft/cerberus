@@ -1512,5 +1512,8 @@ input[type="number"] { text-align: right; }
 .automation-emits > .automation-field-heading { justify-content: flex-start; gap: 8px; }
 
 .automation-graph-event > button { border-radius: 50%; padding-inline: 15px; }
-.automation-graph-controls { display: flex; justify-content: flex-end; padding-inline: 10px; }
+.automation-graph-controls { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-inline: 10px; }
 .automation-graph-controls button { display: inline-grid; place-items: center; padding: 4px; }
+.automation-graph-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .75rem; }
+.automation-graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.automation-graph-legend svg { color: var(--accent-codex); }

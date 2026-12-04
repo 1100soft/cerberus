@@ -1,4 +1,4 @@
-import {graphStrokeDashOffset, graphStrokePath} from '../lib/automationGraphStrokes';
+import {graphArrowHead, graphArrowWidth, graphStrokePath} from '../lib/automationGraphStrokes';
 import {Maximize} from 'lucide-react';
 import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/automationGraph';
 import {useAutomationGraph} from '../lib/useAutomationGraph';
@@ -90,19 +90,20 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
   const marker = useId();
   const svg = useRef<SVGSVGElement>(null);
   return <svg ref={svg} className="automation-graph-connections" role="group" aria-label="Route connectors" viewBox={`0 0 ${layout.width} ${layout.height}`}>
-    <defs><marker id={marker} markerWidth={8/zoom} markerHeight={8/zoom} viewBox="0 0 8 8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+    <defs><marker id={marker} markerWidth={graphArrowHead/zoom} markerHeight={graphArrowHead/zoom} viewBox="0 0 8 8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"/>
     </marker></defs>
     <g aria-hidden="true" className="automation-graph-strokes">
-      {[...strokes.segments,...strokes.bends].map(stroke=>{
-        const active=!!highlight?.edgeId && stroke.routeIds.includes(highlight.edgeId);
-        const width=(active?3.25:2)/zoom;
-        return <path key={stroke.id} d={graphStrokePath(stroke,zoom)} fill="none" stroke="currentColor"
-          className={active?'automation-route-stroke-active':undefined} strokeWidth={width}
-          strokeDasharray={stroke.conditional?`${5/zoom} ${4/zoom}`:undefined}
-          strokeDashoffset={stroke.conditional?graphStrokeDashOffset(stroke,zoom):undefined}
-          markerEnd={'arrow' in stroke && stroke.arrow?`url(#${marker})`:undefined}/>;
-      })}
+      {[false,true].map(conditional=><g key={String(conditional)} opacity={conditional?0.5:1}
+        data-conditional={conditional}>
+        {[...strokes.segments,...strokes.bends].filter(stroke=>stroke.conditional===conditional).map(stroke=>{
+          const active=!!highlight?.edgeId && stroke.routeIds.includes(highlight.edgeId);
+          const width=(active?graphArrowWidth+1:graphArrowWidth)/zoom;
+          return <path key={stroke.id} d={graphStrokePath(stroke,zoom)} fill="none" stroke="currentColor"
+            className={active?'automation-route-stroke-active':undefined} strokeWidth={width}
+            markerEnd={'arrow' in stroke && stroke.arrow?`url(#${marker})`:undefined}/>;
+        })}
+      </g>)}
     </g>
     {displayRoutes(layout.edges).map(matches => {
       const edge=matches[0];
@@ -271,6 +272,15 @@ export function AutomationTopology(props: Props) {
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
     {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid.</p>}
     <div className="automation-graph-controls">
+      <div className="automation-graph-legend" role="group" aria-label="Arrow legend">
+        {[false,true].map(conditional=><span key={String(conditional)}>
+          <svg width="32" height={graphArrowHead} viewBox="0 0 32 12" aria-hidden="true" opacity={conditional?0.5:1}>
+            <path d="M0 6 H20" fill="none" stroke="currentColor" strokeWidth={graphArrowWidth}/>
+            <path d="M20 0 L32 6 L20 12 Z" fill="currentColor"/>
+          </svg>
+          {conditional?'Conditional':'Unconditional'}
+        </span>)}
+      </div>
       <button type="button" title="Fit graph to viewport" aria-label="Fit graph to viewport" onClick={fitGraph}><Maximize size={15}/></button>
     </div>
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
