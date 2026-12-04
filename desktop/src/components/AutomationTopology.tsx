@@ -1,4 +1,5 @@
-import {layoutConnectedAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
+import {routeAutomationGraph} from '../lib/automationGraphRouting';
+import {layoutConnectedAutomationGraph, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
@@ -77,7 +78,7 @@ function edgeContext(edge: TopologyEdge) {
 }
 
 type GraphLayout = ReturnType<typeof layoutConnectedAutomationGraph>;
-type Highlight = {nodeId: string; edgeId?: string; side?: GraphEditorTarget['side']};
+type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'};
 
 function displayRoutes(edges: TopologyEdge[]) {
   const groups = new Map<string, TopologyEdge[]>();
@@ -90,23 +91,20 @@ function displayRoutes(edges: TopologyEdge[]) {
   return [...groups.values()].map(matches => matches.sort((a,b)=>a.input.setIndex-b.input.setIndex));
 }
 
-function GraphConnections({layout, names, highlight, setHighlight, edit}: {
-  layout: GraphLayout; names: Map<string,string>; highlight?: Highlight;
+function GraphConnections({layout, routes, names, highlight, setHighlight, edit}: {
+  layout: GraphLayout; routes: ReturnType<typeof routeAutomationGraph>; names: Map<string,string>; highlight?: Highlight;
   setHighlight: (value?: Highlight) => void; edit: Props['edit'];
 }) {
   const marker = useId();
   const svg = useRef<SVGSVGElement>(null);
-  const lanes = new Map<string,number>();
   return <svg ref={svg} className="automation-graph-connections" role="group" aria-label="Route connectors" viewBox={`0 0 ${layout.width} ${layout.height}`}>
-    <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
+    <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
       <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
     </marker></defs>
     {displayRoutes(layout.edges).map(([edge]) => {
-      const from = layout.positions.get(edge.from)!, to = layout.positions.get(edge.to)!;
-      const laneKey = JSON.stringify([edge.from,edge.to].sort());
-      const lane = lanes.get(laneKey) || 0;
-      lanes.set(laneKey,lane+1);
-      const {path, source, target} = graphConnector(from,to,edge.from === edge.to,lane);
+      const route = routes.get(edge.id);
+      if (!route) return null;
+      const {path, visiblePath, source, target} = route;
       const sideAt = (event: MouseEvent<SVGPathElement>) => {
         const rect = svg.current!.getBoundingClientRect();
         return nearestGraphEndpoint({x:(event.clientX-rect.left)*layout.width/rect.width,
@@ -122,7 +120,7 @@ function GraphConnections({layout, names, highlight, setHighlight, edit}: {
         `Edit ${names.get(edge.from)} · ${edge.output.name}`;
       const blocked = !!edge.mailbox && edge.mailbox !== 'available';
       return <g key={edge.id} className={active?'automation-route-highlight':undefined}>
-        <path d={path} aria-hidden="true" fill="none" stroke="currentColor" className={blocked?'automation-graph-blocked':undefined}
+        <path d={visiblePath} aria-hidden="true" fill="none" stroke="currentColor" className={blocked?'automation-graph-blocked':undefined}
           strokeDasharray={blocked?'1 4':edge.compatibility==='uncertain'?'6 3':undefined} markerEnd={`url(#${marker})`}/>
         <path d={path} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to}
           className="automation-route-hit" role="button" aria-label={label} tabIndex={-1} ref={element=>{if(element&&element.getAttribute('title')!==label&&element.dataset.zoomTitle!==label)element.setAttribute('title',label);}}
@@ -139,6 +137,16 @@ function GraphConnections({layout, names, highlight, setHighlight, edit}: {
             const side=sideAt(event);
             edit(side==='output'?edge.from:edge.to,{side,edge},event.currentTarget);
           }}/>
+      </g>;
+    })}
+    {layout.events.map(event => {
+      const route = routes.get(event.id);
+      if (!route) return null;
+      return <g key={event.id}>
+        <path d={route.visiblePath} aria-hidden="true" fill="none" stroke="currentColor" markerEnd={`url(#${marker})`}/>
+        <path d={route.path} data-event-edge={event.id} className="automation-route-hit" role="button"
+          aria-label={`Edit ${event.title} trigger`} tabIndex={-1}
+          onClick={click=>edit(event.targetId,{side:'event',event},click.currentTarget)}/>
       </g>;
     })}
   </svg>;
@@ -160,7 +168,32 @@ export function AutomationTopology(props: Props) {
   const factKey = JSON.stringify([...facts]);
   const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox, folders),
     [jobs, repositories, project?.id, factKey, mailbox, folders]);
-  const layout = useMemo(() => layoutConnectedAutomationGraph(graph.nodes, graph.edges, selectedId), [graph, selectedId]);
+  type RoutedChain = {layout: GraphLayout; routes: ReturnType<typeof routeAutomationGraph>; unrouted: number};
+  const chains = useMemo(() => new Map<string,RoutedChain>(),[graph]);
+  const {layout,routes,unrouted} = useMemo(() => {
+    const cached = chains.get(selectedId);
+    if (cached) return cached;
+    const ranked = layoutConnectedAutomationGraph(graph.nodes,graph.edges,selectedId);
+    const connections = [
+      ...displayRoutes(ranked.edges).map(([edge])=>edge),
+      ...ranked.events.map(event=>({id:event.id,from:event.id,to:event.targetId})),
+    ];
+    let layout = ranked;
+    let routes = routeAutomationGraph(layout.positions,layout.width,layout.height,connections);
+    for (const spacing of [2,3]) {
+      if (routes.size === connections.length) break;
+      const width = ranked.width*spacing, height = ranked.height*spacing;
+      const positions = new Map([...ranked.positions].map(([id,{x,y}])=>[id,{x:x*spacing,y:y*spacing}]));
+      const candidate = routeAutomationGraph(positions,width,height,connections);
+      if (candidate.size > routes.size) {
+        layout = {...ranked,width,height,positions};
+        routes = candidate;
+      }
+    }
+    const result = {layout,routes,unrouted:connections.length-routes.size};
+    for (const node of ranked.nodes) chains.set(node.id,result);
+    return result;
+  },[chains,graph,selectedId]);
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
   const zoomAnchor = useRef<{x: number; y: number}>();
@@ -236,6 +269,7 @@ export function AutomationTopology(props: Props) {
   if (!hasGraph) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
   return <>
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
+    {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid. See Outputs for details.</p>}
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
       aria-label="Project automation graph"
       onPointerDown={event => {
@@ -271,7 +305,16 @@ export function AutomationTopology(props: Props) {
     <div className="automation-graph-stage" style={{width: layout.width * zoom + size.width, height: layout.height * zoom + size.height}}>
     <div className="automation-graph-board" style={{width:layout.width,height:layout.height,
       left: size.width / 2, top: size.height / 2, transform: `scale(${zoom})`}}>
-      <GraphConnections layout={layout} names={names} highlight={highlight} setHighlight={setHighlight} edit={edit}/>
+      <GraphConnections layout={layout} routes={routes} names={names} highlight={highlight} setHighlight={setHighlight} edit={edit}/>
+      {layout.events.map(event=>{
+        const point=layout.positions.get(event.id)!;
+        return <div className="automation-graph-node automation-graph-event" key={event.id}
+          style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
+          <button type="button" data-graph-event={event.id} title={event.title}
+            aria-label={`Edit ${event.title} trigger for ${names.get(event.targetId)}`}
+            onClick={click=>edit(event.targetId,{side:'event',event},click.currentTarget)}><strong>{event.title}</strong></button>
+        </div>;
+      })}
       {layout.nodes.map(node => {
           const point=layout.positions.get(node.id)!;
           const routes = outgoing.get(node.id) || [];

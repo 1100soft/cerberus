@@ -1517,3 +1517,5 @@ input[type="number"] { text-align: right; }
 .automation-io > .automation-emits { flex: 1 1 160px; }
 .automation-io > .automation-emits:has(.automation-output-row) { flex-basis: 100%; }
 .automation-emits > .automation-field-heading { justify-content: flex-start; gap: 8px; }
+
+.automation-graph-event > button { border-radius: 50%; padding-inline: 15px; }

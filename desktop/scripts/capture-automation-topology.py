@@ -15,11 +15,13 @@ from gi.repository import GLib, Gtk, WebKit2
 parser = argparse.ArgumentParser(description=__doc__)
 parser.add_argument('data_dir', type=Path)
 parser.add_argument('output_dir', type=Path)
-parser.add_argument('view', choices=['release', 'architecture', 'mail', 'mail-evidence'])
+parser.add_argument('view', choices=['release', 'architecture', 'review', 'mail', 'mail-evidence'])
 args = parser.parse_args()
 project_name, selection, titles = {
     'release': ('Mountlet', 'Publish', {'Integrate', 'Publish', 'Release publish'}),
     'architecture': ('Mountlet', 'Architect', {'Review', 'Architect', 'Architect review', 'Architect repair'}),
+    'review': ('Mountlet', 'Review', {'Review', 'Architect', 'Architect review', 'Architect repair',
+                                   'CI fix', 'Integrate', 'Publish', 'Release', 'Release publish', 'Revise'}),
     'mail': ('1100', 'Email triage', {'Email triage', 'Email injection guard', 'Email expense', 'Email support', 'Email feedback'}),
     'mail-evidence': ('1100', 'Email triage', {'Email triage', 'Email injection guard', 'Email expense', 'Email support', 'Email feedback'}),
 }[args.view]
@@ -49,6 +51,7 @@ fixture = {
     'mailbox': {key: mailbox.get(key) for key in ('enabled', 'inbox', 'drafts', 'sent', 'notes', 'metadata')},
     'folders': [{'path': name, 'delimiter': '/', 'selectable': name != 'Folders'} for name in sorted(folders)],
     'showEvidence': args.view == 'mail-evidence',
+    'zoomOut': args.view == 'review',
 }
 
 script = r"""
@@ -92,6 +95,12 @@ script = r"""
   for(let i=0;i<100&&!mount.querySelector('[data-graph-edge]');i++)await pause();
   if(!mount.querySelector('[data-graph-edge]'))throw Error('Expected graph connections');
   if(getComputedStyle(mount.querySelector('.automation-panes')).display!=='grid')throw Error('Automation stylesheet did not load');
+  if(fixture.zoomOut){
+    const pane=mount.querySelector('.automation-graph-scroll');
+    const rect=pane.getBoundingClientRect();
+    pane.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:270,
+      clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
+  }
   if(fixture.showEvidence){
     const node=mount.querySelector(`[data-graph-node="${fixture.selection}"]`);
     const details=node.parentElement.querySelector('details');
@@ -106,7 +115,7 @@ script = r"""
 
 window = Gtk.OffscreenWindow()
 view = WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral())
-view.set_size_request(2200 if args.view == 'architecture' else 1680, 1080)
+view.set_size_request(2200 if args.view in ('architecture', 'review') else 1680, 1080)
 window.add(view)
 window.show_all()
 result = 1

@@ -3,7 +3,7 @@ import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerC
 import type {MailboxConfig, MailFolder} from './feedback';
 import { automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
-import type { SavedPrompt } from './savedPrompts';
+import type { SavedPrompt, Trigger } from './savedPrompts';
 import type { Repository } from '../types';
 
 export type MailboxAvailability = 'checking' | 'available' | 'unavailable' | 'failed';
@@ -11,11 +11,14 @@ export type ManualEligibility = 'eligible' | 'ineligible' | 'pending';
 type TopologyOutput = (HandoffOutput & {kind: 'handoff'}) |
   {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false} |
   {kind: 'mail-move'; id: string; name: string; destination: string[]; conditional: false};
+export type TopologyEvent = {id: string; title: string; setIndex: number; condition: Trigger};
+
 export type TopologyNode = {
   id: string;
   title: string;
   enabled: boolean;
   externalTrigger: boolean;
+  events: TopologyEvent[];
   eligibility?: ManualEligibility;
   mailbox?: MailboxAvailability;
   outputs: (TopologyOutput & { matched: boolean; folderMatch?: 'missing' | 'unresolved' })[];
@@ -39,11 +42,30 @@ export function inTopologyProject(job: SavedPrompt, project: Repository) {
   return job.trigger === 'manual' ? local() : targetsProject(job, project.id, local);
 }
 
-function hasExternalTrigger(job: SavedPrompt) {
+function externalConditionSets(job: SavedPrompt) {
   const producerScopedCommit = job.architectureProducerId &&
     (job.commitContent === 'architecture' || job.commitContent === 'architectureInvalid');
-  return automationConditionSets(job).some(set => set.length > 0 && !set.includes('handoff') &&
-    !set.includes('afterIdle') && !(producerScopedCommit && set.includes('commit')));
+  return automationConditionSets(job).flatMap((conditions, setIndex) =>
+    conditions.length && !conditions.includes('handoff') && !conditions.includes('afterIdle') &&
+    !(producerScopedCommit && conditions.includes('commit')) ? [{conditions, setIndex}] : []);
+}
+
+function topologyEvents(job: SavedPrompt, sets: ReturnType<typeof externalConditionSets>): TopologyEvent[] {
+  const labels: Record<Trigger, string> = {
+    feedback: 'Email', manual: 'Manual', interval: 'Interval', afterIdle: 'After work completes',
+    fileChange: 'File change', changeCount: 'Changed lines', commit: 'Commit',
+    ciPass: 'CI passes', ciFail: 'CI fails', handoff: 'Handoff', idleTime: 'Idle time',
+    push: 'Push', pullRequest: 'Pull request',
+  };
+  return sets.filter(set => !set.conditions.includes('manual')).map(({conditions, setIndex}) => {
+    const filters = edgeFilters(job, conditions);
+    const folder = filters.feedbackPath?.length ? folderPathLabel(filters.feedbackPath) : filters.feedbackFolder;
+    const details = [filters.commitContent, filters.commitBranch &&
+      (filters.commitAllExcept ? 'except ' + filters.commitBranch : filters.commitBranch),
+      filters.emailRecipient, folder, conditions.includes('interval') && job.minutes + ' min'];
+    const title = [conditions.map(condition => labels[condition]).join(' + '), ...details].filter(Boolean).join(' · ');
+    return {id: JSON.stringify(['event', job.id, setIndex]), title, setIndex, condition: conditions[0]};
+  });
 }
 
 function edgeFilters(job: SavedPrompt, conditions: TopologyEdge['input']['conditions']): TopologyEdge['filters'] {
@@ -103,7 +125,8 @@ export function deriveAutomationTopology(
   for (const job of definitions) {
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
-    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, externalTrigger: hasExternalTrigger(job), eligibility,
+    const entrySets = externalConditionSets(job);
+    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
       outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
     for (const output of job.declaredOutputs || []) {

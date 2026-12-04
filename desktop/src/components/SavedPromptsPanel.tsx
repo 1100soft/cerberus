@@ -287,25 +287,30 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
     if(!editorTarget||!editingJob)return;
     const root=editorRoot.current;
     if(!root)return;
-    const {edge}=editorTarget;
     let control: HTMLElement|null = null;
-    if(editorTarget.side==='trigger'){
-      const set=matchingConditionSets(editingJob,edge.trigger).find(item=>item.id===edge.input.id);
-      if(set)control=root.querySelector(`[data-editor-set="${set.setIndex}"] [data-condition="${edge.trigger}"] .automation-condition-edit`);
-    }else if(edge.output.kind==='commit'){
-      control=root.querySelector('[data-editor-output="commit"] .app-select');
-    }else if(edge.output.kind==='mail-move'){
-      control=Array.from(root.querySelectorAll<HTMLElement>('[data-editor-mail]')).find(button=>
-        button.dataset.editorMail===JSON.stringify(edge.output.kind==='mail-move'?edge.output.destination:[]))||null;
-    }else if(edge.output.declarationIndex!==undefined){
-      const input=root.querySelector<HTMLInputElement>(`[data-editor-handoff="${edge.output.declarationIndex}"] input`);
-      if(input){
-        input.focus({preventScroll:true});
-        input.select();
-        control=input;
-      }
+    if(editorTarget.side==='event'){
+      const {setIndex,condition}=editorTarget.event;
+      control=root.querySelector(`[data-editor-set="${setIndex}"] [data-condition="${condition}"] .automation-condition-edit`);
     }else{
-      control=root.querySelector('[data-editor-output="generated"]');
+      const {edge}=editorTarget;
+      if(editorTarget.side==='trigger'){
+        const set=matchingConditionSets(editingJob,edge.trigger).find(item=>item.id===edge.input.id);
+        if(set)control=root.querySelector(`[data-editor-set="${set.setIndex}"] [data-condition="${edge.trigger}"] .automation-condition-edit`);
+      }else if(edge.output.kind==='commit'){
+        control=root.querySelector('[data-editor-output="commit"] .app-select');
+      }else if(edge.output.kind==='mail-move'){
+        control=Array.from(root.querySelectorAll<HTMLElement>('[data-editor-mail]')).find(button=>
+          button.dataset.editorMail===JSON.stringify(edge.output.kind==='mail-move'?edge.output.destination:[]))||null;
+      }else if(edge.output.declarationIndex!==undefined){
+        const input=root.querySelector<HTMLInputElement>(`[data-editor-handoff="${edge.output.declarationIndex}"] input`);
+        if(input){
+          input.focus({preventScroll:true});
+          input.select();
+          control=input;
+        }
+      }else{
+        control=root.querySelector('[data-editor-output="generated"]');
+      }
     }
     control?.focus({preventScroll:true});
     const pane=root.querySelector<HTMLElement>('.automation-dialog-content');

@@ -204,6 +204,14 @@ script = r"""
  await wait(()=>node('producer'));
  stage='edge endpoint editor and keyboard return';
  const closeEdit=async()=>{mount.querySelector('[aria-label="Close edit automation"]').click();await wait(()=>!mount.querySelector('.automation-edit-dialog'));};
+ const commitEvent=await wait(()=>graph().querySelector('[aria-label="Edit Commit trigger for Producer"]'));
+ assert(getComputedStyle(commitEvent).borderTopLeftRadius==='50%','Event node must be elliptical');
+ assert(commitEvent.offsetWidth===2*commitEvent.offsetHeight,'Event node must have a 2:1 aspect ratio');
+ commitEvent.focus();
+ commitEvent.click();
+ await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="0"] [data-condition="commit"] .automation-condition-edit'));
+ await closeEdit();
+ assert(document.activeElement===commitEvent,'Focus did not return to the event node');
  const route=()=>[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='review → Consumer');
  const routeDetails=node('producer').parentElement.querySelector('details');
  routeDetails.open=true;

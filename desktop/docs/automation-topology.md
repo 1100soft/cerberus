@@ -39,7 +39,8 @@ semantics.
 
 Selecting a row in the global automation list selects the automation. A
 separate Log action opens its log. The graph follows both incoming and outgoing routes from the selected
-automation within the shared project. An isolated selection shows one node.
+automation within the shared project. An isolated selection shows one
+automation node and any of its event nodes.
 Choosing another automation in the same connected set centers it without
 changing node positions or routes. Drag the graph background to pan. The
 mouse wheel zooms around the pointer.
@@ -60,13 +61,23 @@ peers the same distance from an entry can run sideways. A producer-scoped commit
 on that automation's output. Return routes remain visible, and
 unconditional loops are flagged as anomalies.
 
-The top of a node accepts input from nodes above it. The bottom sends
-output to nodes below it. Routes within a row and routes going upward use
-the left or right sides at both ends. Self-loops use separate side ports
-for input and output.
+Arrows start and end at the middle of a node edge. The top accepts input
+from nodes above it and the bottom sends output to nodes below it. Routes
+within a row and routes going upward use the left or right sides at both
+ends. Self-loops use separate side ports for input and output.
+
+Place nodes and arrow tracks on an invisible grid. Use rounded right
+angles and route around nodes. Arrows can share tracks from the same
+source and along the final approach to the same input port. At other
+crossings, leave a gap in the vertical arrow. Compare routing orders by
+how many routes fit, then by crossings and turns. If the initial spacing
+cannot fit all the arrows, try wider spacing.
 
 Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
 two lines, with an ellipsis when it still overflows.
+Event nodes use the same text treatment in an ellipse. Each independently
+triggerable condition set gets an event node with its filters, where
+applicable. Clicking the event opens that condition in the editor.
 
 Show one arrow and list entry for each output reaching a destination.
 The generated `architecture-reviewed` handoff is one output regardless

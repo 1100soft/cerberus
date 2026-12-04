@@ -1,12 +1,14 @@
-import type {TopologyEdge, TopologyNode} from './automationTopology';
+import type {TopologyEdge, TopologyEvent, TopologyNode} from './automationTopology';
 
 export type GraphEditorTarget =
   | {side: 'trigger'; edge: TopologyEdge}
-  | {side: 'output'; edge: TopologyEdge};
+  | {side: 'output'; edge: TopologyEdge}
+  | {side: 'event'; event: TopologyEvent};
 
 export const graphNodeWidth = 112;
 export const graphNodeHeight = 56;
 const columnSpacing = 224;
+const eventSpacing = 168;
 const layerSpacing = 140;
 const margin = 56;
 
@@ -198,17 +200,31 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
   }
 
   const rows = [...groups.values()].sort((a, b) => b.remaining - a.remaining || a.progress - b.progress);
-  const widest = Math.max(1, ...rows.map(row => row.ids.length));
-  const width = (widest - 1) * columnSpacing + graphNodeWidth + margin * 2;
-  const height = Math.max(0, rows.length - 1) * layerSpacing + graphNodeHeight + margin * 2;
+  const nodesById = new Map(visible.map(node => [node.id,node]));
+  const slots = rows.map(row => {
+    const count = Math.max(0, ...row.ids.map(id => nodesById.get(id)?.events?.length ?? 0));
+    return {width: Math.max(columnSpacing, count * eventSpacing), hasEvents: count > 0};
+  });
+  const width = Math.max(columnSpacing, ...rows.map((row,index) => row.ids.length * slots[index].width)) + margin * 2;
   const positions = new Map<string, {x: number; y: number}>();
-  rows.forEach((row, rank) => row.ids.sort().forEach((id, column) => {
-    positions.set(id, {
-      x: width / 2 + (column - (row.ids.length - 1) / 2) * columnSpacing,
-      y: margin + graphNodeHeight / 2 + rank * layerSpacing,
+  const events: (TopologyEvent & {targetId: string})[] = [];
+  let y = margin + graphNodeHeight / 2;
+  rows.forEach((row, rank) => {
+    const slot = slots[rank];
+    const eventY = y;
+    if (slot.hasEvents) y += layerSpacing;
+    row.ids.sort().forEach((id, column) => {
+      const x = width / 2 + (column - (row.ids.length - 1) / 2) * slot.width;
+      positions.set(id, {x, y});
+      (nodesById.get(id)?.events || []).forEach((event,index,entries) => {
+        positions.set(event.id, {x: x + (index - (entries.length - 1) / 2) * eventSpacing, y: eventY});
+        events.push({...event, targetId: id});
+      });
     });
-  }));
-  return {nodes: visible, edges: routes, positions, loops, width, height};
+    if (rank < rows.length - 1) y += layerSpacing;
+  });
+  const height = y + graphNodeHeight / 2 + margin;
+  return {nodes: visible, edges: routes, events, positions, loops, width, height};
 }
 
 export function layoutConnectedAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge[], selectedId: string) {
@@ -235,47 +251,3 @@ export function nearestGraphEndpoint(
   return distance(source) <= distance(target) ? 'output' : 'trigger';
 }
 
-type GraphPoint = {x: number; y: number};
-
-export function graphConnector(from: GraphPoint, to: GraphPoint, loop: boolean, lane: number) {
-  const halfWidth = graphNodeWidth / 2;
-  const halfHeight = graphNodeHeight / 2;
-  const arrowGap = 5;
-  const laneOffset = Math.ceil(lane / 2) * 14 * (lane % 2 ? 1 : -1);
-  const dx = to.x - from.x;
-  const dy = to.y - from.y;
-
-  if (dy > 0.01) {
-    const source = {x: from.x, y: from.y + halfHeight};
-    const target = {x: to.x, y: to.y - halfHeight - arrowGap};
-    const bend = Math.max(22, Math.min(72, (target.y - source.y) / 2));
-    const neck = Math.min(12, bend / 2);
-    const startY = source.y + neck;
-    const endY = target.y - neck;
-    const path = `M ${source.x} ${source.y} L ${source.x} ${startY} C ${source.x + laneOffset} ${source.y + bend}, ${target.x + laneOffset} ${target.y - bend}, ${target.x} ${endY} L ${target.x} ${target.y}`;
-    return {source, target, path};
-  }
-
-  const facing = !loop && Math.abs(dx) >= graphNodeWidth + 30;
-  const sourceSide = facing ? Math.sign(dx) : 1;
-  const targetSide = facing ? -sourceSide : sourceSide;
-  const source = {x: from.x + sourceSide * halfWidth, y: from.y + 12};
-  const target = {x: to.x + targetSide * (halfWidth + arrowGap), y: to.y - 12};
-
-  if (!facing) {
-    const clearance = Math.max(source.x, target.x) + 34 + lane * 11;
-    const path = `M ${source.x} ${source.y} C ${clearance} ${source.y}, ${clearance} ${target.y}, ${target.x} ${target.y}`;
-    return {source, target, path};
-  }
-
-  const gap = Math.abs(target.x - source.x);
-  const neck = Math.min(18, gap / 6);
-  const startX = source.x + sourceSide * neck;
-  const endX = target.x + targetSide * neck;
-  const midX = (source.x + target.x) / 2;
-  const midY = Math.abs(dy) < 0.01 && Math.abs(dx) > graphNodeWidth * 2
-    ? from.y - halfHeight - 22 - lane * 12
-    : (source.y + target.y) / 2 + laneOffset;
-  const path = `M ${source.x} ${source.y} C ${startX} ${source.y}, ${startX} ${midY}, ${midX} ${midY} S ${endX} ${target.y}, ${target.x} ${target.y}`;
-  return {source, target, path};
-}
