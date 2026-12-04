@@ -106,10 +106,12 @@ of which approval produced it.
 
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
-matching trigger and condition set. Hover highlights the node or the edge and
-the endpoint that would open. Tooltips show the target and condition
-evidence. On a focused arrow, Left selects the output, Right selects or
-cycles through matching triggers, and Enter opens the selected endpoint.
+matching trigger and condition set. Keyboard navigation highlights the
+arrow and its editing endpoint. Pointer hover on a track shows
+one source → output → destination line for each route on that section.
+Clicking a track opens the editor without a focus outline or highlight
+in the graph. On a focused arrow, Left selects the output, Right selects
+or cycles through matching triggers, and Enter opens the selected endpoint.
 
 The definition editor's Output section has one row per output. Use Add
 output and select the row's type. Handoffs accept one name with suggestions

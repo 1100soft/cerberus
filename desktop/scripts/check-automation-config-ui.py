@@ -17,7 +17,7 @@ script = r"""
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  let stage="load";
  const browserErrors=[];window.addEventListener('error',event=>browserErrors.push(event.error?.stack||event.message));
- const wait=async(fn)=>{for(let i=0;i<120;i++){const result=fn();if(result)return result;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200)+' '+browserErrors.join(' | '));};
+ const wait=async(fn)=>{window.__automationConfigStage=stage;for(let i=0;i<120;i++){const result=fn();if(result)return result;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200)+' '+browserErrors.join(' | '));};
  const source=await(await fetch('/src/components/AutomationConfigDialog.tsx')).text();
  const lib=name=>source.match(new RegExp('from "([^"\\n]*/'+name+'\\.ts[^"\\n]*)"'))[1];
  const {api}=await import(lib('api'));const saved=await import(lib('savedPrompts'));
@@ -230,7 +230,7 @@ script = r"""
  assert(document.activeElement===commitEvent,'Focus did not return to the event node');
  const pointerEdge=()=>graphRoute('producer','review → Consumer');
  pointerEdge().focus();routeKey(pointerEdge(),'Enter');
- const outputInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));
+ const outputInput=await wait(()=>document.activeElement?.matches('.automation-edit-dialog [aria-label="Outgoing handoff name"]')&&document.activeElement);
  assert(document.activeElement===outputInput&&outputInput.value.slice(outputInput.selectionStart,outputInput.selectionEnd)==='(review)','Output did not focus the matching handoff token');
  await closeEdit();
  assert(document.activeElement===pointerEdge(),'Focus did not return to the route');
@@ -243,22 +243,36 @@ script = r"""
    const svg=path.ownerSVGElement, rect=svg.getBoundingClientRect(), box=svg.viewBox.baseVal;
    return {clientX:rect.left+point.x*rect.width/box.width,clientY:rect.top+point.y*rect.height/box.height,bubbles:true};
  };
+ const producerTracks=()=>[...graph().querySelectorAll('[data-graph-track]')].filter(track=>
+   JSON.parse(track.dataset.trackRoutes).includes(pointerEdge().dataset.graphEdge));
+ const sourcePoint=pointerEdge().getPointAtLength(0);
+ const targetPoint=pointerEdge().getPointAtLength(pointerEdge().getTotalLength());
+ const distance=(point,at)=>Math.hypot(point.x-at.x,point.y-at.y);
+ const nearestTrack=(at)=>producerTracks().filter(track=>JSON.parse(track.dataset.trackRoutes)[0]===pointerEdge().dataset.graphEdge)
+   .sort((a,b)=>distance(a.getPointAtLength(a.getTotalLength()/2),at)-distance(b.getPointAtLength(b.getTotalLength()/2),at))[0];
+ const shared=await wait(()=>producerTracks().find(track=>JSON.parse(track.dataset.trackRoutes).length>1));
+ const single=await wait(()=>producerTracks().find(track=>JSON.parse(track.dataset.trackRoutes).length===1));
+ const tooltip=track=>track.getAttribute('title')||track.dataset.zoomTitle;
+ assert(tooltip(shared).split('\n').length===JSON.parse(shared.dataset.trackRoutes).length,'Shared track needs one entry per route');
+ assert(tooltip(single)==='Producer → (review) → Consumer','Branch tooltip should describe just the local route');
+ assert(tooltip(shared).split('\n').every(line=>line.startsWith('Producer → (review) → ')),'Tooltip contained non-route text');
  for(const zoom of [1,1.4,1.5]){
-   stage='route hover at zoom '+zoom;
+   stage='section tooltips at zoom '+zoom;
    document.documentElement.style.setProperty('--ui-zoom',zoom);await pause(80);
-   const hit=pointerEdge();
-   for(const [ratio,label] of [[.05,'Edit Producer · review'],[.95,'Edit Consumer · handoff · Set 1']]){
-     const point=pointerAlong(hit,ratio);
-     hit.dispatchEvent(new MouseEvent('mousemove',point));
-     await wait(()=>(hit.getAttribute('title')||hit.dataset.zoomTitle)?.startsWith(label));
-     await wait(()=>graph().querySelector('.automation-node-highlight')?.dataset.graphNode===(ratio<.5?'producer':'consumer'));
-   }
-   for(const [ratio,selector] of [[.08,'[aria-label="Outgoing handoff name"]'],[.92,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
-     stage='pointer endpoint '+ratio+' at zoom '+zoom;
-     hit.dispatchEvent(new MouseEvent('click',pointerAlong(hit,ratio)));
+   shared.dispatchEvent(new MouseEvent('mousemove',pointerAlong(shared,.5)));
+   await wait(()=>document.querySelector('.zoom-tooltip:not([hidden])')?.textContent===tooltip(shared));
+   single.dispatchEvent(new MouseEvent('mousemove',pointerAlong(single,.5)));
+   await wait(()=>document.querySelector('.zoom-tooltip:not([hidden])')?.textContent===tooltip(single));
+   for(const [position,selector] of [[sourcePoint,'[aria-label="Outgoing handoff name"]'],[targetPoint,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
+     stage='pointer endpoint at zoom '+zoom+' '+selector;
+     const hit=nearestTrack(position);
+     hit.dispatchEvent(new PointerEvent('pointerdown',{bubbles:true,pointerType:'mouse',button:0}));
+     hit.dispatchEvent(new MouseEvent('click',pointerAlong(hit,.5)));
      await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog '+selector));
+     assert(!graph().querySelector('.automation-node-highlight,.automation-route-stroke-active'),'Pointer click highlighted the graph');
+     assert(getComputedStyle(hit).outlineStyle==='none','Route received a focus rectangle');
      await closeEdit();
-     assert(document.activeElement===hit,'Pointer focus did not return to the route');
+     assert(document.activeElement===hit,'Pointer focus did not return to the track');
    }
  }
  document.documentElement.style.setProperty('--ui-zoom','1');
@@ -270,7 +284,7 @@ script = r"""
  assert(graph().querySelectorAll('[data-edge-source="approvals"][data-edge-destination="followup"]').length===1,'A generated handoff must have one arrow');
  approvalRoute.focus();routeKey(approvalRoute,'Enter');
  stage='generated approval output';
- const generatedOutput=await wait(()=>mount.querySelector('[data-editor-output="generated"]'));
+ const generatedOutput=await wait(()=>document.activeElement?.matches('[data-editor-output="generated"]')&&document.activeElement);
  assert(document.activeElement===generatedOutput&&generatedOutput.textContent.includes('architecture-reviewed'),'Generated output was not focused');
  await closeEdit();
  stage='generated approval trigger';
@@ -580,6 +594,12 @@ def loaded(webview,event):
 
 view.connect('load-changed',loaded)
 view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(35,lambda:(Gtk.main_quit(),False)[1])
+def timeout():
+    def report(webview,result):
+        print('Automation configuration fixture timed out at '+webview.evaluate_javascript_finish(result).to_string(),file=sys.stderr)
+        Gtk.main_quit()
+    view.evaluate_javascript('window.__automationConfigStage || "startup"',-1,None,None,None,report)
+    return False
+GLib.timeout_add_seconds(55,timeout)
 Gtk.main()
 sys.exit(exit_code)

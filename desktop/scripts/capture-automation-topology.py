@@ -97,8 +97,15 @@ script = r"""
   if(!mount.querySelector('[data-graph-edge]'))throw Error('Expected graph connections');
   if(getComputedStyle(mount.querySelector('.automation-panes')).display!=='grid')throw Error('Automation stylesheet did not load');
   if(fixture.showEvidence){
-    const route=[...mount.querySelectorAll('[data-graph-edge]')].find(item=>item.getAttribute('aria-description')?.includes('takes precedence'));
-    route?.focus();
+    const findRoute=()=>[...mount.querySelectorAll('[data-graph-edge]')].find(item=>item.getAttribute('aria-description')?.includes('takes precedence'));
+    for(let i=0;i<100&&!findRoute();i++)await pause();
+    const route=findRoute();
+    const track=[...mount.querySelectorAll('[data-graph-track]')].find(item=>
+      JSON.parse(item.dataset.trackRoutes).includes(route?.dataset.graphEdge));
+    if(track){
+      const point=track.getPointAtLength(track.getTotalLength()/2).matrixTransform(track.getScreenCTM());
+      track.dispatchEvent(new MouseEvent('mousemove',{bubbles:true,clientX:point.x,clientY:point.y}));
+    }
   }
   await pause(250);
   window.__captureReady='ready';

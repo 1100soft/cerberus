@@ -4,7 +4,7 @@ import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/auto
 import {useAutomationGraph} from '../lib/useAutomationGraph';
 import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
 import { automationRequiresMailbox } from '../lib/automationDefinition';
 import { resolveAutomationRunAccount } from '../lib/automationAccounts';
@@ -89,6 +89,26 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
 }) {
   const marker = useId();
   const svg = useRef<SVGSVGElement>(null);
+  const routeGroups = useMemo(()=>displayRoutes(layout.edges),[layout.edges]);
+  const connections = useMemo(()=>new Map(routeGroups.map(matches=>[matches[0].id,matches[0]])),[routeGroups]);
+  const events = useMemo(()=>new Map(layout.events.map(event=>[event.id,event])),[layout.events]);
+  const tracks = useMemo(()=>[...strokes.segments,...strokes.bends].map(stroke=>{
+    const tooltip=stroke.routeIds.map(id=>{
+      const edge=connections.get(id);
+      if(edge){
+        const output=edge.output.conditional?`(${edge.output.name})`:edge.output.name;
+        return `${names.get(edge.from)} → ${output} → ${names.get(edge.to)}`;
+      }
+      const event=events.get(id);
+      return event?`${event.title} → ${names.get(event.targetId)}`:undefined;
+    }).filter(Boolean).join('\n');
+    return {stroke,tooltip,path:graphStrokePath(stroke,zoom)};
+  }),[strokes,connections,events,names,zoom]);
+  const sideAt = (event:MouseEvent<SVGPathElement>,route:NonNullable<ReturnType<RoutedChain['routes']['get']>>) => {
+    const rect=svg.current!.getBoundingClientRect();
+    return nearestGraphEndpoint({x:(event.clientX-rect.left)*layout.width/rect.width,
+      y:(event.clientY-rect.top)*layout.height/rect.height},route.source,route.target);
+  };
   return <svg ref={svg} className="automation-graph-connections" role="group" aria-label="Route connectors" viewBox={`0 0 ${layout.width} ${layout.height}`}>
     <defs><marker id={marker} markerWidth={graphArrowHead/zoom} markerHeight={graphArrowHead/zoom} viewBox="0 0 8 8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
       <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"/>
@@ -96,29 +116,20 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
     <g aria-hidden="true" className="automation-graph-strokes">
       {[false,true].map(conditional=><g key={String(conditional)} opacity={conditional?0.5:1}
         data-conditional={conditional}>
-        {[...strokes.segments,...strokes.bends].filter(stroke=>stroke.conditional===conditional).map(stroke=>{
+        {tracks.filter(({stroke})=>stroke.conditional===conditional).map(({stroke,path})=>{
           const active=!!highlight?.edgeId && stroke.routeIds.includes(highlight.edgeId);
           const width=(active?graphArrowWidth+1:graphArrowWidth)/zoom;
-          return <path key={stroke.id} d={graphStrokePath(stroke,zoom)} fill="none" stroke="currentColor"
+          return <path key={stroke.id} d={path} fill="none" stroke="currentColor"
             className={active?'automation-route-stroke-active':undefined} strokeWidth={width}
             markerEnd={'arrow' in stroke && stroke.arrow?`url(#${marker})`:undefined}/>;
         })}
       </g>)}
     </g>
-    {displayRoutes(layout.edges).map(matches => {
+    {routeGroups.map(matches => {
       const edge=matches[0];
       const route = routes.get(edge.id);
       if (!route) return null;
-      const {visiblePath, source, target} = route;
-      const sideAt = (event: MouseEvent<SVGPathElement>) => {
-        const rect = svg.current!.getBoundingClientRect();
-        return nearestGraphEndpoint({x:(event.clientX-rect.left)*layout.width/rect.width,
-          y:(event.clientY-rect.top)*layout.height/rect.height}, source,target);
-      };
-      const show = (event: MouseEvent<SVGPathElement>) => {
-        const side=sideAt(event);
-        setHighlight({edgeId:edge.id,side,nodeId:side==='output'?edge.from:edge.to});
-      };
+      const {visiblePath} = route;
       const active = highlight?.edgeId === edge.id;
       const selectedMatch = matches[active ? highlight.match ?? 0 : 0] || edge;
       const evidence = matches.map(match=>[
@@ -129,11 +140,9 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
       const label = active && highlight.side === 'trigger' ?
         `Edit ${names.get(edge.to)} · ${edge.trigger} · Set ${selectedMatch.input.setIndex+1}` :
         `Edit ${names.get(edge.from)} · ${edge.output.name}`;
-      const tooltip=`${label}\n${evidence}`;
       return <g key={edge.id}>
         <path d={visiblePath} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to} data-edge-output={edge.output.name}
-          className="automation-route-hit" role="button" aria-label={label} aria-description={evidence} tabIndex={0} ref={element=>{if(element&&element.getAttribute('title')!==tooltip&&element.dataset.zoomTitle!==tooltip)element.setAttribute('title',tooltip);}}
-          onMouseMove={show} onMouseLeave={()=>setHighlight(undefined)}
+          className="automation-route-keyboard" role="button" aria-label={label} aria-description={evidence} tabIndex={0}
           onFocus={()=>setHighlight({edgeId:edge.id,side:'output',nodeId:edge.from})} onBlur={()=>setHighlight(undefined)}
           onKeyDown={event=>{
             if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(event.key))return;
@@ -141,43 +150,52 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
             const side=event.key==='ArrowUp'||event.key==='ArrowLeft'?'output':
               event.key==='ArrowDown'||event.key==='ArrowRight'?'trigger':active?highlight.side||'output':'output';
             const nodeId=side==='output'?edge.from:edge.to;
-            if(event.key==='Enter'||event.key===' ')edit(nodeId,{side,edge:side==='trigger'?selectedMatch:edge},event.currentTarget);
-            else{
+            if(event.key==='Enter'||event.key===' '){
+              setHighlight(undefined);
+              edit(nodeId,{side,edge:side==='trigger'?selectedMatch:edge},event.currentTarget);
+            }else{
               const match=side==='trigger'&&active&&highlight.side==='trigger'?((highlight.match??0)+1)%matches.length:0;
               setHighlight({edgeId:edge.id,side,nodeId,match});
             }
-          }} onClick={event=>{
-            const side=sideAt(event);
-            edit(side==='output'?edge.from:edge.to,{side,edge},event.currentTarget);
           }}/>
       </g>;
     })}
-    {layout.events.map(event => {
-      const route = routes.get(event.id);
-      if (!route) return null;
-      return <g key={event.id}>
-        <path d={route.path} data-event-edge={event.id} className="automation-route-hit" role="button"
-          aria-label={`Edit ${event.title} trigger`} tabIndex={-1}
-          onClick={click=>edit(event.targetId,{side:'event',event},click.currentTarget)}/>
-      </g>;
-    })}
+    {tracks.map(({stroke,path,tooltip})=><path key={stroke.id} d={path} data-graph-track={stroke.id}
+      data-track-routes={JSON.stringify(stroke.routeIds)} className="automation-route-hit" tabIndex={-1}
+      ref={element=>{
+        if(element&&element.getAttribute('title')!==tooltip&&element.dataset.zoomTitle!==tooltip)element.setAttribute('title',tooltip);
+      }}
+      onMouseDown={event=>{if(event.button===0)event.preventDefault();}}
+      onClick={event=>{
+        const id=stroke.routeIds[0],edge=connections.get(id),route=routes.get(id);
+        setHighlight(undefined);
+        if(edge&&route){
+          const side=sideAt(event,route);
+          edit(side==='output'?edge.from:edge.to,{side,edge},event.currentTarget);
+        }else{
+          const trigger=events.get(id);
+          if(trigger)edit(trigger.targetId,{side:'event',event:trigger},event.currentTarget);
+        }
+      }}/>)}
   </svg>;
 }
 
-export function AutomationTopology(props: Props) {
+export const AutomationTopology = memo(function AutomationTopology(props: Props) {
   const {jobs, repositories, project, edit, selectedId} = props;
-  const facts = new Map<string, ManualEligibility>();
-  if (project) for (const job of jobs) {
-    if (job.trigger !== 'manual') continue;
-    const agent = !job.kind || job.kind === 'prompt';
-    const account = !agent || (job.target === 'new' &&
-      resolveAutomationRunAccount(job, project.id, project, ...props.accounts));
-    facts.set(job.id, job.handoffOnly || !account ? 'ineligible' : 'eligible');
-  }
-  const scoped = project ? jobs.filter(job => facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project)) : [];
-  const needsFolders = scoped.some(job => job.declaredOutputs?.some(output => output.kind === 'mail-move'));
-  const {status: mailbox, folders} = useProjectMailbox(project?.id, needsFolders || scoped.some(automationRequiresMailbox), needsFolders);
-  const factKey = JSON.stringify([...facts]);
+  const {facts,needsFolders,needsMailbox,factKey}=useMemo(()=>{
+    const facts = new Map<string, ManualEligibility>();
+    if (project) for (const job of jobs) {
+      if (job.trigger !== 'manual') continue;
+      const agent = !job.kind || job.kind === 'prompt';
+      const account = !agent || (job.target === 'new' &&
+        resolveAutomationRunAccount(job, project.id, project, ...props.accounts));
+      facts.set(job.id, job.handoffOnly || !account ? 'ineligible' : 'eligible');
+    }
+    const scoped = project ? jobs.filter(job => facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project)) : [];
+    const needsFolders = scoped.some(job => job.declaredOutputs?.some(output => output.kind === 'mail-move'));
+    return {facts,needsFolders,needsMailbox:needsFolders || scoped.some(automationRequiresMailbox),factKey:JSON.stringify([...facts])};
+  },[jobs,project,props.accounts]);
+  const {status: mailbox, folders}=useProjectMailbox(project?.id,needsMailbox,needsFolders);
   const {chain, error, pending} = useAutomationGraph({jobs,repositories,projectId:project?.id,selectedId,facts,factKey,mailbox,folders});
   const {layout,routes,strokes,unrouted} = chain || emptyAutomationChain;
   const scroll = useRef<HTMLDivElement>(null);
@@ -262,7 +280,7 @@ export function AutomationTopology(props: Props) {
     if(!fitMode.current) pane.scrollTo(point.x * zoom, point.y * zoom);
   }, [layout, chainKey, project?.id, selectedId, size, zoom]);
   useLayoutEffect(()=>setHighlight(undefined),[project?.id]);
-  const names = new Map(layout.nodes.map(node => [node.id, node.title]));
+  const names = useMemo(()=>new Map(layout.nodes.map(node=>[node.id,node.title])),[layout.nodes]);
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
   if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
   if (error) return <p className="panel-copy" role="status">Could not lay out the automation graph.</p>;
@@ -288,7 +306,7 @@ export function AutomationTopology(props: Props) {
       onPointerDown={event => {
         dragged.current = false;
         if (event.button !== 0 || event.pointerType !== 'mouse' ||
-          (event.target instanceof Element && event.target.closest('button, summary, details, [data-graph-edge]'))) return;
+          (event.target instanceof Element && event.target.closest('button, summary, details, [data-graph-track]'))) return;
         const pane = event.currentTarget;
         if (event.target === pane) return;
         const {x, y} = pointerPosition(pane, event.clientX, event.clientY);
@@ -352,4 +370,4 @@ export function AutomationTopology(props: Props) {
     </div>
     </div>
   </>;
-}
+});

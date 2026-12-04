@@ -14,7 +14,7 @@ import { inputDefinitionsError, unifyInput, type AutomationInput } from '../lib/
 import { refreshBlockedAutomations } from '../lib/savedPrompts';
 import { AutomationSettingsDialog } from './HandoffRetentionDialog';
 import { CopyButton } from './CopyButton';
-import { lazy, Suspense, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ClipboardPaste, Play, Plus, Trash2, ScrollText, X, WandSparkles, Square, Pencil, RefreshCw, ChevronLeft, ChevronRight, Settings as SettingsIcon } from 'lucide-react';
 import { AutomationContextMenu } from './AutomationContextMenu';
 import { AutomationRunList } from './AutomationRunList';
@@ -133,7 +133,7 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
       document.querySelector<HTMLElement>(`[data-condition="${condition}"] .automation-condition-edit`)?.focus();
     }
   },[editingCondition,dialogOpen]);
-  const localRepositories=localAutomationProjects(repositories);
+  const localRepositories=useMemo(()=>localAutomationProjects(repositories),[repositories]);
   const validIds=new Set(localRepositories.map(item=>item.id));
   const targets=includeFuture?localRepositories.map(item=>item.id):selectedIds.filter(id=>validIds.has(id));
   const resolveRoute=(repository:Repository)=>automationAccount(repository,provider,profiles,chatgptSettings,external,identities);
@@ -166,8 +166,8 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   useEffect(()=>{
     if(selectedId!==selectedAutomation)setSelectedAutomation(current=>current===selectedAutomation?selectedId:current);
   },[selectedId,selectedAutomation,setSelectedAutomation]);
-  const knownNames=knownHandoffNames(jobs);
-  const branchSets=knownBranchSets(jobs,editingJob?.id);
+  const knownNames=useMemo(()=>knownHandoffNames(jobs),[jobs]);
+  const branchSets=useMemo(()=>knownBranchSets(jobs,editingJob?.id),[jobs,editingJob?.id]);
   const draftOutputs=outputRows.flatMap(row=>row.kind==='handoff'?[row.name]:[]);
   const commitCount=outputRows.filter(row=>row.kind==='commit').length;
   const mayCommit=commitCount>0;
@@ -206,10 +206,11 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
       hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':
       ciMissing.length?'Repository events and CI need a GitHub or Azure DevOps identity for each selected project.':
       !manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
-  const savedPairWarnings=handoffPairWarnings(jobs,localRepositories);
+  const savedPairWarnings=useMemo(()=>handoffPairWarnings(jobs,localRepositories),[jobs,localRepositories]);
+  const conflictingJobs=useMemo(()=>new Set(jobs.filter(job=>triggerConflict(job,jobs)).map(job=>job.id)),[jobs]);
+  const graphAccounts=useMemo(()=>[profiles,chatgptSettings,external,identities] as [typeof profiles,typeof chatgptSettings,typeof external,typeof identities],[profiles,chatgptSettings,external,identities]);
   const graphProject=repositories.find(project=>project.id===initialRepositoryId);
   const reorderCards=useCardReorder(jobs.map(job=>job.id),ids=>{try{reorderSavedPrompts(ids);setNotice('');}catch(error){setNotice(`Could not reorder automations: ${String(error)}`);}});
-  void revision;
   const trySave=(job:SavedPrompt,priorities?:Record<string,number>)=>{try{savePrompt(job,priorities);setNotice('');return true;}catch(error){setNotice(`Automation was not saved: ${String(error)}`);return false;}};
   const paste=async()=>{try{setPrompt(await navigator.clipboard.readText());setNotice('');}catch(error){setNotice(`Could not paste: ${String(error)}`);}};
 
@@ -303,23 +304,28 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
           button.dataset.editorMail===JSON.stringify(edge.output.kind==='mail-move'?edge.output.destination:[]))||null;
       }else if(edge.output.declarationIndex!==undefined){
         const input=root.querySelector<HTMLInputElement>(`[data-editor-handoff="${edge.output.declarationIndex}"] input`);
-        if(input){
-          input.focus({preventScroll:true});
-          input.select();
-          control=input;
-        }
+        if(input)control=input;
       }else{
         control=root.querySelector('[data-editor-output="generated"]');
       }
     }
-    control?.focus({preventScroll:true});
-    const pane=root.querySelector<HTMLElement>('.automation-dialog-content');
-    if(control&&pane){
-      const bounds=pane.getBoundingClientRect(), target=control.getBoundingClientRect();
-      const zoom=parseFloat(getComputedStyle(document.body).zoom)||1;
-      if(target.top<bounds.top)pane.scrollTop+=(target.top-bounds.top-8)/zoom;
-      else if(target.bottom>bounds.bottom)pane.scrollTop+=(target.bottom-bounds.bottom+8)/zoom;
-    }
+    if(!control)return;
+    const target=control;
+    let reveal=0;
+    const frame=requestAnimationFrame(()=>{
+      reveal=requestAnimationFrame(()=>{
+        if(!target.isConnected)return;
+        target.focus({preventScroll:true});
+        if(target instanceof HTMLInputElement && editorTarget.side==='output' && editorTarget.edge.output.kind==='handoff')target.select();
+        const pane=root.querySelector<HTMLElement>('.automation-dialog-content');
+        if(!pane)return;
+        const bounds=pane.getBoundingClientRect(), rect=target.getBoundingClientRect();
+        const zoom=parseFloat(getComputedStyle(document.body).zoom)||1;
+        if(rect.top<bounds.top)pane.scrollTop+=(rect.top-bounds.top-8)/zoom;
+        else if(rect.bottom>bounds.bottom)pane.scrollTop+=(rect.bottom-bounds.bottom+8)/zoom;
+      });
+    });
+    return ()=>{cancelAnimationFrame(frame);cancelAnimationFrame(reveal);};
   },[dialogOpen,editingJob,editorTarget]);
 
   const editJob=(job:SavedPrompt,target?:GraphEditorTarget,origin?:HTMLElement|SVGElement)=>{
@@ -352,6 +358,16 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
     setNotice(job.kind==='git'?'This older Git action will be saved as a Script automation.':job.trigger==='afterIdle'?'This older trigger no longer runs automatically. Choose an interval or save it as manual.':job.target!=='new'&&job.kind!=='shell'&&job.kind!=='notification'?'This older conversation target will be saved as a new in-app conversation.':'');
     setDialogOpen(true);
   };
+  const openGraphRun=useCallback((id:string,run:{repositoryId:string;runId:string})=>{
+    setDetailRun(run);
+    setDetailJobId(id);
+  },[]);
+  const graphEditor=useRef(editJob);
+  useLayoutEffect(()=>{graphEditor.current=editJob;},[editJob]);
+  const openGraphEditor=useCallback((id:string,target?:GraphEditorTarget,origin?:HTMLElement|SVGElement)=>{
+    const job=savedPrompts().find(item=>item.id===id);
+    if(job)graphEditor.current(job,target,origin);
+  },[]);
   const editIndex=jobs.findIndex(job=>job.id===editingJob?.id);
   const adjacentJob=(offset:number)=>editIndex>=0&&jobs.length>1?jobs[(editIndex+offset+jobs.length)%jobs.length]:undefined;
   const navigateEdit=(offset:number)=>{const next=adjacentJob(offset);if(!next||generating||editingCondition)return;if(save(true))editJob(next);};
@@ -370,9 +386,9 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
         event.currentTarget.parentElement?.querySelector<HTMLElement>(`[data-automation-id="${CSS.escape(jobs[next].id)}"] .automation-row-select`)?.focus();
       }}}>
       <div><button type="button" className="automation-row-select" aria-label={`Select ${job.title}`} aria-pressed={selectedId===job.id} onClick={()=>setSelectedAutomation(job.id)}><strong>{job.title}</strong></button><small className={job.kind==='prompt'?`provider-name provider-${job.provider}`:'provider-name'}>{label} · {job.kind==='shell'?'Script':job.kind==='git'?'Git':job.kind==='notification'?'Notification':job.provider} · {job.conditions?.length?automationConditionSets(job).map(set=>set.map(condition=>condition==='commit'&&job.commitContent?commitRouteLabel[job.commitContent]:condition==='handoff'&&job.handoffName?`Handoff ${job.handoffName}`:conditionChoices.find(item=>item.value===condition)?.label||condition).join(' AND ')).join(' OR '):job.trigger==='interval'?`Every ${job.minutes} min`:job.trigger==='fileChange'?`Wait ${job.debounceSeconds||300} sec after changes`:job.trigger==='changeCount'?`${job.changeThreshold||10} changed lines · wait ${job.debounceSeconds||300} sec`:job.trigger==='commit'?`${job.commitAllExcept?'Commit on all except':'Commit on'} ${job.commitBranch}`:job.trigger==='ciPass'?`CI passes on ${job.commitAllExcept?'all except ':''}${job.commitBranch||'*'}`:job.trigger==='ciFail'?`CI fails on ${job.commitAllExcept?'all except ':''}${job.commitBranch||'*'}`:job.trigger==='handoff'?`Handoff ${job.handoffName}`:job.trigger==='afterIdle'?'After work completes':'Manual'}</small></div>
-      <div className="saved-prompt-actions"><button type="button" title="Open log" aria-label={`Log for ${job.title}`} onClick={()=>{setDetailRun(undefined);setDetailJobId(job.id);}}><ScrollText size={15}/></button><button type="button" title="Edit automation" aria-label={`Edit ${job.title}`} onClick={()=>editJob(job)}><Pencil size={15}/></button>{!legacy&&<button className="automation-primary-action" type="button" title="Run once in one project" aria-label={`Run ${job.title} now`} onClick={()=>{setRuntimeJob(job);}}><Play size={15}/></button>}{triggerConflict(job,jobs)&&<small className="config-error" role="status">Trigger conflict · Set priorities</small>}{job.state==='running'&&!executionRuns.some(run=>run.automationId===job.id)&&<button type="button" onClick={()=>trySave({...job,state:'error',errorUnread:true,lastResult:'Delivery state cleared for review. Check the destinations before running again.'})}>Clear pending</button>}{!legacy&&job.trigger!=='manual'&&<label><input type="checkbox" checked={job.enabled} onChange={event=>trySave({...job,enabled:event.target.checked,nextAt:event.target.checked?Date.now()+job.minutes*60_000:job.nextAt,ciSince:event.target.checked&&automationConditions(job).some(condition=>condition==='ciPass'||condition==='ciFail'||condition==='push'||condition==='pullRequest')?Date.now():job.ciSince,sawWorking:false})}/> Enabled</label>}<button type="button" aria-label={`Remove ${job.title}`} disabled={job.state==='running'} onClick={()=>{try{removePrompt(job.id);}catch(error){setNotice(String(error));}}}><Trash2 size={15}/></button></div>
+      <div className="saved-prompt-actions"><button type="button" title="Open log" aria-label={`Log for ${job.title}`} onClick={()=>{setDetailRun(undefined);setDetailJobId(job.id);}}><ScrollText size={15}/></button><button type="button" title="Edit automation" aria-label={`Edit ${job.title}`} onClick={()=>editJob(job)}><Pencil size={15}/></button>{!legacy&&<button className="automation-primary-action" type="button" title="Run once in one project" aria-label={`Run ${job.title} now`} onClick={()=>{setRuntimeJob(job);}}><Play size={15}/></button>}{conflictingJobs.has(job.id)&&<small className="config-error" role="status">Trigger conflict · Set priorities</small>}{job.state==='running'&&!executionRuns.some(run=>run.automationId===job.id)&&<button type="button" onClick={()=>trySave({...job,state:'error',errorUnread:true,lastResult:'Delivery state cleared for review. Check the destinations before running again.'})}>Clear pending</button>}{!legacy&&job.trigger!=='manual'&&<label><input type="checkbox" checked={job.enabled} onChange={event=>trySave({...job,enabled:event.target.checked,nextAt:event.target.checked?Date.now()+job.minutes*60_000:job.nextAt,ciSince:event.target.checked&&automationConditions(job).some(condition=>condition==='ciPass'||condition==='ciFail'||condition==='push'||condition==='pullRequest')?Date.now():job.ciSince,sawWorking:false})}/> Enabled</label>}<button type="button" aria-label={`Remove ${job.title}`} disabled={job.state==='running'} onClick={()=>{try{removePrompt(job.id);}catch(error){setNotice(String(error));}}}><Trash2 size={15}/></button></div>
       {job.state==='running'&&<small role="status">{executionRuns.some(run=>run.automationId===job.id)?`${executionRuns.filter(run=>run.automationId===job.id).length} active run(s)`:'Interrupted run · inspect log'}</small>}{(job.errorUnread===true||job.state==='error'&&job.errorUnread!==false)&&<small role="status" className="config-error">Error · Inspect for details</small>}
-      <AutomationRunList job={job} repositories={repositories} onOpen={run=>{setDetailRun(run);setDetailJobId(job.id);}}/>
+      <AutomationRunList job={job} repositories={repositories} revision={revision} onOpen={openGraphRun}/>
     </article>;})}</div>
     {!jobs.length&&<p className="panel-copy">No automations saved yet.</p>}
     </section>
@@ -380,8 +396,8 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
       <header><h3>Project graph</h3>{repositories.length>0&&<Select label="Graph project" triggerContent={graphProject?undefined:<span>Select a project</span>} value={graphProject?.id||''}
         options={repositories.map(project=>({value:project.id,label:project.displayName}))} onChange={onProjectChange}/>}</header>
       <AutomationTopology key={initialRepositoryId||''} jobs={jobs} repositories={repositories}
-        project={graphProject} selectedId={selectedId} accounts={[profiles,chatgptSettings,external,identities]}
-        edit={(id,target,origin)=>{const job=jobs.find(item=>item.id===id);if(job)editJob(job,target,origin);}}/>
+        project={graphProject} selectedId={selectedId} accounts={graphAccounts}
+        edit={openGraphEditor}/>
     </section>
     </div>
     {detailJobId&&jobs.find(item=>item.id===detailJobId)&&<Suspense fallback={<div className="automation-dialog-backdrop" role="status">Loading details…</div>}><AutomationLogDialog job={jobs.find(item=>item.id===detailJobId)!} repositories={repositories} initialRun={detailRun} onClose={()=>{setDetailJobId('');setDetailRun(undefined);}}/></Suspense>}
