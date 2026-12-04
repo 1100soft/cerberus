@@ -945,7 +945,7 @@ input[type="number"] { text-align: right; }
 .automation-log-lines .automation-log-error, .automation-detail-scroll > .automation-log-error { color: var(--status-error); }
 .automation-log-source, .automation-log-activity { color: var(--text-secondary); }
 @media (max-width: 680px) { .automation-log-dialog .automation-detail-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); } }
-.automation-emits { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.automation-emits { display: grid; gap: 8px; width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; font-weight: 600; }
 .saved-prompt-options > label:has([aria-label="Incoming handoff name"]) { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .saved-prompt-options [aria-label="Incoming handoff name"] { min-width: 0; width: 110px; padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: var(--text-primary); }
 .handoff-name-input { position: relative; display: inline-flex; flex: 1; min-width: 0; font-weight: 400; }
@@ -1026,8 +1026,6 @@ input[type="number"] { text-align: right; }
 .automation-output .automation-field-heading > span:last-child { margin-left: auto; }
 .automation-output .automation-field-heading .app-select { min-width: 0; max-width: 190px; margin-left: 0; }
 .automation-model-controls { flex-wrap: wrap; min-width: 0; }
-.automation-emits { flex-wrap: wrap; }
-.automation-emits > .handoff-name-input { flex: 1 1 160px; }
 .info-popover-button { display: inline-flex; align-items: center; justify-content: center; padding: 3px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .info-popover { position: fixed; z-index: 100; box-sizing: border-box; overflow: auto; padding: 12px; border: 1px solid var(--border-control); border-radius: 8px; background: var(--surface-raised); color: var(--text-primary); box-shadow: 0 8px 24px #0006; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .info-popover p { margin: 0 0 8px; }
@@ -1489,11 +1487,6 @@ input[type="number"] { text-align: right; }
 .automation-route-count { display: inline-block; margin-inline-start: 5px; padding: 0 4px; border: 1px solid var(--border-control); border-radius: 4px; }
 .automation-route-count.blocked { border-style: dotted; }
 .automation-route-count.uncertain { border-style: dashed; }
-.automation-mail-outputs { min-width: 0; display: grid; gap: 5px; justify-items: start; }
-.automation-mail-outputs.expanded { flex-basis: 100%; }
-.automation-emits:has(.automation-mail-outputs:not(.expanded)) > .handoff-name-input { flex-basis: 100px; }
-.automation-mail-output { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
-.automation-mail-outputs > section { width: 100%; min-width: 0; }
 
 .automation-definition-row[data-selected="true"] { background: var(--surface-control); box-shadow: inset 3px 0 var(--accent-codex-border); }
 .automation-row-select { min-width: 0; border: 0; padding: 0; text-align: left; background: transparent; color: inherit; }
@@ -1512,3 +1505,15 @@ input[type="number"] { text-align: right; }
 .automation-graph-stage > .automation-graph-board { position: absolute; margin: 0; transform-origin: top left; }
 .automation-graph-panning { cursor: grabbing; }
 .automation-graph-panning .automation-graph-stage { pointer-events: none; }
+
+.automation-output-row { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.automation-output-row > .app-select { max-width: 100%; }
+.automation-output-row > .handoff-name-input, .automation-output-destination { flex: 1 1 140px; min-width: 0; }
+.automation-output-destination { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.automation-output-destination > section { flex: 1 0 100%; min-width: 0; }
+.automation-output-remove { margin-inline-start: auto; }
+.app-select-group { padding: 6px 9px 3px; color: var(--text-secondary); font-size: .8em; }
+.automation-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.automation-io > .automation-emits { flex: 1 1 160px; }
+.automation-io > .automation-emits:has(.automation-output-row) { flex-basis: 100%; }
+.automation-emits > .automation-field-heading { justify-content: flex-start; gap: 8px; }

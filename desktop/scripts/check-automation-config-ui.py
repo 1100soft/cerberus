@@ -209,7 +209,7 @@ script = r"""
  routeDetails.open=true;
  const buttons=()=>route().querySelectorAll('.automation-route-actions button');
  buttons()[0].focus();buttons()[0].click();
- const outputInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));
+ const outputInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));
  assert(document.activeElement===outputInput&&outputInput.value.slice(outputInput.selectionStart,outputInput.selectionEnd)==='(review)','Output did not focus the matching handoff token');
  await closeEdit();
  assert(document.activeElement===buttons()[0],'Focus did not return to the route output choice');
@@ -234,7 +234,7 @@ script = r"""
      await wait(()=>hit.getAttribute('title')===label||hit.dataset.zoomTitle===label);
      await wait(()=>graph().querySelector('.automation-node-highlight')?.dataset.graphNode===(ratio<.5?'producer':'consumer'));
    }
-   for(const [ratio,selector] of [[.08,'[aria-label="Outgoing handoff names"]'],[.92,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
+   for(const [ratio,selector] of [[.08,'[aria-label="Outgoing handoff name"]'],[.92,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
      stage='pointer endpoint '+ratio+' at zoom '+zoom;
      hit.dispatchEvent(new MouseEvent('click',pointerAlong(hit,ratio)));
      await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog '+selector));
@@ -254,7 +254,7 @@ script = r"""
  const integrate=generatedRoutes.find(item=>item.textContent.includes('Set 2')&&item.textContent.includes('integrate approval'));
  integrate.querySelector('.automation-route-actions button').click();
  stage='generated approval output';
- const approvalInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));
+ const approvalInput=await wait(()=>mount.querySelector('.automation-edit-dialog [data-editor-handoff="1"] input'));
  assert(approvalInput.value.slice(approvalInput.selectionStart,approvalInput.selectionEnd)==='(integrate)','Generated route focused the wrong approval');
  assert(mount.querySelector('[data-editor-output="generated"]').textContent.includes('architecture-reviewed'),'Generated output was not identified');
  await closeEdit();
@@ -270,7 +270,7 @@ script = r"""
  loopNode.parentElement.querySelector('details').open=true;
  const loopChoices=loopNode.parentElement.querySelectorAll('.automation-route-actions button');
  stage='self-loop endpoint actions';
- loopChoices[0].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff names"]'));await closeEdit();
+ loopChoices[0].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));await closeEdit();
  loopChoices[1].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-condition="handoff"] .automation-condition-edit'));await closeEdit();
  stage='self-loop removal';
  saved.removePrompt('loop-fixture');
@@ -290,10 +290,21 @@ script = r"""
  assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Select Graph edit"]'),'Graph edit missed a pane');
  await editName(mount.querySelector('[aria-label="Edit Graph edit"]'),'List edit');
  assert(node('producer').textContent.includes('List edit'),'List edit missed graph');
+ const addOutput=async(kind)=>{
+   const count=mount.querySelectorAll('.automation-output-row').length;
+   (await wait(()=>mount.querySelector('[aria-label="Add output"]'))).click();
+   const row=await wait(()=>mount.querySelectorAll('.automation-output-row')[count]);
+   row.querySelector('.app-select').click();
+   (await wait(()=>document.querySelector(`[role="option"][data-value="${kind}"]`))).click();
+   await wait(()=>row.dataset.editorOutput===kind);
+ };
+ stage='commit output rows';
  const setDeclaration=async(opener,enabled)=>{
    opener.click();
-   const checkbox=await wait(()=>[...mount.querySelectorAll('.automation-emits label')].find(label=>label.textContent.trim()==='May commit')?.querySelector('input'));
-   if(checkbox.checked!==enabled)checkbox.click();
+   await wait(()=>mount.querySelector('.automation-edit-dialog'));
+   const row=mount.querySelector('[data-editor-output="commit"]');
+   if(enabled&&!row)await addOutput('commit');
+   if(!enabled&&row)row.querySelector('.automation-output-remove').click();
    (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
    await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  };
@@ -362,9 +373,14 @@ script = r"""
  saved.savePrompt({...base,id:'mail-reports',title:'Reports',trigger:'feedback',conditions:['feedback'],feedbackPath:[mailboxPath,'Reports']});
  await select('mail-output');
  const changeDestination=async(action,folder)=>{
+   stage='mail output · '+action;
    await wait(()=>node('mail-output'));
    node('mail-output').click();
-   (await wait(()=>[...mount.querySelectorAll('.automation-mail-outputs button')].find(button=>button.textContent===action))).click();
+   if(action==='Add mail destination')await addOutput('mail-move');
+   else {
+     const selector=action==='Change'?'[data-editor-mail]':'.automation-output-remove';
+     (await wait(()=>mount.querySelector('[data-editor-output="mail-move"] '+selector))).click();
+   }
    if(folder){
      const pickFolder=await wait(()=>mount.querySelector(`[aria-label="Mail output destination"] [data-folder-path="root/${folder}"] .mail-folder-name`));
      pickFolder.focus();

@@ -81,6 +81,40 @@ function reachable(forward: Map<string, string[]>, roots: Iterable<string>) {
   return distances;
 }
 
+function alignFanOut(ids: string[], forward: Map<string, string[]>, fanOuts: string[][]) {
+  const peers = new Map(ids.map(id => [id, id]));
+  const members = new Map(ids.map(id => [id, [id]]));
+  const groupedRoutes = () => {
+    const grouped = new Map<string, string[]>();
+    for (const [from, targets] of forward) {
+      const source = peers.get(from)!;
+      const next = new Set(grouped.get(source));
+      for (const id of targets) {
+        const target = peers.get(id)!;
+        if (source !== target) next.add(target);
+      }
+      grouped.set(source, [...next]);
+    }
+    return grouped;
+  };
+  let grouped = groupedRoutes();
+  for (const targets of fanOuts) {
+    for (const [index, id] of targets.entries()) {
+      const anchor = peers.get(id)!;
+      for (const target of targets.slice(index + 1)) {
+        const peer = peers.get(target)!;
+        if (peer === anchor || reachable(grouped, [anchor]).has(peer) || reachable(grouped, [peer]).has(anchor)) continue;
+        const joined = members.get(peer)!;
+        members.get(anchor)!.push(...joined);
+        for (const child of joined) peers.set(child, anchor);
+        members.delete(peer);
+        grouped = groupedRoutes();
+      }
+    }
+  }
+  return {grouped, members};
+}
+
 export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge[]) {
   const compare = (a: {id: string}, b: {id: string}) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   const visible = [...nodes].sort(compare);
@@ -106,7 +140,7 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     enabled.has(edge.from) && enabled.has(edge.to) && (!edge.mailbox || edge.mailbox === 'available') &&
     (edge.trigger === 'handoff' || (edge.trigger === 'commit' && edge.filters.architectureProducerId)));
   const distance = reachable(adjacencyFor(cycleRoutes), entries);
-  const candidates = cycleRoutes.filter(edge => distance.has(edge.from) && !entries.has(edge.to) &&
+  const candidates = cycleRoutes.filter(edge => distance.has(edge.from) && distance.get(edge.from)! < distance.get(edge.to)! && !entries.has(edge.to) &&
     !isUnconditionalRoute(edge, enabled));
   candidates.sort((a, b) => distance.get(a.from)! - distance.get(b.from)! ||
     Number(b.trigger === 'handoff') - Number(a.trigger === 'handoff') || compare(a, b));
@@ -117,6 +151,7 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     forward.set(from, targets);
   };
   for (const edge of candidates) rankBefore(edge.from, edge.to);
+  const fanOuts = ids.map(id => [...new Set(forward.get(id))].sort()).filter(targets => targets.length > 1);
   // Keep independent external entries ahead of non-entry peers with longer branches.
   for (const entry of externalEntries) {
     const downstream = reachable(forward, [entry]);
@@ -127,23 +162,25 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     }
   }
 
-  const inbound = new Map(ids.map(id => [id, 0]));
-  const fromRoot = new Map(ids.map(id => [id, 0]));
-  const toLeaf = new Map(ids.map(id => [id, 0]));
-  for (const targets of forward.values()) {
+  const {grouped, members} = alignFanOut(ids, forward, fanOuts);
+  const ranks = [...members.keys()];
+  const inbound = new Map(ranks.map(id => [id, 0]));
+  const fromRoot = new Map(ranks.map(id => [id, 0]));
+  const toLeaf = new Map(ranks.map(id => [id, 0]));
+  for (const targets of grouped.values()) {
     for (const id of targets) inbound.set(id, inbound.get(id)! + 1);
   }
 
-  const ordered = ids.filter(id => inbound.get(id) === 0);
+  const ordered = ranks.filter(id => inbound.get(id) === 0);
   for (const id of ordered) {
-    for (const next of forward.get(id) || []) {
+    for (const next of grouped.get(id) || []) {
       fromRoot.set(next, Math.max(fromRoot.get(next)!, fromRoot.get(id)! + 1));
       inbound.set(next, inbound.get(next)! - 1);
       if (inbound.get(next) === 0) ordered.push(next);
     }
   }
   for (const id of ordered.reverse()) {
-    for (const next of forward.get(id) || []) {
+    for (const next of grouped.get(id) || []) {
       toLeaf.set(id, Math.max(toLeaf.get(id)!, toLeaf.get(next)! + 1));
     }
   }
@@ -151,12 +188,12 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
   // Longest remaining chain sorts first. Within it, earlier roots precede joins.
   // Sinks share the bottom row regardless of the length of the paths into them.
   const groups = new Map<string, {remaining: number; progress: number; ids: string[]}>();
-  for (const id of ids) {
+  for (const id of ranks) {
     const remaining = toLeaf.get(id)!;
     const progress = remaining === 0 ? 0 : fromRoot.get(id)!;
     const key = `${remaining}:${progress}`;
     const group = groups.get(key) || {remaining, progress, ids: []};
-    group.ids.push(id);
+    group.ids.push(...members.get(id)!);
     groups.set(key, group);
   }
 
@@ -165,7 +202,7 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
   const width = (widest - 1) * columnSpacing + graphNodeWidth + margin * 2;
   const height = Math.max(0, rows.length - 1) * layerSpacing + graphNodeHeight + margin * 2;
   const positions = new Map<string, {x: number; y: number}>();
-  rows.forEach((row, rank) => row.ids.forEach((id, column) => {
+  rows.forEach((row, rank) => row.ids.sort().forEach((id, column) => {
     positions.set(id, {
       x: width / 2 + (column - (row.ids.length - 1) / 2) * columnSpacing,
       y: margin + graphNodeHeight / 2 + rank * layerSpacing,

@@ -1,8 +1,8 @@
-import { useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
+import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
 
-type Option = { value: string; label: string; count?: number };
+type Option = { value: string; label: string; count?: number; group?: string };
 type Props = {
   value: string;
   options: Option[];
@@ -109,8 +109,10 @@ export function Select({ value, options, onChange, label, disabled, className = 
     </button>
     {open && createPortal(<div ref={list} id={id} role="listbox" aria-label={label} tabIndex={-1} aria-activedescendant={`${id}-${active}`} className="app-select-menu" style={position}
       onKeyDown={menuKey}>
-      {options.map((option, index) => <div id={`${id}-${index}`} data-index={index} data-value={option.value} role="option" aria-selected={option.value === value} key={option.value} className={index === active ? "active" : ""}
-        onMouseMove={() => setActive(index)} onClick={() => choose(index)}><span>{option.label}</span>{option.count != null && <span className="option-count">{option.count}</span>}{option.value === value && <Check size={14} />}</div>)}
+      {options.map((option, index) => <Fragment key={option.value}>
+        {option.group && option.group !== options[index - 1]?.group && <div className="app-select-group" role="presentation">{option.group}</div>}
+        <div id={`${id}-${index}`} data-index={index} data-value={option.value} role="option" aria-selected={option.value === value} aria-label={option.group ? option.group + ' · ' + option.label : undefined} className={index === active ? "active" : ""}
+        onMouseMove={() => setActive(index)} onClick={() => choose(index)}><span>{option.label}</span>{option.count != null && <span className="option-count">{option.count}</span>}{option.value === value && <Check size={14} />}</div></Fragment>)}
     </div>, document.body)}
   </>;
 }

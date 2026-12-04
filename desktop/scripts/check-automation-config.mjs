@@ -207,6 +207,10 @@ try{
  assert(row('a')<row('d') && row('d')<row('b') && row('b')<row('c'));
  assert.equal(row('c'),row('f'));
  assert.deepEqual(layoutAutomationGraph([...rankedNodes].reverse(),[...rankedEdges].reverse()),ranked);
+ const fanOutLayout=layoutAutomationGraph(layoutNodes(['source','short','long','leaf']),
+   [edge('source','short'),edge('source','long'),edge('long','leaf')]);
+ assert.equal(fanOutLayout.positions.get('short').y,fanOutLayout.positions.get('long').y);
+ assert(fanOutLayout.positions.get('long').y<fanOutLayout.positions.get('leaf').y);
  const projectNodes=[...rankedNodes,...layoutNodes(['isolated','unrelated-a','unrelated-b'])];
  const projectEdges=[...rankedEdges,edge('unrelated-a','unrelated-b')];
  for(const {id} of rankedNodes) assert.deepEqual(layoutConnectedAutomationGraph(projectNodes,projectEdges,id),ranked);
@@ -287,7 +291,8 @@ try{
        const row=title=>cycle.positions.get(cycle.nodes.find(node=>node.title===title).id).y;
        assert(reviewNode.externalTrigger);
        assert(!cycle.nodes.find(node=>node.title==='Architect review').externalTrigger);
-       for(const title of ['Architect','Integrate','Publish','Revise']) assert(row('Review')<row(title),title+' should be below Review');
+       assert(row('Review')<row('Architect'));
+       for(const title of ['Integrate','Publish','Revise']) assert.equal(row(title),row('Architect'));
        assert(row('Architect')<row('Architect review'));
      }
      const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
