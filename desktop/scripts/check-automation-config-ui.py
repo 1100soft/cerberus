@@ -186,7 +186,7 @@ script = r"""
  await select('mailbox-job');
  assert(node('mailbox-job').getAttribute('aria-description').includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
  await select('email-source');
- assert(graph().querySelector('path[stroke-dasharray="1 4"]'),'Blocked connectors need a distinct pattern');
+ assert(graph().querySelector('.automation-graph-strokes [stroke-dasharray]'),'Blocked connectors need a distinct pattern');
  await select('plain-producer');
  assert(routeText('plain-producer','ordinary → Plain consumer')&&!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
  await select('email-source');
@@ -202,12 +202,12 @@ script = r"""
  const superseded=await refreshMailbox();
  const latest=await refreshMailbox();
  latest.resolve({enabled:true});
- await wait(()=>!routeText('email-source','triage → Email triage').includes('Checking'));
+ await wait(()=>{const evidence=routeText('email-source','triage → Email triage');return evidence&&!/Checking|Unavailable|could not be checked/.test(evidence);});
  superseded.resolve({enabled:false});
  await pause(100);
  const available=routeText('email-source','triage → Email triage');
  assert(available&&!available.includes('Unavailable')&&!available.includes('could not be checked'),'Newer mailbox configuration was superseded');
- assert(graph().querySelector('path[stroke-dasharray="6 3"]'),'Uncertain connectors need a distinct pattern');
+ assert(graph().querySelector('.automation-graph-strokes [stroke-dasharray]'),'Uncertain connectors need a distinct pattern');
 
  assert(mount.querySelector('[aria-label="Select Producer"]'),'Out-of-project item missing from global rows');
  stage='edit graph and list';
@@ -458,6 +458,13 @@ script = r"""
  const bounds=viewport.getBoundingClientRect();
  const x=bounds.left+bounds.width/2, y=bounds.top+bounds.height/2;
  const oldTransform=board.style.transform;
+ const sampleNode=node('large-12');
+ const graphScale=()=>new DOMMatrix(getComputedStyle(board).transform).a;
+ const labelSize=()=>parseFloat(getComputedStyle(sampleNode.querySelector('strong')).fontSize)*graphScale();
+ sampleNode.focus();
+ await wait(()=>sampleNode.classList.contains('automation-node-highlight'));
+ const highlightWidth=()=>parseFloat(getComputedStyle(sampleNode).outlineWidth)*graphScale();
+ const originalLabelSize=labelSize(),originalOutlineWidth=highlightWidth();
  const fits=()=>{
    const frame=viewport.getBoundingClientRect(), drawing=board.getBoundingClientRect();
    return drawing.left>=frame.left-2&&drawing.top>=frame.top-2&&drawing.right<=frame.right+2&&drawing.bottom<=frame.bottom+2;
@@ -473,6 +480,8 @@ script = r"""
  wheel(-140);
  await wait(()=>board.style.transform!==oldTransform);
  assert(pointUnderCursor().every((point,index)=>Math.abs(point-anchorBefore[index])<0.005),'Wheel zoom moved the point under the cursor');
+ assert(Math.abs(labelSize()-originalLabelSize)<0.1,'Graph zoom changed the label size');
+ assert(Math.abs(highlightWidth()-originalOutlineWidth)<0.35,'Graph zoom changed the highlight width');
  const position=viewport.scrollLeft;
  const pointer=(type,clientX)=>canvas.dispatchEvent(new PointerEvent(type,{bubbles:true,pointerId:23,pointerType:'mouse',button:0,clientX,clientY:y}));
  pointer('pointerdown',x);

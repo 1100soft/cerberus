@@ -1,7 +1,7 @@
 import {graphNodeHeight, graphNodeWidth} from './focusedAutomationGraph';
 
 export type Point = {x: number; y: number};
-export type Connection = {id: string; from: string; to: string};
+export type Connection = {id: string; from: string; to: string; conditional?: boolean};
 type Route = {connection: Connection; cells: number[]; sourcePort: number; targetPort: number; cost: number};
 type Track = {route: Route; axis: number};
 
@@ -44,9 +44,16 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
 
 
   const inputsFromAbove = new Set(connections.filter(edge=>positions.get(edge.from)!.y<positions.get(edge.to)!.y).map(edge=>edge.to));
+  const pairKey = (edge:Connection) => JSON.stringify([edge.from,edge.to]);
+  const pairStyles = new Map<string,number>();
+  for(const edge of connections) {
+    const key=pairKey(edge);
+    pairStyles.set(key,(pairStyles.get(key)||0)|(edge.conditional?1:2));
+  }
   const solve = (order: Connection[]) => {
     const routed: Route[] = [];
     const inputPorts=new Set<number>(), outputPorts=new Set<number>();
+    const mixedPorts=new Map<string,{conditional?:number;unconditional?:number;input:number}>();
     const tracks = new Map<number, Track[]>();
     const segments = new Map<number, Route[]>();
     const segmentId = (a: number, b: number) => Math.min(a, b) * 2 + axis(a,b);
@@ -131,11 +138,23 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
 
     for (const connection of order) {
       const from = positions.get(connection.from)!, to = positions.get(connection.to)!;
-      const sides = to.y > from.y ? [[1,3]] : [[0,2],[2,0],[0,0],[2,2]];
+      const key=pairKey(connection);
+      const mixed=pairStyles.get(key)===3;
+      const sides = to.y > from.y ? mixed&&connection.conditional ? [[0,3],[2,3]] : [[1,3]] : [[0,2],[2,0],[0,0],[2,2]];
       if(to.y<from.y && inputsFromAbove.has(connection.to)) sides.push([0,3],[2,3]);
-      const best = sides.map(([output,input])=>find(connection,output,input))
+      const pair=mixedPorts.get(key);
+      const kind=connection.conditional?'conditional':'unconditional';
+      const opposite=connection.conditional?'unconditional':'conditional';
+      const best = sides.filter(([output,input])=>!mixed||(!pair||(pair.input===input&&
+        (pair[kind]===undefined||pair[kind]===output)&&pair[opposite]!==output)))
+        .map(([output,input])=>find(connection,output,input))
         .filter((route): route is Route => !!route).sort((a,b)=>a.cost-b.cost)[0];
       if (!best) continue;
+      if(mixed){
+        const [output,input]=sides.find(([output,input])=>port(connection.from,output)===best.sourcePort &&
+          port(connection.to,input)===best.targetPort)!;
+        mixedPorts.set(key,{...pair,input,[kind]:output});
+      }
       routed.push(best);
       outputPorts.add(best.sourcePort);
       inputPorts.add(best.targetPort);
@@ -205,9 +224,9 @@ function roundedPath(points: Point[], gaps = new Set<number>(), cells: number[] 
   for (let i = 1; i < points.length-1; i++) {
     const [before, at, after] = points.slice(i-1,i+2);
     if (gaps.has(cells[i])) {
-      path += ` L ${coordinates(towards(at,before,3))} M ${coordinates(towards(at,after,3))}`;
+      path += ` L ${coordinates(towards(at,before,8))} M ${coordinates(towards(at,after,8))}`;
     } else if (before.x !== after.x && before.y !== after.y) {
-      path += ` L ${coordinates(towards(at,before,3))} Q ${coordinates(at)} ${coordinates(towards(at,after,3))}`;
+      path += ` L ${coordinates(towards(at,before,10))} Q ${coordinates(at)} ${coordinates(towards(at,after,10))}`;
     }
   }
   return path + ' L ' + coordinates(points.at(-1)!);

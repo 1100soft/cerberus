@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraph']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -278,6 +278,15 @@ try{
  assert.equal(crossings.get('vertical').visiblePath.split(' M ').length,2,'Vertical stroke needs a gap at the crossing');
  assert.equal(crossings.get('horizontal').visiblePath,crossings.get('horizontal').path);
  verifyGrid(crossingNodes,crossings);
+ const {graphStrokeGeometry,graphStrokePath}=await import(pathToFileURL(join(dir,'automationGraphStrokes.mjs')));
+ const mixedConnections=[{id:'solid',from:'top',to:'bottom'},{id:'dashed',from:'top',to:'bottom',conditional:true}];
+ const mixed=routeAutomationGraph(ports,504,364,mixedConnections);
+ assert.equal(mixed.size,2);
+ assert.notDeepEqual(mixed.get('solid').source,mixed.get('dashed').source,'Mixed routes must leave from different sides');
+ const shared=graphStrokeGeometry(mixed,mixedConnections).segments.filter(stroke=>stroke.routeIds.length===2);
+ assert(shared.length>0 && shared.every(stroke=>!stroke.conditional),'The shared track is rendered once and solid');
+ const crossingStrokes=graphStrokeGeometry(crossings,[{id:'vertical'},{id:'horizontal'}]).segments;
+ assert(crossingStrokes.some(stroke=>(stroke.fromGap||stroke.toGap)&&graphStrokePath(stroke,0.5)!==graphStrokePath(stroke,1)));
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);

@@ -78,7 +78,10 @@ Place nodes and arrow tracks on an invisible grid with one grid line
 between neighboring nodes in the default layout. Use rounded right
 angles and route around nodes. Arrows can share their initial path from
 one output port or their final approach to one input port. Elsewhere they
-cross at right angles, with a gap in the vertical arrow. Compare
+cross at right angles, with a gap in the vertical arrow. Draw each
+shared segment once. Use a solid stroke when any route on the segment
+is unconditional. Conditional and unconditional routes between the same
+two nodes leave by separate output ports and merge at the input. Compare
 arrangements and routing orders by how many routes fit, then by crossings,
 turns, and length. Try wider spacing when it helps clarify the routes.
 
@@ -87,7 +90,9 @@ The UI caches connected chains for the current project data and cancels
 obsolete work when the selection or project inputs change.
 
 Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
-two lines, with an ellipsis when it still overflows.
+two lines when there is room, with an ellipsis when it still overflows.
+Graph zoom changes the available label space. Labels and highlights
+use app zoom for their size.
 Event nodes use the same text treatment in an ellipse. Each independently
 triggerable condition set gets an event node with its filters, where
 applicable. Clicking the event opens that condition in the editor.

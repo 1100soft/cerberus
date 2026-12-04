@@ -1,5 +1,6 @@
+import {graphStrokeGeometry} from './automationGraphStrokes';
 import {candidateNodeOrders} from './automationGraphOrdering';
-import {layoutConnectedAutomationGraph} from './focusedAutomationGraph';
+import {isUnconditionalRoute, layoutConnectedAutomationGraph} from './focusedAutomationGraph';
 import {compareRouting, routeAutomationGraph} from './automationGraphRouting';
 import type {TopologyEdge, TopologyNode} from './automationTopology';
 
@@ -16,8 +17,9 @@ export function displayRoutes(edges: TopologyEdge[]) {
 
 export function routeAutomationChain(nodes: TopologyNode[], edges: TopologyEdge[], selectedId: string) {
   const ranked = layoutConnectedAutomationGraph(nodes,edges,selectedId);
+  const enabled=new Set(ranked.nodes.filter(node=>node.enabled).map(node=>node.id));
   const connections = [
-    ...displayRoutes(ranked.edges).map(([edge])=>edge),
+    ...displayRoutes(ranked.edges).map(matches=>({...matches[0],conditional:!matches.some(edge=>isUnconditionalRoute(edge,enabled))})),
     ...ranked.events.map(event=>({id:event.id,from:event.id,to:event.targetId})),
   ];
   let layout = ranked;
@@ -43,9 +45,9 @@ export function routeAutomationChain(nodes: TopologyNode[], edges: TopologyEdge[
     const positions=new Map([...base.positions].map(([id,{x,y}])=>[id,{x:x*horizontal,y:y*vertical}]));
     tryLayout(positions,base.width*horizontal,base.height*vertical);
   }
-  return {layout,routes,unrouted:connections.length-routes.size};
+  return {layout,routes,strokes:graphStrokeGeometry(routes,connections),unrouted:connections.length-routes.size};
 }
 
 export type RoutedChain = ReturnType<typeof routeAutomationChain>;
 export const emptyAutomationChain = {layout: layoutConnectedAutomationGraph([],[],''),
-  routes: new Map() as Pick<RoutedChain['routes'],'get'>, unrouted:0};
+  routes: new Map() as Pick<RoutedChain['routes'],'get'>, strokes:{segments:[],bends:[]} as RoutedChain['strokes'], unrouted:0};

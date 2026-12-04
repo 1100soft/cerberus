@@ -1486,10 +1486,12 @@ input[type="number"] { text-align: right; }
 .automation-row-select { min-width: 0; border: 0; padding: 0; text-align: left; background: transparent; color: inherit; }
 .automation-graph-scroll { position: relative; }
 .automation-graph-node > button { height: 56px; overflow: hidden; display: grid; place-items: center; text-align: center; }
-.automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
-.automation-graph-node > .automation-node-highlight { outline: 2px solid var(--accent-codex-border); outline-offset: -2px; }
-.automation-route-hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: pointer; }
-.automation-route-highlight > path:first-child { stroke-width: 3px; opacity: 1; }
+.automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.12; font-size: calc(.875rem / var(--graph-zoom)); width: 100%; max-height: 100%; }
+.automation-graph-board[data-compact-labels="true"] .automation-graph-node > button strong { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.automation-graph-node > .automation-node-highlight { outline: calc(2px / var(--graph-zoom)) solid var(--accent-codex-border); outline-offset: calc(-2px / var(--graph-zoom)); }
+.automation-route-hit { fill: none; stroke: transparent; stroke-width: calc(10px / var(--graph-zoom)); pointer-events: stroke; cursor: pointer; }
+.automation-graph-strokes { pointer-events: none; }
+.automation-route-stroke-active { color: var(--accent-codex-border); }
 .automation-loop-warning { margin: 6px 10px; }
 
 .automation-graph-stage { position: relative; overflow: clip; cursor: grab; user-select: none; }

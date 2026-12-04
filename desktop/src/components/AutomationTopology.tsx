@@ -1,9 +1,10 @@
+import {graphStrokeDashOffset, graphStrokePath} from '../lib/automationGraphStrokes';
 import {Maximize} from 'lucide-react';
 import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/automationGraph';
 import {useAutomationGraph} from '../lib/useAutomationGraph';
 import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
-import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
+import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
 import { automationRequiresMailbox } from '../lib/automationDefinition';
 import { resolveAutomationRunAccount } from '../lib/automationAccounts';
@@ -82,21 +83,32 @@ function edgeContext(edge: TopologyEdge) {
 type GraphLayout = RoutedChain['layout'];
 type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'; match?: number};
 
-function GraphConnections({layout, routes, names, highlight, setHighlight, edit}: {
-  layout: GraphLayout; routes: Pick<RoutedChain['routes'],'get'>; names: Map<string,string>; highlight?: Highlight;
+function GraphConnections({layout, routes, strokes, zoom, names, highlight, setHighlight, edit}: {
+  layout: GraphLayout; routes: Pick<RoutedChain['routes'],'get'>; strokes:RoutedChain['strokes']; zoom:number; names: Map<string,string>; highlight?: Highlight;
   setHighlight: (value?: Highlight) => void; edit: Props['edit'];
 }) {
   const marker = useId();
   const svg = useRef<SVGSVGElement>(null);
   return <svg ref={svg} className="automation-graph-connections" role="group" aria-label="Route connectors" viewBox={`0 0 ${layout.width} ${layout.height}`}>
-    <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
-      <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
+    <defs><marker id={marker} markerWidth={8/zoom} markerHeight={8/zoom} viewBox="0 0 8 8" refX="8" refY="4" orient="auto" markerUnits="userSpaceOnUse">
+      <path d="M0 0 L8 4 L0 8 Z" fill="currentColor"/>
     </marker></defs>
+    <g aria-hidden="true" className="automation-graph-strokes">
+      {[...strokes.segments,...strokes.bends].map(stroke=>{
+        const active=!!highlight?.edgeId && stroke.routeIds.includes(highlight.edgeId);
+        const width=(active?3.25:2)/zoom;
+        return <path key={stroke.id} d={graphStrokePath(stroke,zoom)} fill="none" stroke="currentColor"
+          className={active?'automation-route-stroke-active':undefined} strokeWidth={width}
+          strokeDasharray={stroke.conditional?`${5/zoom} ${4/zoom}`:undefined}
+          strokeDashoffset={stroke.conditional?graphStrokeDashOffset(stroke,zoom):undefined}
+          markerEnd={'arrow' in stroke && stroke.arrow?`url(#${marker})`:undefined}/>;
+      })}
+    </g>
     {displayRoutes(layout.edges).map(matches => {
       const edge=matches[0];
       const route = routes.get(edge.id);
       if (!route) return null;
-      const {path, visiblePath, source, target} = route;
+      const {visiblePath, source, target} = route;
       const sideAt = (event: MouseEvent<SVGPathElement>) => {
         const rect = svg.current!.getBoundingClientRect();
         return nearestGraphEndpoint({x:(event.clientX-rect.left)*layout.width/rect.width,
@@ -117,11 +129,8 @@ function GraphConnections({layout, routes, names, highlight, setHighlight, edit}
         `Edit ${names.get(edge.to)} · ${edge.trigger} · Set ${selectedMatch.input.setIndex+1}` :
         `Edit ${names.get(edge.from)} · ${edge.output.name}`;
       const tooltip=`${label}\n${evidence}`;
-      const blocked = !!edge.mailbox && edge.mailbox !== 'available';
-      return <g key={edge.id} className={active?'automation-route-highlight':undefined}>
-        <path d={visiblePath} aria-hidden="true" fill="none" stroke="currentColor" className={blocked?'automation-graph-blocked':undefined}
-          strokeDasharray={blocked?'1 4':edge.compatibility==='uncertain'?'6 3':undefined} markerEnd={`url(#${marker})`}/>
-        <path d={path} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to} data-edge-output={edge.output.name}
+      return <g key={edge.id}>
+        <path d={visiblePath} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to} data-edge-output={edge.output.name}
           className="automation-route-hit" role="button" aria-label={label} aria-description={evidence} tabIndex={0} ref={element=>{if(element&&element.getAttribute('title')!==tooltip&&element.dataset.zoomTitle!==tooltip)element.setAttribute('title',tooltip);}}
           onMouseMove={show} onMouseLeave={()=>setHighlight(undefined)}
           onFocus={()=>setHighlight({edgeId:edge.id,side:'output',nodeId:edge.from})} onBlur={()=>setHighlight(undefined)}
@@ -146,7 +155,6 @@ function GraphConnections({layout, routes, names, highlight, setHighlight, edit}
       const route = routes.get(event.id);
       if (!route) return null;
       return <g key={event.id}>
-        <path d={route.visiblePath} aria-hidden="true" fill="none" stroke="currentColor" markerEnd={`url(#${marker})`}/>
         <path d={route.path} data-event-edge={event.id} className="automation-route-hit" role="button"
           aria-label={`Edit ${event.title} trigger`} tabIndex={-1}
           onClick={click=>edit(event.targetId,{side:'event',event},click.currentTarget)}/>
@@ -170,7 +178,7 @@ export function AutomationTopology(props: Props) {
   const {status: mailbox, folders} = useProjectMailbox(project?.id, needsFolders || scoped.some(automationRequiresMailbox), needsFolders);
   const factKey = JSON.stringify([...facts]);
   const {chain, error, pending} = useAutomationGraph({jobs,repositories,projectId:project?.id,selectedId,facts,factKey,mailbox,folders});
-  const {layout,routes,unrouted} = chain || emptyAutomationChain;
+  const {layout,routes,strokes,unrouted} = chain || emptyAutomationChain;
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
   const fittedChain = useRef<string>();
@@ -299,15 +307,19 @@ export function AutomationTopology(props: Props) {
         if (event.detail && dragged.current) { event.preventDefault(); event.stopPropagation(); }
       }}>
     <div className="automation-graph-stage" style={{width: layout.width * zoom + size.width, height: layout.height * zoom + size.height}}>
-    <div className="automation-graph-board" style={{width:layout.width,height:layout.height,
-      left: size.width / 2, top: size.height / 2, transform: `scale(${zoom})`}}>
-      <GraphConnections layout={layout} routes={routes} names={names} highlight={highlight} setHighlight={setHighlight} edit={edit}/>
+    <div className="automation-graph-board" data-compact-labels={zoom<0.76} style={{width:layout.width,height:layout.height,
+      left: size.width / 2, top: size.height / 2, transform: `scale(${zoom})`,
+      '--graph-zoom': zoom} as CSSProperties}>
+      <GraphConnections layout={layout} routes={routes} strokes={strokes} zoom={zoom} names={names} highlight={highlight} setHighlight={setHighlight} edit={edit}/>
       {layout.events.map(event=>{
         const point=layout.positions.get(event.id)!;
         return <div className="automation-graph-node automation-graph-event" key={event.id}
           style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
           <button type="button" data-graph-event={event.id} title={event.title}
             aria-label={`Edit ${event.title} trigger for ${names.get(event.targetId)}`}
+            className={highlight?.nodeId===event.id?'automation-node-highlight':undefined}
+            onFocus={()=>setHighlight({nodeId:event.id,edgeId:event.id})} onBlur={()=>setHighlight(undefined)}
+            onMouseEnter={()=>setHighlight({nodeId:event.id,edgeId:event.id})} onMouseLeave={()=>setHighlight(undefined)}
             onClick={click=>edit(event.targetId,{side:'event',event},click.currentTarget)}><strong>{event.title}</strong></button>
         </div>;
       })}
