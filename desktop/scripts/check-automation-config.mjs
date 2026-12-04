@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph','automationGraphCache']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes|automationGraph|automationTopology)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -85,7 +85,7 @@ try{
  const definitions=[source,reviewed,flagged,legacy,manual,cycle];
  const graph=(id,facts=new Map())=>deriveAutomationTopology(definitions,projects,id,facts);
  const first=graph('p1',new Map([['manual','eligible']]));
- assert.equal(first.edges.filter(edge=>edge.to==='reviewed').length,4,'Separate approval outputs and condition sets must have separate edges');
+ assert.equal(first.edges.filter(edge=>edge.to==='reviewed').length,2,'One generated handoff can match multiple condition sets');
  assert(first.edges.filter(edge=>edge.to==='reviewed').every(edge=>edge.output.generated==='reviewed'&&edge.output.conditional));
  assert(!first.edges.some(edge=>edge.to==='flagged'),'Generated review payload cannot supply flags');
  assert(!first.nodes.find(node=>node.id==='reviewed').enabled);
@@ -194,6 +194,132 @@ try{
  assert.equal(compositeMail.edges[0].precedence[0].phase,'dispatch');
  const pendingMail=mailGraph(expenseRule,'available',null);
  assert(pendingMail.edges.every(edge=>edge.folderMatch==='unresolved'&&!edge.precedence.length));
+ const {layoutAutomationGraph,layoutConnectedAutomationGraph,nearestGraphEndpoint}=await import(pathToFileURL(join(dir,'focusedAutomationGraph.mjs')));
+ const layoutNodes=ids=>ids.map(id=>({id,title:id,enabled:true,externalTrigger:false,outputs:[]}));
+ const edge=(from,to,conditional=false,compatibility='compatible')=>({
+   id:from+'→'+to,from,to,trigger:'handoff',output:{conditional},input:{conditions:['handoff'],flags:[]},filters:{},compatibility,
+ });
+ const rankedNodes=layoutNodes(['a','b','c','d','e','f']);
+ const rankedEdges=[edge('a','b'),edge('b','c'),edge('d','c'),edge('e','b'),edge('b','f')];
+ const ranked=layoutAutomationGraph(rankedNodes,rankedEdges);
+ const row=id=>ranked.positions.get(id).y;
+ assert.equal(row('a'),row('e'));
+ assert(row('a')<row('d') && row('d')<row('b') && row('b')<row('c'));
+ assert.equal(row('c'),row('f'));
+ assert.deepEqual(layoutAutomationGraph([...rankedNodes].reverse(),[...rankedEdges].reverse()),ranked);
+ const fanOutLayout=layoutAutomationGraph(layoutNodes(['source','short','long','leaf']),
+   [edge('source','short'),edge('source','long'),edge('long','leaf')]);
+ assert.equal(fanOutLayout.positions.get('short').y,fanOutLayout.positions.get('long').y);
+ assert(fanOutLayout.positions.get('long').y<fanOutLayout.positions.get('leaf').y);
+ const projectNodes=[...rankedNodes,...layoutNodes(['isolated','unrelated-a','unrelated-b'])];
+ const projectEdges=[...rankedEdges,edge('unrelated-a','unrelated-b')];
+ for(const {id} of rankedNodes) assert.deepEqual(layoutConnectedAutomationGraph(projectNodes,projectEdges,id),ranked);
+ assert.deepEqual(layoutConnectedAutomationGraph(projectNodes,projectEdges,'isolated').nodes.map(node=>node.id),['isolated']);
+ assert.equal(layoutConnectedAutomationGraph(projectNodes,projectEdges,'outside').nodes.length,0);
+ const orderedLayout=layoutAutomationGraph(layoutNodes(['a','b','c','d','isolated']),
+   [edge('a','b'),edge('b','c'),edge('b','d'),edge('c','a',true)]);
+ assert.deepEqual(orderedLayout.nodes.map(node=>node.id),['a','b','c','d','isolated']);
+ assert(orderedLayout.positions.get('a').y<orderedLayout.positions.get('b').y);
+ assert(orderedLayout.positions.get('b').y<orderedLayout.positions.get('c').y);
+ assert.equal(orderedLayout.loops.size,0);
+ const horizontal=layoutAutomationGraph(layoutNodes(['a','b','c']),
+   [edge('b','a',false,'uncertain'),edge('a','b',true),edge('a','c',true),edge('c','a',true)]);
+ assert.equal(new Set([...horizontal.positions.values()].map(point=>point.y)).size,1);
+ const cycleNodes=layoutNodes(['a-return','b-next','z-entry']);
+ cycleNodes[2].externalTrigger=true;
+ const cycleEdges=[edge('z-entry','b-next',true),edge('b-next','a-return',true),edge('a-return','z-entry',true)];
+ const rankedCycle=layoutConnectedAutomationGraph(cycleNodes,cycleEdges,'a-return');
+ assert(rankedCycle.positions.get('z-entry').y<rankedCycle.positions.get('b-next').y);
+ assert(rankedCycle.positions.get('b-next').y<rankedCycle.positions.get('a-return').y);
+ assert.equal(rankedCycle.edges.length,3,'Feedback edge must remain visible');
+ assert.deepEqual(layoutConnectedAutomationGraph([...cycleNodes].reverse(),[...cycleEdges].reverse(),'z-entry'),rankedCycle);
+ const multiEntry=[...cycleNodes,{...cycleNodes[2],id:'short-entry'}];
+ const multiEntryLayout=layoutAutomationGraph(multiEntry,[...cycleEdges,edge('a-return','short-entry',true),edge('short-entry','a-return',true)]);
+ assert(multiEntryLayout.positions.get('short-entry').y<multiEntryLayout.positions.get('b-next').y);
+ const anomaly=layoutAutomationGraph(layoutNodes(['a','b','c']),[edge('a','b'),edge('b','a'),edge('b','c'),edge('a','a')]);
+ assert.deepEqual([...anomaly.loops].sort(),['a→a','a→b','b→a']);
+ assert(layoutAutomationGraph(layoutNodes(['solo','other']),[]).positions.has('solo'));
+ assert.equal(nearestGraphEndpoint({x:5,y:0},{x:0,y:0},{x:10,y:0}),'output');
+ assert.equal(nearestGraphEndpoint({x:6,y:0},{x:0,y:0},{x:10,y:0}),'trigger');
+ const {compareRouting,routeAutomationGraph}=await import(pathToFileURL(join(dir,'automationGraphRouting.mjs')));
+ const {routeAutomationChain}=await import(pathToFileURL(join(dir,'automationGraph.mjs')));
+ const ports=new Map([['top',{x:140,y:84}],['bottom',{x:140,y:224}],['right',{x:364,y:84}]]);
+ const routed=routeAutomationGraph(ports,504,364,[
+   {id:'down',from:'top',to:'bottom'},{id:'up',from:'bottom',to:'top'},
+   {id:'lateral',from:'right',to:'top'},{id:'fanin',from:'right',to:'bottom'},
+ ]);
+ assert.equal(routed.size,4);
+ assert.deepEqual(routed.get('down').source,{x:140,y:112});
+ assert.deepEqual(routed.get('down').target,{x:140,y:196});
+ assert.deepEqual(routed.get('fanin').target,routed.get('down').target,'Incoming arrows must reach the same port');
+ assert.deepEqual(routed.get('fanin').points.at(-2),routed.get('down').points.at(-2),'Incoming arrows share the final segment');
+ assert.equal(routed.get('up').source.y,224);
+ assert.equal(routed.get('lateral').target.y,84);
+ const loopRouteMap=routeAutomationGraph(ports,504,364,[{id:'loop',from:'right',to:'right'}]);
+ const loopRoute=loopRouteMap.get('loop');
+ assert.notDeepEqual(loopRoute.source,loopRoute.target);
+ assert(loopRoute.path.includes(' Q '),'Turns must be rounded');
+ const verifyGrid=(positions, routes)=>{
+   for(const route of routes.values()){
+     for(const [i,point] of route.points.entries()){
+       assert(point.x%28===0&&point.y%28===0,'Route points must lie on the grid');
+       if(i){
+         const prior=route.points[i-1];
+         assert.equal(Math.abs(prior.x-point.x)+Math.abs(prior.y-point.y),28);
+       }
+       for(const center of positions.values()) assert(!(Math.abs(center.x-point.x)<56&&Math.abs(center.y-point.y)<28),'Arrow overlaps a node');
+     }
+   }
+ };
+ verifyGrid(ports,routed);
+ const crossingNodes=new Map([['left',{x:84,y:420}],['right',{x:1484,y:420}],['top',{x:784,y:84}],['bottom',{x:784,y:840}]]);
+ const crossings=routeAutomationGraph(crossingNodes,1568,924,[
+   {id:'vertical',from:'top',to:'bottom'},{id:'horizontal',from:'left',to:'right'},
+ ]);
+ assert.equal(crossings.get('vertical').visiblePath.split(' M ').length,2,'Vertical stroke needs a gap at the crossing');
+ assert.equal(crossings.get('horizontal').visiblePath,crossings.get('horizontal').path);
+ verifyGrid(crossingNodes,crossings);
+ const {graphStrokeGeometry,graphStrokePath}=await import(pathToFileURL(join(dir,'automationGraphStrokes.mjs')));
+ const mixedConnections=[{id:'solid',from:'top',to:'bottom'},{id:'dashed',from:'top',to:'bottom',conditional:true}];
+ const mixed=routeAutomationGraph(ports,504,364,mixedConnections);
+ assert.equal(mixed.size,2);
+ assert.notDeepEqual(mixed.get('solid').source,mixed.get('dashed').source,'Mixed routes must leave from different sides');
+ const shared=graphStrokeGeometry(mixed,mixedConnections).segments.filter(stroke=>stroke.routeIds.length===2);
+ assert(shared.length>0 && shared.every(stroke=>!stroke.conditional),'The shared track is rendered once and solid');
+ const crossingStrokes=graphStrokeGeometry(crossings,[{id:'vertical'},{id:'horizontal'}]).segments;
+ const gapStrokes=crossingStrokes.filter(stroke=>stroke.fromGap||stroke.toGap);
+ assert.equal(gapStrokes.length,2);
+ const endpoints=path=>path.match(/-?[0-9]+(?:\.[0-9]+)?/g).map(Number);
+ const longCorner=[{x:0,y:0},{x:28,y:0},{x:56,y:0},{x:84,y:0},{x:112,y:0},
+   {x:112,y:28},{x:112,y:56},{x:112,y:84},{x:112,y:112}];
+ const bend=graphStrokeGeometry(new Map([['bend',{points:longCorner}]]),[{id:'bend'}]).bends[0];
+ for(const zoom of [0.25,0.5,1,2]){
+   for(const stroke of gapStrokes){
+     const coordinates=endpoints(graphStrokePath(stroke,zoom));
+     const cut=stroke.fromGap?Math.abs(coordinates[1]-stroke.from.y):Math.abs(coordinates[3]-stroke.to.y);
+     assert(Math.abs(cut*zoom-6)<0.01,'Crossing gaps should use a fixed screen size');
+   }
+   const [x,y]=endpoints(graphStrokePath(bend,zoom));
+   assert(Math.abs((Math.abs(x-bend.corner.x)+Math.abs(y-bend.corner.y))*zoom-9)<0.01,
+     'Turns should use a fixed screen radius');
+ }
+ assert(crossingStrokes.some(stroke=>stroke.arrow),'Merged straight runs preserve arrowheads');
+ const {refreshCachedProject}=await import(pathToFileURL(join(dir,'automationGraphCache.mjs')));
+ const cacheJobs=[{...job,id:'cache-a',title:'Cache A',kind:'shell',emitsHandoffs:['cache-output']},
+   {...job,id:'cache-b',title:'Cache B',kind:'prompt',trigger:'handoff',conditions:['handoff'],handoffName:'cache-output'},
+   {...job,id:'cache-c',title:'Cache C',kind:'notification'}];
+ const cacheInput=jobs=>[jobs,projects,'p1',new Map(cacheJobs.map(item=>[item.id,'eligible']))];
+ const initialCache=refreshCachedProject(cacheInput(cacheJobs));
+ const originalChain=id=>initialCache.chains.find(item=>item.chain.layout.positions.has(id));
+ assert.equal(initialCache.chains.length,2);
+ assert.equal(originalChain('cache-a').chain.layout.nodes.find(item=>item.id==='cache-a').automationType,'script');
+ assert.equal(originalChain('cache-b').chain.layout.nodes.find(item=>item.id==='cache-b').automationType,'agent');
+ assert.equal(originalChain('cache-c').chain.layout.nodes[0].automationType,'notification');
+ assert.equal(refreshCachedProject(cacheInput(cacheJobs.map(item=>({...item,prompt:'Different body',nextAt:900}))),initialCache),initialCache,
+   'Unvisualized edits must preserve the cache');
+ const changedCache=refreshCachedProject(cacheInput(cacheJobs.map(item=>item.id==='cache-a'?{...item,title:'New title'}:item)),initialCache);
+ assert.notEqual(changedCache.chains[0].chain,originalChain('cache-a').chain);
+ assert.equal(changedCache.chains[1],originalChain('cache-c'),'An unrelated component stays cached');
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);
@@ -207,7 +333,10 @@ try{
      let mailbox='unavailable', config;
      try{config=await readJson(`feedback-mailboxes/${project.id}.json`);mailbox=config?.enabled?'available':'unavailable';}
      catch(error){if(error.code!=='ENOENT')mailbox='failed';}
-     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,new Map(),mailbox);
+     const releaseScript=liveDefinitions.find(job=>job.title==='Release'&&job.kind==='shell'&&job.trigger==='manual');
+     const releaseAgent=liveDefinitions.find(job=>job.title==='Release'&&job.kind==='prompt'&&job.handoffName==='release');
+     const eligibility=new Map(releaseScript?[[releaseScript.id,'eligible']]:[]);
+     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,eligibility,mailbox);
      const titles=new Map(live.nodes.map(node=>[node.id,node.title]));
      const route=(from,to)=>live.edges.filter(edge=>titles.get(edge.from)===from&&titles.get(edge.to)===to);
      const triage=route('Email injection guard','Email triage');
@@ -215,13 +344,81 @@ try{
      assert(triage.some(edge=>edge.compatibility==='uncertain'));
      const review=live.edges.filter(edge=>edge.trigger==='handoff'&&titles.get(edge.to)==='Review');
      assert(review.length&&review.every(edge=>!edge.filters.commitContent));
-     assert.equal(route('Review','Architect').length,3);
+     assert.equal(route('Review','Architect').length,1);
      if(project.name==='Mountlet'){
        assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
      }
+     if(project.name==='Mountlet'||project.name==='Cerberus'){
+       const reviewNode=live.nodes.find(node=>node.title==='Review');
+       const cycle=layoutConnectedAutomationGraph(live.nodes,live.edges,reviewNode.id);
+       const row=title=>cycle.positions.get(cycle.nodes.find(node=>node.title===title).id).y;
+       assert(reviewNode.externalTrigger);
+       assert(!cycle.nodes.find(node=>node.title==='Architect review').externalTrigger);
+       assert(row('Review')<row('Architect'));
+       for(const title of ['Integrate','Publish','Revise']) assert.equal(row(title),row('Architect'));
+       assert(row('Architect')<row('Architect review'));
+       const commitEvent=cycle.events.find(event=>event.targetId===reviewNode.id&&event.title.includes('Commit'));
+       assert(commitEvent);
+       const rank=id=>cycle.positions.get(id).y;
+       assert.equal(rank(commitEvent.id),row('CI fix'));
+       assert.equal(rank(releaseAgent.id),row('CI fix'));
+       assert(rank(releaseScript.id)<rank(releaseAgent.id)&&rank(releaseAgent.id)<row('Review'));
+       const connected=new Map();
+       for(const edge of cycle.edges) connected.set(JSON.stringify([edge.from,edge.output.id,edge.to]),edge);
+       const connections=[...connected.values(),...cycle.events.map(event=>({id:event.id,from:event.id,to:event.targetId}))];
+       const paths=routeAutomationGraph(cycle.positions,cycle.width,cycle.height,connections);
+       verifyGrid(cycle.positions,paths);
+       const arranged=routeAutomationChain(live.nodes,live.edges,reviewNode.id);
+       assert.equal(arranged.unrouted,0);
+       assert.equal(arranged.routes.quality.overlaps,0);
+       verifyGrid(arranged.layout.positions,arranged.routes);
+       const usedSegments=new Map();
+       for(const connection of connections){
+         const points=arranged.routes.get(connection.id).points.map(({x,y})=>x+','+y);
+         for(let index=1;index<points.length;index++){
+           const segment=[points[index-1],points[index]].sort().join(':');
+           const prefix=points.slice(0,index+1).join(':');
+           const suffix=points.slice(index-1).join(':');
+           const others=usedSegments.get(segment)||[];
+           for(const prior of others){
+             assert(prior.prefix===prefix||prior.suffix===suffix,'Arrows may share only a common prefix or suffix');
+           }
+           others.push({prefix,suffix});
+           usedSegments.set(segment,others);
+         }
+       }
+       const portDirections=new Map();
+       for(const connection of connections){
+         const path=arranged.routes.get(connection.id);
+         for(const [point,direction] of [[path.source,'output'],[path.target,'input']]){
+           const port=JSON.stringify(point);
+           assert(!portDirections.has(port)||portDirections.get(port)===direction,'Node port direction must be exclusive');
+           portDirections.set(port,direction);
+         }
+       }
+       const architectReturn=arranged.layout.edges.find(edge=>titles.get(edge.from)==='Architect'&&edge.to===reviewNode.id);
+       assert((arranged.routes.get(architectReturn.id).path.match(/ Q /g)||[]).length<=2,'Architect return should avoid unnecessary S turns');
+
+       assert(compareRouting(arranged.routes.quality,paths.quality)<0,'Reordering should improve on fixed node order');
+       const byTitle=title=>arranged.layout.nodes.find(node=>node.title===title).id;
+       const ciFixId=byTitle('CI fix');
+       const ciEvent=arranged.layout.events.find(event=>event.targetId===ciFixId);
+       const releaseEdge=arranged.layout.edges.find(edge=>edge.from===releaseScript.id&&edge.to===releaseAgent.id);
+       const x=id=>arranged.layout.positions.get(id).x;
+       assert.equal(x(releaseScript.id),x(releaseAgent.id));
+       assert.equal(x(ciEvent.id),x(ciFixId));
+       assert((x(ciFixId)-x(releaseAgent.id))*(x(ciFixId)-x(commitEvent.id))<0,'CI fix should sit between the other Review inputs');
+       for(const id of [ciEvent.id,releaseEdge.id]){
+         const route=arranged.routes.get(id);
+         assert(route.points.every(point=>point.x===route.source.x),'Each feeder arrow should run straight down');
+       }
+       assert.deepEqual(routeAutomationChain([...live.nodes].reverse(),[...live.edges].reverse(),releaseAgent.id).layout.positions,
+         arranged.layout.positions,'Placement must be stable across selection and definition order');
+
+     }
      const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
      assert(ciFix,'CI fix is missing from the reviewed export');
-     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,new Map(),mailbox);
+     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,eligibility,mailbox);
      const ciReview=proposed.edges.find(edge=>edge.from===ciFix.id&&titles.get(edge.to)==='Review'&&edge.trigger==='commit');
      assert(ciReview?.filters.commitContent==='ordinary'&&ciReview.compatibility==='uncertain');
      if(ciFix.declaredOutputs?.length)assert(live.edges.some(edge=>edge.id===ciReview.id),'Saved CI fix declaration must produce the Review edge without overrides');

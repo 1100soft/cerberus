@@ -944,7 +944,7 @@ input[type="number"] { text-align: right; }
 .automation-log-lines .automation-log-error, .automation-detail-scroll > .automation-log-error { color: var(--status-error); }
 .automation-log-source, .automation-log-activity { color: var(--text-secondary); }
 @media (max-width: 680px) { .automation-log-dialog .automation-detail-content { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(0, 1fr) minmax(0, 1fr); } }
-.automation-emits { display: flex; align-items: center; gap: 9px; width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; font-weight: 600; }
+.automation-emits { display: grid; gap: 8px; width: 100%; min-width: 0; color: var(--text-secondary); font-size: 13px; font-weight: 600; }
 .saved-prompt-options > label:has([aria-label="Incoming handoff name"]) { display: flex; align-items: center; gap: 6px; min-width: 0; }
 .saved-prompt-options [aria-label="Incoming handoff name"] { min-width: 0; width: 110px; padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: var(--text-primary); }
 .handoff-name-input { position: relative; display: inline-flex; flex: 1; min-width: 0; font-weight: 400; }
@@ -1025,8 +1025,6 @@ input[type="number"] { text-align: right; }
 .automation-output .automation-field-heading > span:last-child { margin-left: auto; }
 .automation-output .automation-field-heading .app-select { min-width: 0; max-width: 190px; margin-left: 0; }
 .automation-model-controls { flex-wrap: wrap; min-width: 0; }
-.automation-emits { flex-wrap: wrap; }
-.automation-emits > .handoff-name-input { flex: 1 1 160px; }
 .info-popover-button { display: inline-flex; align-items: center; justify-content: center; padding: 3px; border: 0; background: transparent; color: var(--text-secondary); cursor: pointer; }
 .info-popover { position: fixed; z-index: 100; box-sizing: border-box; overflow: auto; padding: 12px; border: 1px solid var(--border-control); border-radius: 8px; background: var(--surface-raised); color: var(--text-primary); box-shadow: 0 8px 24px #0006; font-size: 13px; line-height: 1.5; overflow-wrap: anywhere; }
 .info-popover p { margin: 0 0 8px; }
@@ -1471,26 +1469,63 @@ input[type="number"] { text-align: right; }
 .automation-definition-row:hover { background: var(--surface-control); }
 .automation-definition-row .automation-context-runs { padding-top: 4px; }
 .automation-graph-scroll { overflow: auto; flex: 1; min-height: 0; min-width: 0; }
-.automation-graph-board { position: relative; display: flex; align-items: flex-start; gap: 42px; width: max-content; min-width: 100%; padding: 18px 28px; box-sizing: border-box; }
+.automation-graph-board { position: relative; margin-inline: auto; }
 .automation-graph-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--accent-codex); }
-.automation-graph-column { display: flex; flex-direction: column; gap: 20px; width: 180px; flex: none; }
-.automation-graph-node { position: relative; min-width: 0; overflow-wrap: anywhere; }
+.automation-graph-node { position: absolute; width: 112px; min-width: 0; overflow-wrap: anywhere; }
 .automation-graph-node > button { display: grid; gap: 4px; width: 100%; min-height: 44px; padding: 7px 9px; text-align: left; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); overflow-wrap: anywhere; }
 .automation-graph-node > button:hover { border-color: var(--accent-codex); }
 .automation-graph-node > .automation-graph-disabled { border-style: dashed; }
-.automation-graph-node small { display: block; color: var(--text-secondary); }
-.automation-graph-node details { margin-top: 3px; font-size: .8rem; }
-.automation-graph-node summary, .automation-pair-warnings summary { cursor: pointer; }
-.automation-graph-node ul { display: grid; gap: 5px; margin: 4px 0 0; padding-left: 18px; }
+.automation-pair-warnings summary { cursor: pointer; }
 @container automation-workspace (max-width: 700px) {
   .automation-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
 .automation-graph-connections .automation-graph-blocked { opacity: .4; }
-.automation-route-count { display: inline-block; margin-inline-start: 5px; padding: 0 4px; border: 1px solid var(--border-control); border-radius: 4px; }
-.automation-route-count.blocked { border-style: dotted; }
-.automation-route-count.uncertain { border-style: dashed; }
-.automation-mail-outputs { min-width: 0; display: grid; gap: 5px; justify-items: start; }
-.automation-mail-outputs.expanded { flex-basis: 100%; }
-.automation-emits:has(.automation-mail-outputs:not(.expanded)) > .handoff-name-input { flex-basis: 100px; }
-.automation-mail-output { display: flex; align-items: center; flex-wrap: wrap; gap: 5px; min-width: 0; overflow-wrap: anywhere; }
-.automation-mail-outputs > section { width: 100%; min-width: 0; }
+
+.automation-definition-row[data-selected="true"] { background: var(--surface-control); box-shadow: inset 3px 0 var(--accent-codex-border); }
+.automation-row-select { min-width: 0; border: 0; padding: 0; text-align: left; background: transparent; color: inherit; }
+.automation-graph-scroll { position: relative; }
+.automation-graph-node > button { height: 56px; overflow: hidden; display: grid; place-items: center; text-align: center; }
+.automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.12; font-size: calc(.875rem / var(--graph-zoom)); width: 100%; max-height: 100%; }
+.automation-graph-board[data-compact-labels="true"] .automation-graph-node > button strong { display: block; white-space: nowrap; text-overflow: ellipsis; }
+.automation-route-keyboard { fill: none; stroke: transparent; pointer-events: none; outline: none; }
+.automation-route-hit { outline: none; fill: none; stroke: transparent; stroke-width: calc(10px / var(--graph-zoom)); pointer-events: stroke; cursor: pointer; }
+.automation-graph-strokes { pointer-events: none; }
+.automation-route-stroke-active { color: var(--accent-codex-border); }
+.automation-loop-warning { margin: 6px 10px; }
+
+.automation-graph-stage { position: relative; overflow: clip; cursor: grab; user-select: none; }
+.automation-graph-stage > .automation-graph-board { position: absolute; margin: 0; transform-origin: top left; }
+.automation-graph-panning { cursor: grabbing; }
+.automation-graph-panning .automation-graph-stage { pointer-events: none; }
+
+.automation-output-row { display: flex; align-items: start; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.automation-output-row > .app-select { max-width: 100%; }
+.automation-output-row > .handoff-name-input, .automation-output-destination { flex: 1 1 140px; min-width: 0; }
+.automation-output-destination { display: flex; gap: 6px; align-items: center; flex-wrap: wrap; overflow-wrap: anywhere; }
+.automation-output-destination > section { flex: 1 0 100%; min-width: 0; }
+.automation-output-remove { margin-inline-start: auto; }
+.app-select-group { padding: 6px 9px 3px; color: var(--text-secondary); font-size: .8em; }
+.automation-io { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; min-width: 0; }
+.automation-io > .automation-emits { flex: 1 1 160px; }
+.automation-io > .automation-emits:has(.automation-output-row) { flex-basis: 100%; }
+.automation-emits > .automation-field-heading { justify-content: flex-start; gap: 8px; }
+
+.automation-graph-event > button { border-radius: 50%; padding-inline: 15px; }
+.automation-graph-controls { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-inline: 10px; }
+.automation-graph-controls button { display: inline-grid; place-items: center; padding: 4px; }
+.automation-graph-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .75rem; }
+.automation-graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
+.automation-graph-legend svg { color: var(--accent-codex); }
+.automation-graph-pane [data-automation-type="agent"] { --automation-contour: var(--accent-codex-border); }
+.automation-graph-pane [data-automation-type="script"] { --automation-contour: var(--status-success); }
+.automation-graph-pane [data-automation-type="notification"] { --automation-contour: var(--status-warning); }
+.automation-graph-node > button[data-automation-type] {
+  border-color: var(--automation-contour);
+  border-width: calc(1.5px / var(--graph-zoom));
+}
+.automation-graph-node > button.automation-node-highlight {
+  outline: calc(2px / var(--graph-zoom)) solid var(--text-primary);
+  outline-offset: calc(2px / var(--graph-zoom));
+  overflow: hidden;
+}
+.automation-graph-legend i { width: 14px; height: 10px; border: 1.5px solid var(--automation-contour); border-radius: 3px; }

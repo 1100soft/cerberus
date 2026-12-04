@@ -7,7 +7,7 @@ export type HandoffOutput = {
   name: string;
   conditional: boolean;
   flags?: string[];
-  approvalOutput?: string;
+  declarationIndex?: number;
   generated?: 'reviewed' | 'repair' | 'integrate';
 };
 
@@ -19,21 +19,20 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
       { id: 'review:integrate', name: 'integrate', conditional: true, flags: ['architectureOnly'], generated: 'integrate' },
     ];
   }
-  const occurrences = new Map<string, number>();
+  const names = new Set<string>();
   const outputs: HandoffOutput[] = [];
-  for (const value of job.emitsHandoffs || []) {
+  for (const [declarationIndex,value] of (job.emitsHandoffs || []).entries()) {
     const output = emittedHandoff(value);
     if (!validHandoffName(output.name) || (job.kind === 'notification' && output.conditional)) continue;
-    const occurrence = occurrences.get(value) || 0;
-    occurrences.set(value, occurrence + 1);
-    outputs.push({ ...output, id: JSON.stringify(['declared', value, occurrence]) });
+    if (names.has(output.name)) continue;
+    names.add(output.name);
+    outputs.push({ ...output, declarationIndex, id: JSON.stringify(['declared', output.name]) });
   }
-  if (job.kind === 'notification' || !architectureReviewEnabled(job, repositoryId)) return outputs;
-  const derived = outputs.filter(output => isArchitectureApprovalOutput(output.name)).map(output => ({
-    id: JSON.stringify(['reviewed', output.id]), name: 'architecture-reviewed', conditional: true,
-    flags: [], generated: 'reviewed' as const, approvalOutput: output.name,
-  }));
-  return [...outputs, ...derived];
+  if (job.kind !== 'notification' && architectureReviewEnabled(job, repositoryId) &&
+    !names.has('architecture-reviewed') && outputs.some(output => isArchitectureApprovalOutput(output.name))) {
+    outputs.push({id: 'architecture-reviewed', name: 'architecture-reviewed', conditional: true, flags: [], generated: 'reviewed'});
+  }
+  return outputs;
 }
 
 export function incomingHandoffs(job: SavedPrompt) {

@@ -1,3 +1,4 @@
+import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
 import {FeedbackPanel} from './components/FeedbackPanel';
 import { initializeAgentChats, useAgentsRunning } from './lib/agentChats';
@@ -150,6 +151,7 @@ export function App() {
   const [emailVisited,setEmailVisited]=useState(false);
   useEffect(()=>{if(showFeedback)setEmailVisited(true);},[showFeedback]);
   const [showAgents, setShowAgents] = useState(false);
+  const [selectedAutomation,setSelectedAutomation]=useState('');
   const [showAutomation, setShowAutomation] = useState(false);
   const [automationDraft,setAutomationDraft]=useState<AutomationDraft>();
   useEffect(()=>{const open=(event:Event)=>{setShowIssues(false);setShowFeedback(false);setAutomationDraft((event as CustomEvent<AutomationDraft>).detail);setShowAutomation(true);setShowAgents(false);setShowIdentities(false);};window.addEventListener('new-automation-from-prompt',open);return()=>window.removeEventListener('new-automation-from-prompt',open);},[]);
@@ -281,6 +283,10 @@ export function App() {
   const [controlNavigation,setControlNavigation]=useState({repositoryId:'',sequence:0});
   function selectKeyboardControl(id:string,index=actionIndex,focus=true){setControlNavigation(previous=>({repositoryId:id,sequence:previous.sequence+1}));selectControl(id,index,focus);}
   const sharedProjectId=selection.repositoryId||selectedRepository?.id;
+  const graphAccounts=useMemo<GraphAccounts>(()=>[chatgptAccounts.profiles,chatgptAccounts.settings,externalAccounts,identities],
+    [chatgptAccounts.profiles,chatgptAccounts.settings,externalAccounts,identities]);
+  const graphCache=useAutomationGraphPreload(repositories,graphAccounts,
+    !!busy||agentsRunning||liveAutomationRuns.length>0||syncingGithub,sharedProjectId);
   function selectPageProject(id:string){setSelection({repositoryId:id,controlIndex:0});if(!visible.some(repo=>repo.id===id)){setQuery('');setListFilters(defaultRepositoryFilters);}}
   useEffect(()=>{const open=(event:Event)=>{const {projectId,page}=(event as CustomEvent<{projectId:string;page:string}>).detail;selectPageProject(projectId);setShowIssues(page==='feedback');setShowFeedback(page==='email');setShowAgents(false);setShowAutomation(false);setShowIdentities(false);};window.addEventListener('open-project-page',open);return()=>window.removeEventListener('open-project-page',open);},[visible]);
   function selectControl(repositoryId: string, controlIndex = actionIndex, focus = false, list = visible) {
@@ -297,6 +303,7 @@ export function App() {
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       if (event.defaultPrevented || event.isComposing) return;
+      const target = event.target instanceof Element ? event.target : document.activeElement;
       if (!document.querySelector('[role=dialog]') && !providerSetup && !configRepo && !menu && !addRepo && !document.querySelector('[role=listbox]')) {
         if (matchesShortcut(event, 'repository.focus')) {
           event.preventDefault(); setSidebarOpen(false); setShowShortcuts(false);
@@ -307,11 +314,11 @@ export function App() {
           event.preventDefault(); window.dispatchEvent(new CustomEvent('conversation-cycle', {detail: matchesShortcut(event, 'conversation.previous') ? -1 : 1})); return;
         }
       }
-      if (!document.querySelector('[role=dialog], [role=listbox]') && !showFeedback&&!showIssues && !showIdentities && !showAgents && !showAutomation && matchesShortcut(event, 'search.repositories') && !(event.target as HTMLElement).closest('input,textarea,[contenteditable=true]')) {
+      if (!document.querySelector('[role=dialog], [role=listbox]') && !showFeedback&&!showIssues && !showIdentities && !showAgents && !showAutomation && matchesShortcut(event, 'search.repositories') && !target?.closest('input,textarea,[contenteditable=true]')) {
         event.preventDefault(); document.querySelector<HTMLInputElement>('.search input')?.focus(); return;
       }
       if (event.defaultPrevented || event.shiftKey || event.ctrlKey || event.metaKey || event.altKey) return;
-      const target = event.target as HTMLElement;
+      if (!target) return;
       if (target.closest("input, select, textarea, [role=listbox], .history-panel, .codex-panel") || (target.closest('button') && !target.closest('.row-actions')) || showShortcuts || providerSetup || showIdentities || showAgents || showAutomation || showFeedback || showIssues || configRepo || menu || addRepo || busy) return;
       const repo = selectedRepository;
       if (!repo) return;
@@ -550,7 +557,7 @@ export function App() {
       <AgentsPanel identities={identities} onSetup={setProviderSetup} visible={showAgents} />
       {(emailVisited||showFeedback)&&<div className="email-page-cache" hidden={!showFeedback} style={{display:showFeedback?'contents':'none'}}><FeedbackPanel repositories={repositories} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject} active={showFeedback}/></div>}
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
-      {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
+      {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
       {showIdentities && <IdentitiesPanel identities={identities} inferredOwner={identityPrompt?.owner} pendingRepositoryId={identityPrompt?.repositoryId} startGithubLogin={startGithubLogin} startExternalLogin={startExternalLogin} onClose={() => { setShowIdentities(false); setIdentityPrompt(undefined); setStartGithubLogin(false); setStartExternalLogin(undefined); }} onChanged={reload} />}
       {menu && <RepositoryContextMenu repository={menu.repository} x={menu.x} y={menu.y} busy={busy === menu.repository.id} onAction={(name) => void contextAction(menu.repository, name)} onClose={() => setMenu(undefined)} />}
       {configRepo && <RepositoryConfigDialog repository={configRepo} identities={identities} catalog={githubReady ? githubRepositories : undefined} onClose={() => setConfigRepo(undefined)} onSave={saveConfig} onRemove={() => removeRepo(configRepo)} />}

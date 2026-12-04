@@ -106,7 +106,9 @@ Never run unnecessary work on the UI thread. Native IPC commands that read files
 wait for locks, query credentials, run Git/other processes or access the network
 must be async and dispatch blocking work to spawn_blocking (clone owned state
 before dispatch). Rendering and interaction handlers must not perform synchronous
-I/O or repeat expensive parsing/scans. Retain expensive page views and reusable
+I/O or run CPU-intensive non-UI work. Run graph ranking, routing, and comparable
+computation in a Web Worker. Cancel superseded requests and discard stale results.
+Retain expensive page views and reusable
 bounded session data, render cached results immediately, and revalidate in the
 background. Coalesce reads and parallelize independent pane loads; explicit
 refresh and mutation invalidation must supersede stale requests. Suspend hidden

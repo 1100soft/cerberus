@@ -38,20 +38,93 @@ semantics.
 ## Accepted graph presentation
 
 Selecting a row in the global automation list selects the automation. A
-separate Log action opens its log. The graph shows the selected automation's
-connected chains in the shared project, with the selection centered and
-highlighted. Upstream nodes sit above it and downstream nodes below it.
-Unconditional paths determine order where conditional routes form cycles.
-Where conditional routes leave order ambiguous, use a horizontal arrangement
-for small groups or a circular arrangement for larger groups. An unconditional
-loop is a configuration anomaly.
+separate Log action opens its log. The graph follows both incoming and outgoing routes from the selected
+automation within the shared project. An isolated selection shows one
+automation node and any of its event nodes.
+Opening a connected graph fits it to the viewport. Use Fit graph to
+viewport to restore the overview after panning or zooming. Drag the graph
+background to pan. The mouse wheel zooms around the pointer.
+
+Rank nodes by the longest remaining path to a leaf, then by how far they
+are from a root. Give independent direct successors of the same automation
+a shared row. A shorter branch can end on that row while a sibling branch
+continues below. Within each row, try different horizontal orders and align
+independent feeders with their destinations. Use automation IDs to keep
+the search deterministic. This places A and E
+above D, then B, then C and F, for the
+chains A → B → C, D → C, and E → B → F.
+
+Within a cycle, rank from entry points. An automation can be an entry if
+one of its condition sets can run from an external event, such as an
+ordinary commit, or if it has an incoming route from outside the cycle.
+An explicit handoff from an outside entry can lead to an automation that
+also has its own external trigger. Show an event in the row above its
+target, alongside the target's direct predecessors. For Review, the
+Release script sits above the Release agent, and the agent shares the row
+above Review with CI fix and the Commit event.
+Keep unconditional precedence, then add explicit handoffs and
+producer-scoped commit routes outward from the entries. Routes between
+peers the same distance from an entry can run sideways. A producer-scoped commit depends
+on that automation's output. Return routes remain visible, and
+unconditional loops are flagged as anomalies.
+
+Arrows start and end at the middle of a node edge. The top accepts input
+from nodes above it and the bottom sends output to nodes below it. Routes
+within a row and routes going upward use the left or right sides. A return
+can also join a top input. A node edge serves one direction, and
+self-loops use separate input and output ports.
+
+Place nodes and arrow tracks on an invisible grid with one grid line
+between neighboring nodes in the default layout. Use rounded right
+angles and route around nodes. Arrows can share their initial path from
+one output port or their final approach to one input port. Elsewhere they
+cross at right angles, with a gap in the vertical arrow. Draw each
+shared segment once at full opacity when any route on it is unconditional
+and half opacity when all routes on it are conditional. The corner
+legend shows both styles. Use app zoom for stroke width, arrowhead size,
+corner radius, and crossing gaps. Clamp a bend or gap only where adjoining
+features leave too little room. Conditional and unconditional routes between the same
+two nodes leave by separate output ports and merge at the input. Compare
+arrangements and routing orders by how many routes fit, then by crossings,
+turns, and length. Try wider spacing when it helps clarify the routes.
+
+The app warms graph previews independently of the Automations page.
+When the app is idle, a worker derives topology, ranks nodes, and routes
+the arrows. Each project keeps its connected chains in a versioned
+IndexedDB cache across sessions. The worker reuses a chain whose nodes
+and routes have the same visual data. Definition edits, changed
+eligibility, and changed routes refresh affected chains. Editing a
+prompt body or updating run history leaves the cached geometry intact.
+Opening the graph reads the cache. A cold or invalidated chain shows a
+pending preview until the background worker finishes.
+
+Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
+two lines when there is room, with an ellipsis when it still overflows.
+Graph zoom changes the available label space. Labels and highlights
+use app zoom for their size. Contour colors identify agents, scripts,
+and notifications in the legend. The highlight draws a separate outer
+ring so the contour remains visible.
+Event nodes use the same text treatment in an ellipse. Each independently
+triggerable condition set gets an event node with its filters, where
+applicable. Clicking the event opens that condition in the editor.
+
+Show one arrow for each output reaching a destination.
+The generated `architecture-reviewed` handoff is one output regardless
+of which approval produced it.
 
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
-matching trigger and condition set. Hover highlights the node or the edge and
-the endpoint that would open. Tooltips identify the target. See the
-[presentation handoff](automation-topology-handoff.md#next-batch--focused-chain-presentation)
-for keyboard behavior and acceptance checks.
+matching trigger and condition set. Keyboard navigation highlights the
+arrow and its editing endpoint. Pointer hover on a track shows
+one source → output → destination line for each route on that section.
+Clicking a track opens the editor without a focus outline or highlight
+in the graph. On a focused arrow, Left selects the output, Right selects
+or cycles through matching triggers, and Enter opens the selected endpoint.
+
+The definition editor's Output section has one row per output. Use Add
+output and select the row's type. Handoffs accept one name with suggestions
+and preserve parentheses for conditional names. The Manually specified
+category in the dropdown contains May commit and May move mail.
 
 ## Derivation requirements
 
