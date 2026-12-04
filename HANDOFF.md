@@ -2757,3 +2757,16 @@ WebKit workflow-configuration fixture is included in `scripts/check-webkit-ci.sh
 with the other desktop UI checks and sets `--ui-zoom` while zooming, so the
 shared dialog height limit applies at 140% and 150%. Automation settings documentation names
 Configure workflows alongside retention and the default script runtime.
+
+## Conversation file links (2026-12-04)
+
+Conversation and automation-response Markdown now distinguishes project file
+links from web links. Relative file paths resolve against the selected project's
+linked folder and open through `code --goto` with optional line and column
+locations. Absolute paths, parent traversal and links that resolve outside the
+project are rejected before VS Code is launched. Web links retain browser
+opening behavior and the existing Markdown sanitization/URL handling.
+
+Documentation was updated in `desktop/docs/agent-operations.md`. A focused native
+test verifies that a file inside the project resolves correctly and that
+traversal and absolute outside-project paths are rejected.

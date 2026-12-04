@@ -27,6 +27,11 @@ conversations/projects while the app stays open. Account or authentication error
 remain visible without disabling automations. The VS Code link is optional for
 Codex work; its extension does not need to be running.
 
+File links in conversations and automation responses open in VS Code through
+its `code` command. Relative paths resolve against the linked project folder.
+Links can include a line and column such as `README.md:12:4`. Web links open
+in the browser.
+
 The Identity page manages ChatGPT, GitHub, Cursor, and Claude identities. Each identity icon carries editable initials beside the account name. ChatGPT rate limits display on its account card when available. GitHub cards try Copilot CLI quota and always offer a web usage link. Cursor and Claude cards link to their web usage pages. A web link uses the browser's current login, which may differ from the card's account.
 
 Codex's project email/feedback tool guidance is supplied as runtime developer

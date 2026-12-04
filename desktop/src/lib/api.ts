@@ -432,8 +432,9 @@ export const api = {
   async git(repositoryId: string, operation: string, args: Record<string, unknown> = {}): Promise<void> {
     if (inTauri()) await invoke("run_git_action", { repositoryId, operation, args });
   },
-  async openEditor(repositoryId: string): Promise<void> {
-    if (inTauri()) await invoke("open_in_editor", { repositoryId });
+  async openEditor(repositoryId: string, file?: { path: string; line?: number; column?: number }): Promise<void> {
+    if (!inTauri() && file) throw new Error("Opening files in an editor requires the desktop app.");
+    if (inTauri()) await invoke("open_in_editor", { repositoryId, file });
   },
   async openHosted(repositoryId: string): Promise<void> {
     if (inTauri()) await invoke("open_hosted_repository", { repositoryId });
