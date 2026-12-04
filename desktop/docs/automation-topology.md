@@ -38,8 +38,9 @@ semantics.
 ## Accepted graph presentation
 
 Selecting a row in the global automation list selects the automation. A
-separate Log action opens its log. The graph shows all automations in the
-shared project. Selecting an automation centers it in the viewport without
+separate Log action opens its log. The graph follows both incoming and outgoing routes from the selected
+automation within the shared project. An isolated selection shows one node.
+Choosing another automation in the same connected set centers it without
 changing node positions or routes. Drag the graph background to pan. The
 mouse wheel zooms around the pointer.
 

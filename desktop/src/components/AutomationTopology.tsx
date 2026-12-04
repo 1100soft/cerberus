@@ -1,4 +1,4 @@
-import {layoutAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
+import {layoutConnectedAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
@@ -76,7 +76,7 @@ function edgeContext(edge: TopologyEdge) {
   return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${producer}${uncertainty}`;
 }
 
-type GraphLayout = ReturnType<typeof layoutAutomationGraph>;
+type GraphLayout = ReturnType<typeof layoutConnectedAutomationGraph>;
 type Highlight = {nodeId: string; edgeId?: string; side?: GraphEditorTarget['side']};
 
 function GraphConnections({layout, names, highlight, setHighlight, edit}: {
@@ -149,8 +149,7 @@ export function AutomationTopology(props: Props) {
   const factKey = JSON.stringify([...facts]);
   const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox, folders),
     [jobs, repositories, project?.id, factKey, mailbox, folders]);
-  const selected = graph.nodes.find(node=>node.id===selectedId);
-  const layout = useMemo(() => layoutAutomationGraph(graph.nodes, graph.edges), [graph]);
+  const layout = useMemo(() => layoutConnectedAutomationGraph(graph.nodes, graph.edges, selectedId), [graph, selectedId]);
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
   const zoomAnchor = useRef<{x: number; y: number}>();
@@ -200,7 +199,7 @@ export function AutomationTopology(props: Props) {
 
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (!pane) return;
+    if (!pane) { centered.current = undefined; return; }
     const anchor = zoomAnchor.current;
     if (anchor) {
       zoomAnchor.current = undefined;
@@ -222,9 +221,9 @@ export function AutomationTopology(props: Props) {
     outgoing.set(edge.from, routes);
   }
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
+  if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
+  if (!hasGraph) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
   return <>
-    {selectedId && !selected && <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>}
-    {!hasGraph ? <p className="panel-copy">No automations for this project.</p> : <>
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
       aria-label="Project automation graph"
@@ -307,6 +306,5 @@ export function AutomationTopology(props: Props) {
     </div>
     </div>
     </div>
-    </>}
   </>;
 }

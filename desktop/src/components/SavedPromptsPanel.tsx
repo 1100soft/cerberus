@@ -38,7 +38,7 @@ import type { AgentProfile } from '../lib/agentChats';
 import type { Provider } from '../lib/conversationCache';
 import type { Identity, Repository } from '../types';
 
-type Props={selectedAutomation:string;setSelectedAutomation:(id:string)=>void;onProjectChange:(id:string)=>void;initialRepositoryId?:string;repositories:Repository[];profiles:AgentProfile[];chatgptSettings:AccountSettings;external:{identities:ExternalIdentity[];settings:Settings};identities:Identity[];draft?:AutomationDraft};
+type Props={selectedAutomation:string;setSelectedAutomation:(selection:string|((current:string)=>string))=>void;onProjectChange:(id:string)=>void;initialRepositoryId?:string;repositories:Repository[];profiles:AgentProfile[];chatgptSettings:AccountSettings;external:{identities:ExternalIdentity[];settings:Settings};identities:Identity[];draft?:AutomationDraft};
 const providers:Provider[]=['codex','cursor','copilot','claude'];
 const conditionChoices:{value:Trigger;label:string}[]=[{value:'feedback',label:'On email'},{value:'manual',label:'Manual'},{value:'interval',label:'Every interval'},{value:'fileChange',label:'On file change'},{value:'changeCount',label:'After changed lines'},{value:'commit',label:'On commit'},{value:'ciPass',label:'When CI passes'},{value:'ciFail',label:'When CI fails'},{value:'push',label:'On push'},{value:'pullRequest',label:'On pull request'},{value:'handoff',label:'Handoff'},{value:'idleTime',label:'Idle time'}];
 const AutomationLogDialog=lazy(()=>import('./AutomationLogDialog').then(module=>({default:module.AutomationLogDialog})));
@@ -164,7 +164,9 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
   const autoDraftRepository=draftScope.find(item=>draftAccount(item));
   const jobs=savedPrompts();
   const selectedId=jobs.find(job=>job.id===selectedAutomation)?.id||jobs[0]?.id||'';
-  useEffect(()=>{if(selectedId!==selectedAutomation)setSelectedAutomation(selectedId);},[selectedId,selectedAutomation]);
+  useEffect(()=>{
+    if(selectedId!==selectedAutomation)setSelectedAutomation(current=>current===selectedAutomation?selectedId:current);
+  },[selectedId,selectedAutomation,setSelectedAutomation]);
   const knownNames=knownHandoffNames(jobs);
   const branchSets=knownBranchSets(jobs,editingJob?.id);
   const draftOutputs=emitsText.split(/[\s,]+/).filter(Boolean);

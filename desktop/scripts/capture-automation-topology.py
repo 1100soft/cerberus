@@ -73,18 +73,22 @@ script = r"""
     target:'new',threadId:'',minutes:job.minutes||60,nextAt:Date.now()+3600000,editor:'vscode',
   })),config.automationConfigurationRevision(saved.savedPrompts()));
   document.documentElement.style.setProperty('--ui-zoom','1');
-  const h=(await import('/node_modules/.vite/deps/react.js')).default.createElement;
+  const React=(await import('/node_modules/.vite/deps/react.js')).default;
+  const h=React.createElement;
   const dom=await import('/node_modules/.vite/deps/react-dom_client.js');
   const createRoot=dom.createRoot||dom.default.createRoot;
   const {SavedPromptsPanel}=await import('/src/components/SavedPromptsPanel.tsx');
   const mount=document.createElement('div');
   document.body.replaceChildren(mount);
   const root=createRoot(mount);
-  const render=selectedAutomation=>root.render(h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
-    h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation:render,initialRepositoryId:fixture.project.id,onProjectChange:()=>{},repositories:[fixture.project],
-      profiles:[],chatgptSettings:{repositories:{},defaultAccount:null},
-      external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]})))));
-  render(fixture.selection);
+  function Workspace(){
+    const [selectedAutomation,setSelectedAutomation]=React.useState(fixture.selection);
+    return h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
+      h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:fixture.project.id,onProjectChange:()=>{},repositories:[fixture.project],
+        profiles:[],chatgptSettings:{repositories:{},defaultAccount:null},
+        external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]}))));
+  }
+  root.render(h(Workspace));
   for(let i=0;i<100&&!mount.querySelector('[data-graph-edge]');i++)await pause();
   if(!mount.querySelector('[data-graph-edge]'))throw Error('Expected graph connections');
   if(getComputedStyle(mount.querySelector('.automation-panes')).display!=='grid')throw Error('Automation stylesheet did not load');

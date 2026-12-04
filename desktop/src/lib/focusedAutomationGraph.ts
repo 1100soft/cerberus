@@ -127,6 +127,23 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
   return {nodes: visible, edges: routes, positions, loops, width, height};
 }
 
+export function layoutConnectedAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge[], selectedId: string) {
+  if (!nodes.some(node => node.id === selectedId)) return layoutAutomationGraph([], []);
+  const forward = adjacencyFor(edges);
+  const reverse = adjacencyFor(edges, true);
+  const connected = new Set([selectedId]);
+  const queue = [selectedId];
+  for (const id of queue) {
+    for (const neighbor of [...(forward.get(id) || []), ...(reverse.get(id) || [])]) {
+      if (connected.has(neighbor)) continue;
+      connected.add(neighbor);
+      queue.push(neighbor);
+    }
+  }
+  return layoutAutomationGraph(nodes.filter(node => connected.has(node.id)),
+    edges.filter(edge => connected.has(edge.from) && connected.has(edge.to)));
+}
+
 export function nearestGraphEndpoint(
   pointer: {x:number; y:number}, source: {x:number; y:number}, target: {x:number; y:number},
 ) {

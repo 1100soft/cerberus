@@ -105,14 +105,13 @@ script = r"""
    accountsByRepository:{p1:{route:'profile',profile:{id:'fixture',label:'Fixture account',provider:'codex'}}}});
  for(let i=0;i<24;i++)saved.savePrompt({...base,id:'large-'+i,title:'Large graph node '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-'+(i-1),emitsHandoffs:['output-'+i]});
  const h=React.createElement;
- let project, selectedAutomation='';
- const setSelectedAutomation=id=>{selectedAutomation=id;renderWorkspace();};
- const setProject=id=>{project=id;renderWorkspace();};
- function renderWorkspace(){
-   root.render(h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
-     h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]})))));
+ function Workspace(){
+   const [project,setProject]=React.useState();
+   const [selectedAutomation,setSelectedAutomation]=React.useState('');
+   return h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
+     h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]}))));
  }
- renderWorkspace();
+ root.render(h(Workspace));
  const graph=()=>mount.querySelector('.automation-graph-pane');
  const row=id=>mount.querySelector(`[data-automation-id="${id}"] .automation-row-select`);
  const select=async id=>{(await wait(()=>row(id))).click();await wait(()=>row(id).getAttribute('aria-pressed')==='true');};
@@ -128,18 +127,21 @@ script = r"""
  await select('mailbox-job');
  const graphGeometry=()=>[...graph().querySelectorAll('[data-graph-node], [data-graph-edge]')].map(element=>
    element.matches('[data-graph-node]') ? element.parentElement.getAttribute('style') : element.getAttribute('d')).join('|');
- const initialGeometry=graphGeometry();
- assert(node('producer'),'Isolated selection hid the project graph');
- const graphViewport=graph().querySelector('.automation-graph-scroll');
- const initialScrollLeft=graphViewport.scrollLeft;
+ assert(graph().querySelectorAll('[data-graph-node]').length===1,'Isolated selection included unrelated automations');
  assert(mailboxReads.get('p1')===1,'Multiple definitions caused repeated mailbox reads');
  assert(node('mailbox-job').textContent.includes('Checking'),'Pending eligibility was hidden');
  await select('manual-agent');
  assert(node('manual-agent'),'Manual agent’s project account was ignored');
- assert(graphGeometry()===initialGeometry,'Selecting an automation changed graph geometry');
- assert(graphViewport.scrollLeft!==initialScrollLeft,'Selection did not move the graph viewport');
  await select('producer');
  await wait(()=>graph().querySelector('svg > path'));
+ const initialGeometry=graphGeometry();
+ const graphViewport=graph().querySelector('.automation-graph-scroll');
+ const initialScrollTop=graphViewport.scrollTop;
+ await select('consumer');
+ assert(graphGeometry()===initialGeometry,'Selecting another node in the chain changed graph geometry');
+ assert(graphViewport.scrollTop!==initialScrollTop,'Selection did not move the graph viewport');
+ assert(!node('mailbox-job'),'The chain included an unrelated automation');
+ await select('producer');
  assert(routeText('producer','review → Consumer').includes('branch main')&&!routeText('producer','review → Consumer').includes('ordinary commit'),'Handoff alternative showed the wrong commit evidence');
  assert(routeText('producer','review → AND review').includes('ordinary commit'),'Composite handoff lost its commit requirement');
  assert(!routeText('producer','review → Email alternative').includes('Saved Inbox')&&!routeText('producer','review → Email alternative').includes('jobs@example.test'),'Email alternative leaked filters onto a handoff');
@@ -273,6 +275,7 @@ script = r"""
  stage='self-loop removal';
  saved.removePrompt('loop-fixture');
  await wait(()=>!row('loop-fixture')&&mount.querySelectorAll('.automation-row-select[aria-pressed=true]').length===1);
+ stage='select producer after self-loop removal';
  await select('producer');
  const editName=async (opener,value)=>{
    opener.focus();assert(document.activeElement===opener,'Edit control is not keyboard focusable');opener.click();
