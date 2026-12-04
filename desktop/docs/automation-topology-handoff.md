@@ -540,6 +540,10 @@ behavior. Repeat human review in the running app after this batch.
 
 ### Focused chain review · 2026-12-04
 
+These captures document the earlier selection-centered layout. The
+[accepted graph presentation](automation-topology.md#accepted-graph-presentation)
+records the subsequent node port and deterministic ranking rules.
+
 The graph uses runtime evidence to establish unconditional order. Both
 endpoints must be enabled. The route must be a handoff with a compatible exact
 match, a single condition, no required flags or branch restriction, and a

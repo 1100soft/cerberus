@@ -1500,10 +1500,15 @@ input[type="number"] { text-align: right; }
 .automation-graph-scroll { position: relative; }
 .automation-graph-node > button { height: 64px; overflow: hidden; }
 .automation-graph-node > button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.automation-graph-node > button[aria-current="true"], .automation-graph-node > .automation-node-highlight { outline: 2px solid var(--accent-codex-border); outline-offset: -2px; }
+.automation-graph-node > .automation-node-highlight { outline: 2px solid var(--accent-codex-border); outline-offset: -2px; }
 .automation-graph-node details[open] { position: relative; z-index: 2; background: var(--surface-control); border: 1px solid var(--border-control); padding: 5px; max-height: 220px; overflow: auto; }
 .automation-graph-node:has(details[open]) { z-index: 2; }
 .automation-route-hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: pointer; }
 .automation-route-highlight > path:first-child { stroke-width: 3px; opacity: 1; }
 .automation-route-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 4px; }
 .automation-loop-warning { margin: 6px 10px; }
+
+.automation-graph-stage { position: relative; overflow: clip; cursor: grab; user-select: none; }
+.automation-graph-stage > .automation-graph-board { position: absolute; margin: 0; transform-origin: top left; }
+.automation-graph-panning { cursor: grabbing; }
+.automation-graph-panning .automation-graph-stage { pointer-events: none; }

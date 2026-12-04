@@ -38,13 +38,17 @@ semantics.
 ## Accepted graph presentation
 
 Selecting a row in the global automation list selects the automation. A
-separate Log action opens its log. The graph shows the selected automation's
-connected chains in the shared project, with the selection centered and
-highlighted. Upstream nodes sit above it and downstream nodes below it.
-Unconditional paths determine order where conditional routes form cycles.
-Where conditional routes leave order ambiguous, use a horizontal arrangement
-for small groups or a circular arrangement for larger groups. An unconditional
-loop is a configuration anomaly.
+separate Log action opens its log. The graph shows all automations in the
+shared project. Selecting an automation centers it in the viewport without
+changing node positions or routes. Drag the graph background to pan. The
+mouse wheel zooms around the pointer.
+
+Rank nodes by the longest remaining path to a leaf, then by how far they
+are from a root. All leaves share the bottom row. Within a row, sort by
+automation ID. This places A and E above D, then B, then C and F, for the
+chains A → B → C, D → C, and E → B → F. Within a cycle, only unconditional
+paths establish order. Unconditional loops are flagged as anomalies, and
+all routes remain visible.
 
 The top of a node accepts input from nodes above it. The bottom sends
 output to nodes below it. Routes within a row and routes going upward use

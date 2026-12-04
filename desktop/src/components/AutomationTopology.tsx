@@ -1,4 +1,4 @@
-import {focusAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
+import {layoutAutomationGraph, graphConnector, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
 import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
@@ -76,7 +76,7 @@ function edgeContext(edge: TopologyEdge) {
   return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${producer}${uncertainty}`;
 }
 
-type GraphLayout = ReturnType<typeof focusAutomationGraph>;
+type GraphLayout = ReturnType<typeof layoutAutomationGraph>;
 type Highlight = {nodeId: string; edgeId?: string; side?: GraphEditorTarget['side']};
 
 function GraphConnections({layout, names, highlight, setHighlight, edit}: {
@@ -150,36 +150,70 @@ export function AutomationTopology(props: Props) {
   const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox, folders),
     [jobs, repositories, project?.id, factKey, mailbox, folders]);
   const selected = graph.nodes.find(node=>node.id===selectedId);
-  const layout = useMemo(()=>focusAutomationGraph(graph.nodes,graph.edges,selectedId),[graph,selectedId]);
-  const board = useRef<HTMLDivElement>(null);
+  const layout = useMemo(() => layoutAutomationGraph(graph.nodes, graph.edges), [graph]);
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
-  const [paneHeight,setPaneHeight] = useState(0);
+  const zoomAnchor = useRef<{x: number; y: number}>();
+  const pan = useRef<{id: number; x: number; y: number; left: number; top: number}>();
+  const dragged = useRef(false);
+  const [size, setSize] = useState({width: 0, height: 0});
+  const [zoom, setZoom] = useState(1);
+  const [panning, setPanning] = useState(false);
   const [highlight,setHighlight] = useState<Highlight>();
-  useLayoutEffect(()=>{
-    const pane=scroll.current;
-    if(!pane)return;
-    const measure=()=>setPaneHeight(pane.clientHeight);
-    measure();
-    const observer=new ResizeObserver(measure);
-    observer.observe(pane);
-    return ()=>observer.disconnect();
-  },[!!selected]);
+  const hasGraph = layout.nodes.length > 0;
+  const pointerPosition = (pane: HTMLDivElement, clientX: number, clientY: number) => {
+    const rect = pane.getBoundingClientRect();
+    return {x: (clientX - rect.left) * pane.offsetWidth / rect.width,
+      y: (clientY - rect.top) * pane.offsetHeight / rect.height};
+  };
 
-  const center=layout.positions.get(selectedId);
-  const topSpace=center?Math.max(0,paneHeight/2-center.y):0;
-  const bottomSpace=center?Math.max(0,paneHeight/2-(layout.height-center.y)):0;
-  useLayoutEffect(()=>{
-    const point=layout.positions.get(selectedId);
-    const pane=scroll.current, root=board.current;
-    if(!selected||!point||!pane||!root){centered.current=undefined;return;}
-    const key=JSON.stringify([selectedId,paneHeight,pane.clientWidth]);
-    if(!paneHeight||centered.current===key)return;
-    centered.current=key;
-    pane.scrollLeft=root.offsetLeft+point.x-pane.clientWidth/2;
-    pane.scrollTop=root.offsetTop+point.y-pane.clientHeight/2;
-  },[selected,selectedId,layout,paneHeight]);
-  useLayoutEffect(()=>setHighlight(undefined),[selectedId,project?.id]);
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    if (!pane) return;
+    const measure = () => setSize({width: pane.clientWidth, height: pane.clientHeight});
+    measure();
+    const observer = new ResizeObserver(measure);
+    observer.observe(pane);
+    return () => observer.disconnect();
+  }, [hasGraph]);
+
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    if (!pane) return;
+    const wheel = (event: WheelEvent) => {
+      if (!event.deltaY || (event.target instanceof Element && event.target.closest('details[open]'))) return;
+      event.preventDefault();
+      const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pane.clientHeight : 1);
+      const next = Math.min(2.5, Math.max(0.25, zoom * Math.exp(-delta * 0.002)));
+      if (next === zoom) return;
+      const {x, y} = pointerPosition(pane, event.clientX, event.clientY);
+      const ratio = next / zoom;
+      zoomAnchor.current = {
+        x: (pane.scrollLeft + x - size.width / 2) * ratio + size.width / 2 - x,
+        y: (pane.scrollTop + y - size.height / 2) * ratio + size.height / 2 - y,
+      };
+      setZoom(next);
+    };
+    pane.addEventListener('wheel', wheel, {passive: false});
+    return () => pane.removeEventListener('wheel', wheel);
+  }, [hasGraph, zoom, size]);
+
+  useLayoutEffect(() => {
+    const pane = scroll.current;
+    if (!pane) return;
+    const anchor = zoomAnchor.current;
+    if (anchor) {
+      zoomAnchor.current = undefined;
+      pane.scrollTo(anchor.x, anchor.y);
+    }
+    const point = layout.positions.get(selectedId);
+    const key = JSON.stringify([project?.id, selectedId]);
+    if (!point) centered.current = undefined;
+    if (!point || !size.width || centered.current === key) return;
+    centered.current = key;
+    pane.scrollTo(point.x * zoom, point.y * zoom);
+  }, [layout, project?.id, selectedId, size, zoom]);
+  useLayoutEffect(()=>setHighlight(undefined),[project?.id]);
   const names = new Map(layout.nodes.map(node => [node.id, node.title]));
   const outgoing = new Map<string, TopologyEdge[]>();
   for (const edge of layout.edges) {
@@ -188,12 +222,45 @@ export function AutomationTopology(props: Props) {
     outgoing.set(edge.from, routes);
   }
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
-  if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
-  if (!selected) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
-  return <div className="automation-graph-scroll" ref={scroll} tabIndex={0} aria-label="Project automation graph">
-    {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this chain</p>}
-    <div className="automation-graph-stage" style={{paddingBlockStart:topSpace,paddingBlockEnd:bottomSpace}}>
-    <div className="automation-graph-board" ref={board} style={{width:layout.width,height:layout.height}}>
+  return <>
+    {selectedId && !selected && <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>}
+    {!hasGraph ? <p className="panel-copy">No automations for this project.</p> : <>
+    {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
+    <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
+      aria-label="Project automation graph"
+      onPointerDown={event => {
+        dragged.current = false;
+        if (event.button !== 0 || event.pointerType !== 'mouse' ||
+          (event.target instanceof Element && event.target.closest('button, summary, details, [data-graph-edge]'))) return;
+        const pane = event.currentTarget;
+        if (event.target === pane) return;
+        const {x, y} = pointerPosition(pane, event.clientX, event.clientY);
+        pan.current = {id: event.pointerId, x, y, left: pane.scrollLeft, top: pane.scrollTop};
+      }}
+      onPointerMove={event => {
+        const start = pan.current;
+        if (!start || start.id !== event.pointerId) return;
+        const pane = event.currentTarget;
+        const {x, y} = pointerPosition(pane, event.clientX, event.clientY);
+        if (!dragged.current) {
+          if (Math.hypot(x - start.x, y - start.y) < 4) return;
+          if (event.isTrusted) pane.setPointerCapture(event.pointerId);
+          dragged.current = true;
+          setPanning(true);
+          setHighlight(undefined);
+        }
+        pane.scrollTo(start.left + start.x - x, start.top + start.y - y);
+      }}
+      onPointerLeave={() => { if (!dragged.current) pan.current = undefined; }}
+      onPointerUp={() => { pan.current = undefined; setPanning(false); }}
+      onPointerCancel={() => { pan.current = undefined; setPanning(false); }}
+      onLostPointerCapture={() => { pan.current = undefined; setPanning(false); }}
+      onClickCapture={event => {
+        if (event.detail && dragged.current) { event.preventDefault(); event.stopPropagation(); }
+      }}>
+    <div className="automation-graph-stage" style={{width: layout.width * zoom + size.width, height: layout.height * zoom + size.height}}>
+    <div className="automation-graph-board" style={{width:layout.width,height:layout.height,
+      left: size.width / 2, top: size.height / 2, transform: `scale(${zoom})`}}>
       <GraphConnections layout={layout} names={names} highlight={highlight} setHighlight={setHighlight} edit={edit}/>
       {layout.nodes.map(node => {
           const point=layout.positions.get(node.id)!;
@@ -205,7 +272,7 @@ export function AutomationTopology(props: Props) {
           }
           return <div className="automation-graph-node" key={node.id} style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
             <button type="button" data-graph-node={node.id} aria-label={`Edit ${node.title} from graph`}
-              title={`Edit ${node.title}`} aria-current={node.id===selectedId?'true':undefined}
+              title={`Edit ${node.title}`}
               onMouseEnter={()=>setHighlight({nodeId:node.id})} onMouseLeave={()=>setHighlight(undefined)}
               onFocus={()=>setHighlight({nodeId:node.id})} onBlur={()=>setHighlight(undefined)}
               onClick={event=>edit(node.id,undefined,event.currentTarget)}
@@ -239,5 +306,7 @@ export function AutomationTopology(props: Props) {
         })}
     </div>
     </div>
-  </div>;
+    </div>
+    </>}
+  </>;
 }
