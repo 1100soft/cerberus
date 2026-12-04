@@ -312,7 +312,7 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
                 automation_worktrees::advance_session_checkout(Path::new(&repo.local_path),revision)?;
             }
         }
-        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, &repo, &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
+        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -418,7 +418,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
         prompt_delivery::new_cli_conversation(
             &root,
             &repo,
-            &key,
+            Some(&key),
             &provider,
             &identity_id,
             &mode,
@@ -432,6 +432,50 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn run_cerberus_agent(
+    provider: String,
+    account_id: String,
+    account_kind: String,
+    prompt: String,
+    output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let _awake = awake::acquire();
+    let root = state.data_dir.clone();
+    let agents = state.agents.clone();
+    let codex = state.codex.clone();
+    let workspace = tauri::async_runtime::spawn_blocking(tempfile::tempdir)
+        .await.map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not create Cerberus agent workspace: {error}"))?;
+    if provider == "copilot" && account_kind == "connected" {
+        let result = copilot::new_conversation(
+            &root, &account_id, workspace.path(), "analyze", &prompt, None, None, None, None,
+        ).await?;
+        return Ok(result["text"].as_str().unwrap_or_default().into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match (provider.as_str(), account_kind.as_str()) {
+            ("codex" | "cursor", "profile") => {
+                if !agents.profiles(&root)?.iter().any(|p| p.id == account_id && p.provider == provider && !p.disconnected) {
+                    return Err("Connect the selected agent account first.".into());
+                }
+                agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
+                    &prompt, "analyze", None, None, None, &codex, output)?;
+                Ok(String::new())
+            }
+            ("cursor" | "claude", "connected") => {
+                let result = prompt_delivery::new_cli_conversation(
+                    &root, workspace.path(), None, &provider, &account_id, "analyze",
+                    &prompt, None, None, None, None,
+                )?;
+                Ok(result["text"].as_str().unwrap_or_default().into())
+            }
+            _ => Err("Unsupported Cerberus agent account.".into()),
+        }
+    }).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn cancel_draft(request_id:String,state:State<AppState>)->Result<(),String>{state.drafts.cancel(&request_id)}
 #[tauri::command]
@@ -1688,6 +1732,7 @@ pub fn run() {
             save_agent_profile,
             remove_agent_profile,
             run_agent,
+            run_cerberus_agent,
             agent_resume_status,
             cancel_agent,
             prompt_capability,

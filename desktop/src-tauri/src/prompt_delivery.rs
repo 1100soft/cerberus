@@ -61,13 +61,19 @@ fn response_text(value:&Value)->Option<&str>{
     None
 }
 
-pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:&str,provider:&str,identity_id:&str,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>)->Result<Value,String>{
+pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:Option<&str>,provider:&str,identity_id:&str,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>)->Result<Value,String>{
     if !matches!(provider,"cursor"|"claude")||!matches!(mode,"analyze"|"edit"|"full") {return Err("Unsupported provider or permission mode".into());}
     if prompt.trim().is_empty()||prompt.len()>100_000{return Err("Enter a prompt of at most 100,000 characters".into());}
     if session_id.is_some_and(|id|!valid_id(id)){return Err("Invalid session ID".into());}
-    let (assigned,identities)=assigned_cli_identity(root,provider,repository_key)?;
-    if !crate::external_identities::same_cli_session(provider,&assigned,identity_id,&identities){
-        return Err("The selected account is no longer assigned to this repository".into());
+    if let Some(repository_key) = repository_key {
+        let (assigned, identities) = assigned_cli_identity(root, provider, repository_key)?;
+        if !crate::external_identities::same_cli_session(provider, &assigned, identity_id, &identities) {
+            return Err("The selected account is no longer assigned to this repository".into());
+        }
+    } else if !crate::external_identities::identities(root).iter().any(|identity|
+        identity.provider == provider && identity.id == identity_id && identity.connected
+    ) {
+        return Err("Reconnect the selected account before sending.".into());
     }
     let tool=if provider=="cursor"{"cursor-agent"}else{"claude"};
     let program=provider_paths::resolve(root,tool)?.ok_or_else(||format!("Install {tool} in provider setup first"))?;

@@ -1,3 +1,4 @@
+import { queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
 import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, type DeclaredOutput } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
@@ -33,7 +34,7 @@ export type Trigger = 'feedback' | 'manual' | 'interval' | 'afterIdle' | 'fileCh
 export type GitAction = 'fetch'|'pull'|'push'|'stage'|'unstage'|'commit';
 export type AutomationDraft = {repositoryId:string;provider?:Provider;threadId?:string;prompt:string;title?:string};
 export type SavedPrompt = {resumeInterrupted?:boolean;reuseSession?:boolean;sessionGroup?:string;architectureRole?:'maintain'|'review'|'repair';architectureReview?:boolean;architectureProjectIds?:string[];architectureProducerId?:string;architecturePaths?:string[];commitContent?:'ordinary'|'architecture'|'architectureInvalid';emailRecipient?:string;emailPriority?:number;inboxBatch?:boolean;requiresMailbox?:boolean;feedbackPath?:string[];feedbackFolder?:string;feedbackSince?:number;scriptRuntime?:ScriptRuntime;manualInputs?:AutomationInput[];id:string;repositoryId:string;repositoryIds?:string[];repositoryLabels?:Record<string,string>;includeFutureRepositories?:boolean;runtimeTarget?:boolean;accountsByRepository?:Record<string,{profile:AgentProfile;route:'profile'|'identity'}>;provider:Provider;threadId:string;title:string;prompt:string;trigger:Trigger;conditions?:Trigger[];conditionSets?:Trigger[][];model?:string;reasoningEffort?:string;minutes:number;debounceSeconds?:number;changeThreshold?:number;commitBranch?:string;commitAllExcept?:boolean;ciSince?:number;handoffName?:string;handoffVariables?:string[];emitsHandoffs?:string[];declaredOutputs?:DeclaredOutput[];enabled:boolean;nextAt:number;editor:'cursor'|'vscode';kind?:'prompt'|'git'|'shell'|'notification';gitAction?:GitAction;target?:'existing'|'new';profile?:AgentProfile;route?:'profile'|'identity';mode?:'analyze'|'edit';handoffOnly?:boolean;lastAt?:number;lastResult?:string;errorUnread?:boolean;state?:'running'|'accepted'|'completed'|'error';sawWorking?:boolean};
-export type AutomationRetry={interrupted?:boolean;autoResumeAttempted?:boolean;feedback?:MailRef;inputValues?:AutomationInputValues;job:SavedPrompt;manual?:boolean;incoming?:HandoffClaim;ciRun?:GithubCiRun;eventBranch?:string;eventSha?:string;matchedConditions?:Trigger[];chatId?:string};
+export type AutomationRetry={cerberusCorrection?:boolean;interrupted?:boolean;autoResumeAttempted?:boolean;feedback?:MailRef;inputValues?:AutomationInputValues;job:SavedPrompt;manual?:boolean;incoming?:HandoffClaim;ciRun?:GithubCiRun;eventBranch?:string;eventSha?:string;matchedConditions?:Trigger[];chatId?:string};
 const blockedRuns=new Map<string,AutomationLog>();
 const retryingRuns=new Set<string>();
 const expiredRuns=new Set<string>();
@@ -117,10 +118,11 @@ export function canResumeInterruptedAutomation(log:Pick<AutomationLog,'retry'|'s
   const timedOut=/^Copilot timed out after 15 minutes of active execution\. The conversation is preserved\.$/m.test(log.stderr);
   return (isInterruptedAutomation(log)||timedOut)&&!!(log.conversation?.session||log.retry?.chatId&&getAgentChat(log.retry.chatId)?.session);
 }
-export async function retryBlockedAutomation(log:AutomationLog,automatic=false){
+export async function retryBlockedAutomation(log:AutomationLog,automatic=false,correctedJob?:SavedPrompt){
   const key=retryKey(log),savedRetry=blockedRuns.get(key)?.retry;
   if(!savedRetry||retryingRuns.has(key)||expiredRuns.has(key))throw new Error('This action is no longer available to retry.');
-  const retry={...savedRetry,interrupted:canResumeInterruptedAutomation(log),autoResumeAttempted:automatic||savedRetry.autoResumeAttempted};
+  const retry={...savedRetry,interrupted:!correctedJob&&canResumeInterruptedAutomation(log),autoResumeAttempted:automatic||savedRetry.autoResumeAttempted};
+  if(correctedJob){retry.job=correctedJob;retry.chatId=undefined;retry.cerberusCorrection=true;}
   if(isAutomationContextRunning(log.automationId,log.repositoryId,retry.eventBranch||retry.ciRun?.headBranch||undefined,retry.eventSha||retry.ciRun?.headSha,retry.incoming,retry.feedback))throw new Error('Wait for this automation to finish before retrying.');
   retryingRuns.add(key);blockedGeneration++;
   let incoming=retry.incoming;
@@ -319,6 +321,31 @@ export function replaceAutomationConfiguration(next:SavedPrompt[],expected:strin
  const changed=new Set([...diff.changed,...diff.removed].map(job=>job.id));
  publishDefinitions(mergeValidatedAutomationRuntime(next,jobs),changed,diff.removed);
 }
+function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
+ const live=jobs.find(job=>job.id===log.automationId);
+ if(!live||log.retry?.cerberusCorrection||!['prompt','shell'].includes(failed.kind||'prompt'))return;
+ const revision=automationConfigurationRevision([failed]);
+ if(automationConfigurationRevision([live])!==revision)return;
+ queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt');
+}
+
+export async function applyCerberusCorrection(correction:AutomationCorrection,retry:boolean){
+ const {log,revision,replacement}=correction;
+ const current=jobs.find(job=>job.id===log.automationId);
+ if(!current||automationConfigurationRevision([current])!==revision)throw Error('This automation changed since diagnosis. Discard the correction.');
+ const blocked=blockedRuns.get(retryKey(log));
+ if(retry&&(!blocked?.retry||blocked.dismissed||expiredRuns.has(retryKey(log))||runDeletionProtected(blocked))){
+   throw Error('The failed run is no longer available to retry. You can still apply the action text.');
+ }
+ const updated={...current,prompt:replacement};
+ savePrompt(updated);
+ if(retry&&blocked){
+   try{await retryBlockedAutomation(blocked,false,updated);}
+   catch(error){return `Action updated. Retry could not start: ${String(error)}`;}
+ }
+ return '';
+}
+
 function invalidatePendingDefinitions(changed:ReadonlySet<string>){
  for(const id of changed){
    for(const pendingKey of pendingChanges.keys())if(pendingKey.startsWith(`${id}:`)){
@@ -471,7 +498,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       await beginAutomationLog(log);
       // Snapshot the original configuration and inputs before sending a turn.
       if(job.kind==='prompt'||!job.kind||mail){
-        Object.assign(log,{retry:{feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,autoResumeAttempted:retry?.autoResumeAttempted}});
+        Object.assign(log,{retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,autoResumeAttempted:retry?.autoResumeAttempted}});
         await checkpointAutomationLog(log);
         if(mail&&!(retry?.manual??manual))await feedback.request(repositoryId,{action:'ack',message:mail,subscription:id,since:job.feedbackSince});
       }
@@ -491,7 +518,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       const outgoing:Record<string,string>={};
       const ciContext=ciRun?`${ciRun.htmlUrl.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub Actions'} ${ciRun.conclusion==='success'?'passed':'failed'}: ${ciRun.name}. Ref name: ${ciRun.headBranch||'unknown'} (may be a branch or tag; verify its type and do not infer an integration target from it). Commit: ${ciRun.headSha}. Run: ${ciRun.htmlUrl}.\n\n`:'';
       let stdout='',stderr='',response='',activity='',result='',failure='',agentStarted=false;
-      const retryContext:AutomationRetry={autoResumeAttempted:retry?.autoResumeAttempted,feedback:mail,inputValues,job:{...job,...(executionRuntime?{scriptRuntime:executionRuntime}:{})},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions};
+      const retryContext:AutomationRetry={cerberusCorrection:retry?.cerberusCorrection,autoResumeAttempted:retry?.autoResumeAttempted,feedback:mail,inputValues,job:{...job,...(executionRuntime?{scriptRuntime:executionRuntime}:{})},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions};
       let agentChatId:string|undefined;
       const attachConversation=()=>{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(!chat)return;if(log.retry)log.retry={...log.retry,chatId:chat.id};Object.assign(log,{conversation:{id:chat.id,stopRequested:chat.stopRequested,profile:chat.profile,name:chat.name,session:chat.session,automationContext:chat.automationContext,mode:chat.mode,model:chat.model,reasoningEffort:chat.reasoningEffort,prompt:chat.messages.filter(m=>m.role==='user').at(-1)?.text||job.prompt}});};
       const unsubscribeProgress=subscribeAgentChats(()=>{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat&&chat.updatedAt>=createdAt){attachConversation();activity=chat.activity.slice(-2_000_000);response=chat.messages.filter(message=>message.role==='assistant').map(message=>message.text).join('\n\n').slice(-2_000_000);updateAutomationLog(log,{response,activity,retry:log.retry,conversation:(log as AutomationLog).conversation});}});
@@ -626,6 +653,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         const finalLog:AutomationLog={...log,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':'agent',status:failure?'error':'completed',command:job.prompt,stdout,stderr:failure?[stderr,failure].filter(Boolean).join('\n'):stderr,response,activity,retry:failure?retryContext:undefined};
         if(failure){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);if(agentChatId)updateAgentChat(agentChatId,{automationRetry:true});}
         await finishAutomationLog(finalLog);
+        if(failure&&!retry?.cerberusCorrection)diagnoseFailedAutomation(finalLog,job);
         if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext)await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
       }catch(error){failure=[failure,`Log could not be saved: ${String(error)}`].filter(Boolean).join(' · ');if(!failure.includes(' · '))failures++;}
       currentLog=undefined;
@@ -645,9 +673,9 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     executionFailed=true;
     const failedLog=currentLog||{feedback:mail,commitTriggered:!!eventSha&&(matchedConditions||automationConditions(job)).includes('commit'),title:job.title,inputValues,automationId:id,repositoryId:runtimeRepositoryId||job.repositoryId,runId:execution.id,createdAt:execution.startedAt,branch:execution.branch,commitSha:execution.commitSha,handoffName:execution.handoffName,handoffId:execution.handoffId,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':job.kind==='notification'?'notification':'agent',status:'running',command:job.prompt,stdout:'',stderr:'',response:'',activity:''} as AutomationLog;
     const latest=currentAutomationLogs(id).find(item=>item.repositoryId===failedLog.repositoryId&&item.runId===failedLog.runId)||failedLog;
-    const blockedLog:AutomationLog={...latest,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:{feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
+    const blockedLog:AutomationLog={...latest,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
     blockedGeneration++;blockedRuns.set(retryKey(blockedLog),blockedLog);
-    try{await finishAutomationLog(blockedLog);}catch(logError){console.warn('Could not save failed automation log:',logError);}
+    try{await finishAutomationLog(blockedLog);if(!retry?.cerberusCorrection)diagnoseFailedAutomation(blockedLog,job);}catch(logError){console.warn('Could not save failed automation log:',logError);}
     addAutomationNotice({automationId:id,repositoryId:failedLog.repositoryId,runId:failedLog.runId,title:`${job.title} failed`,message:String(error),status:'failed'});
     try{change(id,{state:'error',lastResult:String(error),lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});}catch{window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}
   }

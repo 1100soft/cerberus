@@ -1530,3 +1530,15 @@ input[type="number"] { text-align: right; }
   overflow: hidden;
 }
 .automation-graph-legend i { width: 14px; height: 10px; border: 1.5px solid var(--automation-contour); border-radius: 3px; }
+
+
+.cerberus-agent-panel { margin-block: 1rem; }
+.cerberus-agent-controls { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
+.cerberus-agent-controls input[type="checkbox"] { width: auto; margin-inline-end: .45rem; }
+.cerberus-agent-panel form { display: grid; gap: .5rem; }
+.cerberus-agent-panel form button { justify-self: end; }
+.cerberus-agent-response { white-space: pre-wrap; overflow-wrap: anywhere; }
+.cerberus-correction { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: .75rem; }
+.cerberus-correction > div { min-width: 0; }
+.cerberus-correction pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.cerberus-correction .agent-actions { grid-column: 1 / -1; }

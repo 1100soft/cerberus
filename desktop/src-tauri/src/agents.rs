@@ -26,6 +26,11 @@ pub struct Profile {
     #[serde(default)] pub email: Option<String>,
     #[serde(default)] pub plan: Option<String>,
 }
+pub enum AgentWorkspace<'a> {
+    Repository(&'a Repository),
+    App(&'a Path),
+}
+
 struct ActiveRun {
     repository_id: String,
     profile_id: String,
@@ -124,7 +129,7 @@ impl Agents {
         root: &Path,
         tracking_run: Option<&str>,
         profile_id: &str,
-        repo: &Repository,
+        workspace: AgentWorkspace<'_>,
         prompt: &str,
         mode: &str,
         selected_model: Option<&str>,
@@ -136,9 +141,17 @@ impl Agents {
         if prompt.trim().is_empty() || prompt.len() > 100_000 {
             return Err("Enter a task of at most 100,000 bytes".into());
         }
+        let (repo, workspace) = match workspace {
+            AgentWorkspace::Repository(repo) => (Some(repo), Path::new(&repo.local_path)),
+            AgentWorkspace::App(path) => (None, path),
+        };
         let mut tool_instructions=String::new();
-        if crate::feedback::config(root,&repo.id)?.is_some_and(|c|c.enabled){tool_instructions.push_str(crate::feedback::instructions());}
-        let issue_env = crate::issue_feedback::environment(root, &repo.id, mode == "analyze")?;
+        let issue_env = if let Some(repo) = repo {
+            if crate::feedback::config(root,&repo.id)?.is_some_and(|c|c.enabled){tool_instructions.push_str(crate::feedback::instructions());}
+            crate::issue_feedback::environment(root, &repo.id, mode == "analyze")?
+        } else {
+            Default::default()
+        };
         if !issue_env.is_empty(){tool_instructions.push_str(crate::issue_feedback::instructions());}
         let mut profile = self
             .profiles(root)?
@@ -166,7 +179,7 @@ impl Agents {
         let key = if profile.subscription { String::new() } else { entry(profile_id)?.get_password().map_err(|e| format!("Agent key is unavailable: {e}"))? };
         let enriched;
         let prompt=if profile.provider!="codex"&&!tool_instructions.is_empty(){enriched=format!("{prompt}{tool_instructions}");enriched.as_str()}else{prompt};
-        let path = Path::new(&repo.local_path)
+        let path = workspace
             .canonicalize()
             .map_err(|e| e.to_string())?;
         let cancel = Arc::new(AtomicBool::new(false));
@@ -181,7 +194,7 @@ impl Agents {
             active.insert(
                 path.clone(),
                 ActiveRun {
-                    repository_id: repo.id.clone(), profile_id:profile_id.into(),
+                    repository_id: repo.map(|repo| repo.id.clone()).unwrap_or_default(), profile_id:profile_id.into(),
                     cancel: cancel.clone(),
                 },
             );
@@ -200,6 +213,9 @@ impl Agents {
                 crate::agent_sessions::prepare_history_bases(&source_home,&home,file,&path)?;
             }
             let mut command = command(&profile, &path, &home, mode, prompt, &key, resume.map(|target| target.session_id.as_str()))?;
+            if repo.is_none() && profile.provider == "codex" && !profile.subscription {
+                command.arg("--skip-git-repo-check");
+            }
             if profile.subscription {
                 let history=codex.history_home()?;
                 command.args(["-c",&format!("sqlite_home={}",serde_json::to_string(&history).map_err(|e|e.to_string())?)]);
@@ -208,18 +224,19 @@ impl Agents {
                 if !tool_instructions.is_empty(){command.args(["-c",&format!("developer_instructions={}",serde_json::to_string(&tool_instructions).map_err(|e|e.to_string())?)]);}
                 if let Some(model) = resume.and_then(|target| crate::agent_sessions::recorded_model(&home, &target.session_id)) { command.args(["--model", &model]); }
             }
-            if let Some(run_id)=tracking_run {let env=crate::commit_provenance::environment(&root,&path,&repo.id,run_id)?;crate::commit_provenance::configure(&mut command,&env,profile.provider=="codex");}
-            let mut mail_env=crate::feedback::environment(root,&repo.id,mode=="analyze")?;
+            if let (Some(repo), Some(run_id)) = (repo, tracking_run) {let env=crate::commit_provenance::environment(&root,&path,&repo.id,run_id)?;crate::commit_provenance::configure(&mut command,&env,profile.provider=="codex");}
+            let mut mail_env=repo.map(|repo| crate::feedback::environment(root,&repo.id,mode=="analyze")).transpose()?.unwrap_or_default();
             mail_env.extend(issue_env);crate::commit_provenance::configure(&mut command,&mail_env,profile.provider=="codex");
             let root = root.to_path_buf();
             let template = crate::agent_sessions::SessionRecord {session_id:String::new(), provider:profile.provider.clone(), profile_id:profile.id.clone(), repository:path.clone(), home:if resume.is_some() {source_home.clone()} else {home.clone()}};
             let expected = resume.map(|target| target.session_id.clone());
             let session_cancel = cancel.clone();
+            let save_session = repo.is_some();
             let output = Channel::new(move |body| {
                 if let tauri::ipc::InvokeResponseBody::Json(body) = body {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
                         if let Some(text) = value["text"].as_str() {
-                            if let Some(id) = crate::agent_sessions::session_event(text) {
+                            if let Some(id) = crate::agent_sessions::session_event(text).filter(|_| save_session) {
                                 if expected.as_ref().is_some_and(|expected| expected != &id) {
                                     session_cancel.store(true, Ordering::SeqCst);
                                     return output.send(SetupOutput {text:"Resume failed: the provider returned a different session. Run stopped; choose Start new chat explicitly.\n".into()});
@@ -235,14 +252,14 @@ impl Agents {
                 }
                 Ok(())
             });
-            if let Some(identity) = repo.identity.as_ref().filter(|identity| !identity.git_name.is_empty() && !identity.git_email.is_empty()) {
+            if let Some(identity) = repo.and_then(|repo| repo.identity.as_ref()).filter(|identity| !identity.git_name.is_empty() && !identity.git_email.is_empty()) {
                 command
                     .env("GIT_AUTHOR_NAME", &identity.git_name)
                     .env("GIT_COMMITTER_NAME", &identity.git_name)
                     .env("GIT_AUTHOR_EMAIL", &identity.git_email)
                     .env("GIT_COMMITTER_EMAIL", &identity.git_email);
             }
-            let before = crate::agent_edits::snapshot(&path);
+            let before = repo.map(|_| crate::agent_edits::snapshot(&path));
             let summary_output = output.clone();
             let result = if profile.subscription {
                 let model=selected_model.map(String::from).or_else(||rollout.as_deref().and_then(crate::agent_sessions::model_at));
@@ -265,9 +282,11 @@ impl Agents {
                     }
                 }
             }
-            match before.and_then(|before| crate::agent_edits::snapshot(&path).map(|after| crate::agent_edits::changes(&before, &after))) {
-                Ok(changes) => { let _ = summary_output.send(SetupOutput {text:format!("{}\n", serde_json::json!({"type":"workspace_changes","repository":path,"changes":changes}))}); }
-                Err(error) => { let _ = summary_output.send(SetupOutput {text:format!("Workspace change summary unavailable: {error}\n")}); }
+            if let Some(before) = before {
+                match before.and_then(|before| crate::agent_edits::snapshot(&path).map(|after| crate::agent_edits::changes(&before, &after))) {
+                    Ok(changes) => { let _ = summary_output.send(SetupOutput {text:format!("{}\n", serde_json::json!({"type":"workspace_changes","repository":path,"changes":changes}))}); }
+                    Err(error) => { let _ = summary_output.send(SetupOutput {text:format!("Workspace change summary unavailable: {error}\n")}); }
+                }
             }
             result
         })();
