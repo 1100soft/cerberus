@@ -1,3 +1,4 @@
+import {Maximize} from 'lucide-react';
 import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/automationGraph';
 import {useAutomationGraph} from '../lib/useAutomationGraph';
 import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
@@ -79,7 +80,7 @@ function edgeContext(edge: TopologyEdge) {
 }
 
 type GraphLayout = RoutedChain['layout'];
-type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'};
+type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'; match?: number};
 
 function GraphConnections({layout, routes, names, highlight, setHighlight, edit}: {
   layout: GraphLayout; routes: Pick<RoutedChain['routes'],'get'>; names: Map<string,string>; highlight?: Highlight;
@@ -91,7 +92,8 @@ function GraphConnections({layout, routes, names, highlight, setHighlight, edit}
     <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="7" refY="3.5" orient="auto">
       <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
     </marker></defs>
-    {displayRoutes(layout.edges).map(([edge]) => {
+    {displayRoutes(layout.edges).map(matches => {
+      const edge=matches[0];
       const route = routes.get(edge.id);
       if (!route) return null;
       const {path, visiblePath, source, target} = route;
@@ -105,24 +107,35 @@ function GraphConnections({layout, routes, names, highlight, setHighlight, edit}
         setHighlight({edgeId:edge.id,side,nodeId:side==='output'?edge.from:edge.to});
       };
       const active = highlight?.edgeId === edge.id;
+      const selectedMatch = matches[active ? highlight.match ?? 0 : 0] || edge;
+      const evidence = matches.map(match=>[
+        edgeContext(match),
+        match.mailbox && match.mailbox !== 'available' && mailboxLabel[match.mailbox],
+        ...match.precedence?.map(rule=>`${rule.title}${rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence ${rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}`) || [],
+      ].filter(Boolean).join(' · ')).join(' | ');
       const label = active && highlight.side === 'trigger' ?
-        `Edit ${names.get(edge.to)} · ${edge.trigger} · Set ${edge.input.setIndex+1}` :
+        `Edit ${names.get(edge.to)} · ${edge.trigger} · Set ${selectedMatch.input.setIndex+1}` :
         `Edit ${names.get(edge.from)} · ${edge.output.name}`;
+      const tooltip=`${label}\n${evidence}`;
       const blocked = !!edge.mailbox && edge.mailbox !== 'available';
       return <g key={edge.id} className={active?'automation-route-highlight':undefined}>
         <path d={visiblePath} aria-hidden="true" fill="none" stroke="currentColor" className={blocked?'automation-graph-blocked':undefined}
           strokeDasharray={blocked?'1 4':edge.compatibility==='uncertain'?'6 3':undefined} markerEnd={`url(#${marker})`}/>
-        <path d={path} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to}
-          className="automation-route-hit" role="button" aria-label={label} tabIndex={-1} ref={element=>{if(element&&element.getAttribute('title')!==label&&element.dataset.zoomTitle!==label)element.setAttribute('title',label);}}
+        <path d={path} data-graph-edge={edge.id} data-edge-source={edge.from} data-edge-destination={edge.to} data-edge-output={edge.output.name}
+          className="automation-route-hit" role="button" aria-label={label} aria-description={evidence} tabIndex={0} ref={element=>{if(element&&element.getAttribute('title')!==tooltip&&element.dataset.zoomTitle!==tooltip)element.setAttribute('title',tooltip);}}
           onMouseMove={show} onMouseLeave={()=>setHighlight(undefined)}
+          onFocus={()=>setHighlight({edgeId:edge.id,side:'output',nodeId:edge.from})} onBlur={()=>setHighlight(undefined)}
           onKeyDown={event=>{
             if(!['ArrowUp','ArrowDown','ArrowLeft','ArrowRight','Enter',' '].includes(event.key))return;
             event.preventDefault();event.stopPropagation();
             const side=event.key==='ArrowUp'||event.key==='ArrowLeft'?'output':
               event.key==='ArrowDown'||event.key==='ArrowRight'?'trigger':active?highlight.side||'output':'output';
             const nodeId=side==='output'?edge.from:edge.to;
-            if(event.key==='Enter'||event.key===' ')edit(nodeId,{side,edge},event.currentTarget);
-            else setHighlight({edgeId:edge.id,side,nodeId});
+            if(event.key==='Enter'||event.key===' ')edit(nodeId,{side,edge:side==='trigger'?selectedMatch:edge},event.currentTarget);
+            else{
+              const match=side==='trigger'&&active&&highlight.side==='trigger'?((highlight.match??0)+1)%matches.length:0;
+              setHighlight({edgeId:edge.id,side,nodeId,match});
+            }
           }} onClick={event=>{
             const side=sideAt(event);
             edit(side==='output'?edge.from:edge.to,{side,edge},event.currentTarget);
@@ -160,6 +173,8 @@ export function AutomationTopology(props: Props) {
   const {layout,routes,unrouted} = chain || emptyAutomationChain;
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
+  const fittedChain = useRef<string>();
+  const fitMode = useRef(true);
   const zoomAnchor = useRef<{x: number; y: number}>();
   const pan = useRef<{id: number; x: number; y: number; left: number; top: number}>();
   const dragged = useRef(false);
@@ -168,6 +183,17 @@ export function AutomationTopology(props: Props) {
   const [panning, setPanning] = useState(false);
   const [highlight,setHighlight] = useState<Highlight>();
   const hasGraph = layout.nodes.length > 0;
+  const chainKey=JSON.stringify([project?.id,layout.nodes.map(node=>node.id)]);
+  const fitGraph=()=>{
+    const pane=scroll.current;
+    if(!pane || !size.width || !size.height) return;
+    const next=Math.min(1,(size.width-12)/layout.width,(size.height-12)/layout.height);
+    if(next<=0) return;
+    fitMode.current=true;
+    zoomAnchor.current={x:layout.width*next/2,y:layout.height*next/2};
+    pane.scrollTo(zoomAnchor.current.x,zoomAnchor.current.y);
+    setZoom(next);
+  };
   const pointerPosition = (pane: HTMLDivElement, clientX: number, clientY: number) => {
     const rect = pane.getBoundingClientRect();
     return {x: (clientX - rect.left) * pane.offsetWidth / rect.width,
@@ -191,8 +217,9 @@ export function AutomationTopology(props: Props) {
       if (!event.deltaY || (event.target instanceof Element && event.target.closest('details[open]'))) return;
       event.preventDefault();
       const delta = event.deltaY * (event.deltaMode === 1 ? 16 : event.deltaMode === 2 ? pane.clientHeight : 1);
-      const next = Math.min(2.5, Math.max(0.25, zoom * Math.exp(-delta * 0.002)));
+      const next = Math.min(2.5, Math.max(Math.min(0.10,zoom), zoom * Math.exp(-delta * 0.002)));
       if (next === zoom) return;
+      fitMode.current=false;
       const {x, y} = pointerPosition(pane, event.clientX, event.clientY);
       const ratio = next / zoom;
       zoomAnchor.current = {
@@ -207,7 +234,12 @@ export function AutomationTopology(props: Props) {
 
   useLayoutEffect(() => {
     const pane = scroll.current;
-    if (!pane) { centered.current = undefined; return; }
+    if (!pane) { centered.current = undefined; fittedChain.current=undefined; return; }
+    if(size.width && size.height && fittedChain.current!==chainKey){
+      fittedChain.current=chainKey;
+      fitGraph();
+      return;
+    }
     const anchor = zoomAnchor.current;
     if (anchor) {
       zoomAnchor.current = undefined;
@@ -218,16 +250,10 @@ export function AutomationTopology(props: Props) {
     if (!point) centered.current = undefined;
     if (!point || !size.width || centered.current === key) return;
     centered.current = key;
-    pane.scrollTo(point.x * zoom, point.y * zoom);
-  }, [layout, project?.id, selectedId, size, zoom]);
+    if(!fitMode.current) pane.scrollTo(point.x * zoom, point.y * zoom);
+  }, [layout, chainKey, project?.id, selectedId, size, zoom]);
   useLayoutEffect(()=>setHighlight(undefined),[project?.id]);
   const names = new Map(layout.nodes.map(node => [node.id, node.title]));
-  const outgoing = new Map<string, TopologyEdge[]>();
-  for (const edge of layout.edges) {
-    const routes = outgoing.get(edge.from) || [];
-    routes.push(edge);
-    outgoing.set(edge.from, routes);
-  }
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
   if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
   if (error) return <p className="panel-copy" role="status">Could not lay out the automation graph.</p>;
@@ -235,7 +261,10 @@ export function AutomationTopology(props: Props) {
   if (!hasGraph) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
   return <>
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
-    {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid. See Outputs for details.</p>}
+    {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid.</p>}
+    <div className="automation-graph-controls">
+      <button type="button" title="Fit graph to viewport" aria-label="Fit graph to viewport" onClick={fitGraph}><Maximize size={15}/></button>
+    </div>
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
       aria-label="Project automation graph" aria-busy={pending}
       onPointerDown={event => {
@@ -256,6 +285,7 @@ export function AutomationTopology(props: Props) {
           if (Math.hypot(x - start.x, y - start.y) < 4) return;
           if (event.isTrusted) pane.setPointerCapture(event.pointerId);
           dragged.current = true;
+          fitMode.current=false;
           setPanning(true);
           setHighlight(undefined);
         }
@@ -283,12 +313,6 @@ export function AutomationTopology(props: Props) {
       })}
       {layout.nodes.map(node => {
           const point=layout.positions.get(node.id)!;
-          const routes = outgoing.get(node.id) || [];
-          const counts = {blocked: 0, unknown: 0};
-          for (const [edge] of displayRoutes(routes)) {
-            if (edge.mailbox && edge.mailbox !== 'available') counts.blocked++;
-            else if (edge.compatibility === 'uncertain') counts.unknown++;
-          }
           const status = [!node.enabled && 'Disabled', node.eligibility==='pending' && 'Checking run eligibility…',
             node.mailbox && node.mailbox !== 'available' && mailboxLabel[node.mailbox]].filter(Boolean).join(' · ');
           return <div className="automation-graph-node" key={node.id} style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
@@ -300,28 +324,6 @@ export function AutomationTopology(props: Props) {
               className={`${node.enabled?'':'automation-graph-disabled'} ${highlight?.nodeId===node.id?'automation-node-highlight':''}`}>
               <strong>{node.title}</strong>
             </button>
-            {(routes.length > 0 || node.outputs.length > 0) && <details>
-              <summary>Outputs{node.outputs.some(output=>output.kind==='commit') && ' · May commit'}{node.outputs.some(output=>output.kind==='mail-move') && ' · Mail moves'}{counts.blocked > 0 && <span className="automation-route-count blocked">{counts.blocked} mailbox limited</span>}{counts.unknown > 0 && <span className="automation-route-count uncertain">{counts.unknown} uncertain</span>}</summary>
-              <ul>
-                {displayRoutes(routes).map(([edge, ...otherMatches]) => <li key={edge.id} data-route-id={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
-                  {[edge, ...otherMatches].map((match, index) => <div key={match.id}>
-                  <small>{match.output.conditional ? 'Conditional · ' : ''}{edgeContext(match)}</small>
-                  {layout.loops.has(match.id)&&<small>Unconditional loop</small>}
-                  {match.mailbox && match.mailbox !== 'available' && <small>{mailboxLabel[match.mailbox]}</small>}
-                  <div className="automation-route-actions">{(['output','trigger'] as const).map(side=>{
-                    if(side==='output' && index>0)return null;
-                    const nodeId=side==='output'?match.from:match.to;
-                    const label=side==='output'?`Edit output · ${names.get(nodeId)} · ${edge.output.name}`:
-                      `Edit trigger · ${names.get(nodeId)} · ${match.trigger} · Set ${match.input.setIndex+1}`;
-                    return <button key={side} type="button" title={label} aria-label={label}
-                      onFocus={()=>setHighlight({edgeId:edge.id,side,nodeId})} onBlur={()=>setHighlight(undefined)}
-                      onClick={event=>edit(nodeId,{side,edge:match},event.currentTarget)}>{side==='output'?'Output':otherMatches.length?`Trigger · Set ${match.input.setIndex+1}`:'Trigger'}</button>;
-                  })}</div>
-                  {match.precedence?.map(rule => <small key={rule.id}>{rule.title}{rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence {rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}{rule.phase === 'dispatch' ? ' when its conditions are satisfied' : ' when eligible'}.</small>)}</div>)}</li>)}
-                {node.outputs.filter(output => !output.matched).map(output => <li key={output.id}><strong>{output.name}</strong>
-                  <small>{output.conditional ? 'Conditional · ' : ''}{node.eligibility === 'pending' ? 'Eligibility pending' : output.folderMatch === 'missing' ? 'Destination unavailable' : output.folderMatch === 'unresolved' ? 'Folder match unresolved' : 'No matching trigger'}</small></li>)}
-              </ul>
-            </details>}
           </div>;
         })}
     </div>

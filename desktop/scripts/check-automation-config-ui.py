@@ -120,7 +120,21 @@ script = r"""
    await wait(()=>row(id).getAttribute('aria-pressed')==='true'&&graphSettled());
  };
  const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
- const routeText=(id,route)=>[...(node(id)?.parentElement.querySelectorAll('li')||[])].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
+ const graphRoute=(id,route)=>{
+   const [output,target]=route.split(' → ');
+   return [...graph().querySelectorAll('[data-graph-edge]')].find(edge=>
+     edge.dataset.edgeSource===id&&edge.dataset.edgeOutput===output&&
+     node(edge.dataset.edgeDestination)?.textContent.trim()===target);
+ };
+ const routeText=(id,route)=>graphRoute(id,route)?.getAttribute('aria-description')||'';
+ const routeKey=(edge,key)=>edge.dispatchEvent(new KeyboardEvent('keydown',{key,bubbles:true,cancelable:true}));
+ const triggerKey=async(edge,set=1)=>{
+   for(let i=0;i<set;i++){
+     routeKey(edge,'ArrowRight');
+     await wait(()=>edge.getAttribute('aria-label')?.endsWith('Set '+(i+1)));
+   }
+   routeKey(edge,'Enter');
+ };
  const pick=()=>graph().querySelector('[aria-label="Graph project"]');
  await wait(()=>graph()?.textContent.includes('Select a project to view'));
  assert(mount.querySelector('[aria-label="Select Other project"]'),'Global list hidden without a project');
@@ -143,7 +157,7 @@ script = r"""
  const initialScrollTop=graphViewport.scrollTop;
  await select('consumer');
  assert(graphGeometry()===initialGeometry,'Selecting another node in the chain changed graph geometry');
- assert(graphViewport.scrollTop!==initialScrollTop,'Selection did not move the graph viewport');
+ assert(graphViewport.scrollTop===initialScrollTop,'Selecting another automation should preserve a fitted graph');
  assert(!node('mailbox-job'),'The chain included an unrelated automation');
  await select('producer');
  assert(routeText('producer','review → Consumer').includes('branch main')&&!routeText('producer','review → Consumer').includes('ordinary commit'),'Handoff alternative showed the wrong commit evidence');
@@ -172,7 +186,6 @@ script = r"""
  await select('mailbox-job');
  assert(node('mailbox-job').getAttribute('aria-description').includes('Unavailable'),'Manual definition disappeared when its mailbox was disabled');
  await select('email-source');
- assert(node('email-source').parentElement.querySelector('summary').textContent.includes('mailbox limited'),'Blocked routes need a collapsed status');
  assert(graph().querySelector('path[stroke-dasharray="1 4"]'),'Blocked connectors need a distinct pattern');
  await select('plain-producer');
  assert(routeText('plain-producer','ordinary → Plain consumer')&&!routeText('plain-producer','ordinary → Plain consumer').includes('Unavailable'),'Ordinary handoff was gated by mailbox scope');
@@ -194,7 +207,6 @@ script = r"""
  await pause(100);
  const available=routeText('email-source','triage → Email triage');
  assert(available&&!available.includes('Unavailable')&&!available.includes('could not be checked'),'Newer mailbox configuration was superseded');
- assert(node('email-source').parentElement.querySelector('summary').textContent.includes('uncertain'),'Unknown flags need a collapsed status');
  assert(graph().querySelector('path[stroke-dasharray="6 3"]'),'Uncertain connectors need a distinct pattern');
 
  assert(mount.querySelector('[aria-label="Select Producer"]'),'Out-of-project item missing from global rows');
@@ -216,21 +228,16 @@ script = r"""
  await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="0"] [data-condition="commit"] .automation-condition-edit'));
  await closeEdit();
  assert(document.activeElement===commitEvent,'Focus did not return to the event node');
- const route=()=>[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='review → Consumer');
- const routeDetails=node('producer').parentElement.querySelector('details');
- routeDetails.open=true;
- const buttons=()=>route().querySelectorAll('.automation-route-actions button');
- buttons()[0].focus();buttons()[0].click();
+ const pointerEdge=()=>graphRoute('producer','review → Consumer');
+ pointerEdge().focus();routeKey(pointerEdge(),'Enter');
  const outputInput=await wait(()=>mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));
  assert(document.activeElement===outputInput&&outputInput.value.slice(outputInput.selectionStart,outputInput.selectionEnd)==='(review)','Output did not focus the matching handoff token');
  await closeEdit();
- assert(document.activeElement===buttons()[0],'Focus did not return to the route output choice');
- buttons()[1].focus();buttons()[1].click();
+ assert(document.activeElement===pointerEdge(),'Focus did not return to the route');
+ await triggerKey(pointerEdge());
  await wait(()=>mount.querySelector('.automation-edit-dialog [data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit')===document.activeElement);
  await closeEdit();
- assert(document.activeElement===buttons()[1],'Focus did not return to the route trigger choice');
- routeDetails.open=false;
- const pointerEdge=()=>graph().querySelector('[data-edge-source="producer"][data-edge-destination="consumer"]');
+ assert(document.activeElement===pointerEdge(),'Focus did not return to the route trigger choice');
  const pointerAlong=(path,ratio)=>{
    const point=path.getPointAtLength(path.getTotalLength()*ratio);
    const svg=path.ownerSVGElement, rect=svg.getBoundingClientRect(), box=svg.viewBox.baseVal;
@@ -243,7 +250,7 @@ script = r"""
    for(const [ratio,label] of [[.05,'Edit Producer · review'],[.95,'Edit Consumer · handoff · Set 1']]){
      const point=pointerAlong(hit,ratio);
      hit.dispatchEvent(new MouseEvent('mousemove',point));
-     await wait(()=>hit.getAttribute('title')===label||hit.dataset.zoomTitle===label);
+     await wait(()=>(hit.getAttribute('title')||hit.dataset.zoomTitle)?.startsWith(label));
      await wait(()=>graph().querySelector('.automation-node-highlight')?.dataset.graphNode===(ratio<.5?'producer':'consumer'));
    }
    for(const [ratio,selector] of [[.08,'[aria-label="Outgoing handoff name"]'],[.92,'[data-editor-set="0"] [data-condition="handoff"] .automation-condition-edit']]){
@@ -259,31 +266,27 @@ script = r"""
  saved.savePrompt({...base,id:'approvals',title:'Approvals',architectureReview:true,emitsHandoffs:['(publish)','(integrate)']});
  saved.savePrompt({...base,id:'followup',title:'Generated follow-up',trigger:'handoff',conditions:['handoff'],handoffName:'architecture-reviewed',conditionSets:[['handoff'],['handoff','idleTime']]});
  await select('approvals');
- const approvalNode=await wait(()=>node('approvals'));
- approvalNode.parentElement.querySelector('details').open=true;
- const generatedRoutes=[...approvalNode.parentElement.querySelectorAll('[data-route-id]')].filter(item=>item.textContent.includes('architecture-reviewed →'));
- assert(generatedRoutes.length===1,'A generated handoff must have one list entry');
+ const approvalRoute=await wait(()=>graphRoute('approvals','architecture-reviewed → Generated follow-up'));
  assert(graph().querySelectorAll('[data-edge-source="approvals"][data-edge-destination="followup"]').length===1,'A generated handoff must have one arrow');
- const routeActions=generatedRoutes[0].querySelectorAll('.automation-route-actions button');
- routeActions[0].click();
+ approvalRoute.focus();routeKey(approvalRoute,'Enter');
  stage='generated approval output';
  const generatedOutput=await wait(()=>mount.querySelector('[data-editor-output="generated"]'));
  assert(document.activeElement===generatedOutput&&generatedOutput.textContent.includes('architecture-reviewed'),'Generated output was not focused');
  await closeEdit();
  stage='generated approval trigger';
- [...routeActions].find(button=>button.textContent==='Trigger · Set 2').click();
+ await triggerKey(approvalRoute,2);
  await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="1"] [data-condition="handoff"] .automation-condition-edit'));
  await closeEdit();
  stage='self-loop anomaly';
  saved.savePrompt({...base,id:'loop-fixture',title:'Loop fixture',trigger:'handoff',conditions:['handoff'],handoffName:'loop',emitsHandoffs:['loop'],enabled:true});
  await select('loop-fixture');
  await wait(()=>graph().querySelector('.automation-loop-warning'));
- const loopNode=node('loop-fixture');
- loopNode.parentElement.querySelector('details').open=true;
- const loopChoices=loopNode.parentElement.querySelectorAll('.automation-route-actions button');
+ const loopRoute=await wait(()=>graphRoute('loop-fixture','loop → Loop fixture'));
  stage='self-loop endpoint actions';
- loopChoices[0].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));await closeEdit();
- loopChoices[1].click();await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-condition="handoff"] .automation-condition-edit'));await closeEdit();
+ loopRoute.focus();routeKey(loopRoute,'Enter');
+ await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [aria-label="Outgoing handoff name"]'));await closeEdit();
+ await triggerKey(loopRoute);
+ await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-condition="handoff"] .automation-condition-edit'));await closeEdit();
  stage='self-loop removal';
  saved.removePrompt('loop-fixture');
  await wait(()=>!row('loop-fixture')&&mount.querySelectorAll('.automation-row-select[aria-pressed=true]').length===1);
@@ -366,12 +369,12 @@ script = r"""
  await setDeclaration(node('producer'),false);
  await setDeclaration(node('producer'),true);
  await wait(()=>graphSettled());
- const commitDetail=[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='May commit → Consumer');
- commitDetail.closest('details').open=true;
- commitDetail.querySelectorAll('.automation-route-actions button')[1].click();
+ const commitDetail=await wait(()=>graphRoute('producer','May commit → Consumer'));
+ commitDetail.focus();routeKey(commitDetail,'ArrowRight');
+ await wait(()=>commitDetail.getAttribute('aria-label')?.endsWith('Set 2'));
+ routeKey(commitDetail,'Enter');
  await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="1"] [data-condition="commit"] .automation-condition-edit'));
  await closeEdit();
- commitDetail.closest('details').open=false;
  await setDeclaration(node('producer'),false);
  stage='mail destination editor and workflow apply';
  const mailboxPath='\0mailbox';
@@ -455,6 +458,12 @@ script = r"""
  const bounds=viewport.getBoundingClientRect();
  const x=bounds.left+bounds.width/2, y=bounds.top+bounds.height/2;
  const oldTransform=board.style.transform;
+ const fits=()=>{
+   const frame=viewport.getBoundingClientRect(), drawing=board.getBoundingClientRect();
+   return drawing.left>=frame.left-2&&drawing.top>=frame.top-2&&drawing.right<=frame.right+2&&drawing.bottom<=frame.bottom+2;
+ };
+ await wait(fits);
+ assert(!graph().querySelector('.automation-graph-node details'),'Output dropdowns should be removed');
  const pointUnderCursor=()=>{
    const rect=board.getBoundingClientRect();
    return [(x-rect.left)/rect.width,(y-rect.top)/rect.height];
@@ -470,8 +479,8 @@ script = r"""
  pointer('pointermove',x-40);
  assert(viewport.scrollLeft>position,'Dragging the canvas did not pan the graph');
  pointer('pointerup',x-40);
- wheel(140);
- await wait(()=>Math.abs(new DOMMatrix(getComputedStyle(board).transform).a-1)<0.001);
+ graph().querySelector('[aria-label="Fit graph to viewport"]').click();
+ await wait(fits);
  stage='topology viewport and dropdown';
  for(const zoom of [1,1.4,1.5]){
    document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause(100);

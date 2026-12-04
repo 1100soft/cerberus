@@ -7,7 +7,7 @@ type Track = {route: Route; axis: number};
 
 const grid = 28;
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1]];
-const crossingCost = 48;
+const crossingCost = 8;
 const turnCost = 11;
 
 export function routeAutomationGraph(positions: Map<string, Point>, width: number, height: number, connections: Connection[]) {
@@ -43,28 +43,36 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
   };
 
 
+  const inputsFromAbove = new Set(connections.filter(edge=>positions.get(edge.from)!.y<positions.get(edge.to)!.y).map(edge=>edge.to));
   const solve = (order: Connection[]) => {
     const routed: Route[] = [];
+    const inputPorts=new Set<number>(), outputPorts=new Set<number>();
     const tracks = new Map<number, Track[]>();
     const segments = new Map<number, Route[]>();
     const segmentId = (a: number, b: number) => Math.min(a, b) * 2 + axis(a,b);
 
     function find(connection: Connection, fromSide: number, toSide: number): Route | undefined {
       const sourcePort = port(connection.from, fromSide), targetPort = port(connection.to, toSide);
-      if (sourcePort === targetPort) return;
+      if (sourcePort === targetPort || inputPorts.has(sourcePort) || outputPorts.has(targetPort)) return;
       const start = adjacent(sourcePort, fromSide);
       if (start < 0 || blocked.has(start)) return;
       const end = adjacent(targetPort,toSide);
       if (end < 0 || blocked.has(end)) return;
+      if (segments.get(segmentId(sourcePort,start))?.some(route=>route.sourcePort!==sourcePort)) return;
+      if (segments.get(segmentId(end,targetPort))?.some(route=>route.targetPort!==targetPort)) return;
+      // Use a shared input stem where multiple routes converge on one port.
+      const stem=[targetPort,end];
+      for(let i=0;i<3;i++){
+        const last=stem.at(-1)!;
+        const next=adjacent(last,toSide);
+        if(next<0 || blocked.has(next) ||
+          segments.get(segmentId(last,next))?.some(route=>route.targetPort!==targetPort) ||
+          tracks.get(last)?.some(track=>track.route.targetPort!==targetPort && track.axis!==1-toSide%2)) break;
+        stem.push(next);
+      }
+      const ending=new Map(stem.slice(1).map((id,index)=>[id,index+1]));
       const startState = start * 4 + fromSide;
-      const estimates = new Map<number, number>();
-      const heuristic = (id: number) => {
-        const prior = estimates.get(id);
-        if (prior !== undefined) return prior;
-        const value = distance(id,end);
-        estimates.set(id,value);
-        return value;
-      };
+      const heuristic = (id: number) => Math.min(...stem.slice(1).map(end=>distance(id,end)));
       const scores = new Map([[startState, 0]]);
       const parents = new Map<number, number>();
       const queue: number[][] = [];
@@ -75,7 +83,17 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
           const current = Math.floor(state / 4), direction = state % 4;
           const score = scores.get(state)!;
           if (score + heuristic(current) !== priority) continue;
-          if (current === end && direction !== toSide) {
+          const currentAxis=direction%2;
+          const previously=parents.get(state);
+          const before=previously===undefined?sourcePort:Math.floor(previously/4);
+          const sharesPrefix=(route:Route)=>{
+            if(route.sourcePort!==sourcePort) return false;
+            const index=route.cells.indexOf(current);
+            return index>0 && route.cells[index-1]===before;
+          };
+          const otherTracks=(tracks.get(current)||[]).filter(track=>!sharesPrefix(track.route));
+          const canJoin=otherTracks.every(track=>track.route.targetPort===targetPort);
+          if (ending.has(current) && direction !== toSide && canJoin) {
             const cells = [current];
             let previous = state;
             while (parents.has(previous)) {
@@ -84,17 +102,20 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
             }
             cells.push(sourcePort);
             cells.reverse();
-            cells.push(targetPort);
-            return {connection, cells, sourcePort, targetPort, cost:score+1};
+            const endIndex=ending.get(current)!;
+            cells.push(...stem.slice(0,endIndex).reverse());
+            return {connection, cells, sourcePort, targetPort, cost:score+endIndex+(currentAxis!==toSide%2?turnCost:0)};
           }
           for (let nextDirection = 0; nextDirection < 4; nextDirection++) {
             if (nextDirection === (direction + 2) % 4) continue;
             const nextAxis = nextDirection % 2;
+            if(otherTracks.some(track=>track.axis!==1-currentAxis || nextAxis!==currentAxis)) continue;
             const next = adjacent(current, nextDirection);
             if (next < 0 || blocked.has(next)) continue;
             const owners = segments.get(segmentId(current,next));
+            if(owners?.some(route=>!sharesPrefix(route)||route.cells[route.cells.indexOf(current)+1]!==next)) continue;
             const occupied = tracks.get(next) || [];
-            const crosses = !owners && next!==end && occupied.some(track=>track.axis===1-nextAxis);
+            const crosses = !owners && !ending.has(next) && occupied.some(track=>track.axis===1-nextAxis);
             const nextState = next * 4 + nextDirection;
             const nextScore = score + (owners ? 1 : 2) + (nextDirection!==direction ? turnCost : 0) +
               (crosses ? crossingCost : 0);
@@ -111,10 +132,13 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
     for (const connection of order) {
       const from = positions.get(connection.from)!, to = positions.get(connection.to)!;
       const sides = to.y > from.y ? [[1,3]] : [[0,2],[2,0],[0,0],[2,2]];
+      if(to.y<from.y && inputsFromAbove.has(connection.to)) sides.push([0,3],[2,3]);
       const best = sides.map(([output,input])=>find(connection,output,input))
         .filter((route): route is Route => !!route).sort((a,b)=>a.cost-b.cost)[0];
       if (!best) continue;
       routed.push(best);
+      outputPorts.add(best.sourcePort);
+      inputPorts.add(best.targetPort);
       best.cells.forEach((id,index) => {
         const before = best.cells[index-1], after = best.cells[index+1];
         const orientation = before === undefined ? axis(id,after) : after === undefined ? axis(before,id) :
@@ -131,7 +155,7 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
       });
     }
     const crossings = [...tracks.values()].filter(entries=>entries.some(a=>a.axis===0 &&
-      entries.some(b=>b.axis===1&&a.route.connection.from!==b.route.connection.from))).length;
+      entries.some(b=>b.axis===1&&a.route.connection.id!==b.route.connection.id))).length;
     const turns = routed.reduce((total,route)=>total+route.cells.filter((id,index)=>
       index>0 && index<route.cells.length-1 && axis(route.cells[index-1],id)!==axis(id,route.cells[index+1])).length,0);
     const overlaps = [...segments.values()].filter(owners=>owners.some(a=>owners.some(b=>
@@ -153,7 +177,7 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
   const routes = new Map(best.routed.map(route => {
     const gaps = new Set(route.cells.filter((id,index) => index>0 && index<route.cells.length-1 &&
       axis(route.cells[index-1],id)===1 && axis(id,route.cells[index+1])===1 &&
-      best.tracks.get(id)?.some(track=>track.axis===0 && track.route.connection.from!==route.connection.from)));
+      best.tracks.get(id)?.some(track=>track.axis===0 && track.route.connection.id!==route.connection.id)));
     return [route.connection.id, {
       source: pixels(route.sourcePort), target: pixels(route.targetPort),
       points: route.cells.map(pixels),
@@ -168,8 +192,8 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
 type RoutingQuality = {count: number; crossings: number; overlaps: number; turns: number; distance: number};
 
 export function compareRouting(a: RoutingQuality,b: RoutingQuality) {
-  return b.count-a.count || a.crossings+a.overlaps-(b.crossings+b.overlaps) ||
-    a.turns-b.turns || a.distance-b.distance;
+  return b.count-a.count || a.overlaps-b.overlaps ||
+    a.crossings+a.turns-(b.crossings+b.turns) || a.turns-b.turns || a.distance-b.distance;
 }
 
 function roundedPath(points: Point[], gaps = new Set<number>(), cells: number[] = []) {

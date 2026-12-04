@@ -41,9 +41,9 @@ Selecting a row in the global automation list selects the automation. A
 separate Log action opens its log. The graph follows both incoming and outgoing routes from the selected
 automation within the shared project. An isolated selection shows one
 automation node and any of its event nodes.
-Choosing another automation in the same connected set centers it without
-changing node positions or routes. Drag the graph background to pan. The
-mouse wheel zooms around the pointer.
+Opening a connected graph fits it to the viewport. Use Fit graph to
+viewport to restore the overview after panning or zooming. Drag the graph
+background to pan. The mouse wheel zooms around the pointer.
 
 Rank nodes by the longest remaining path to a leaf, then by how far they
 are from a root. Give independent direct successors of the same automation
@@ -70,19 +70,17 @@ unconditional loops are flagged as anomalies.
 
 Arrows start and end at the middle of a node edge. The top accepts input
 from nodes above it and the bottom sends output to nodes below it. Routes
-within a row and routes going upward use the left or right sides at both
-ends. Self-loops use separate side ports for input and output.
+within a row and routes going upward use the left or right sides. A return
+can also join a top input. A node edge serves one direction, and
+self-loops use separate input and output ports.
 
 Place nodes and arrow tracks on an invisible grid with one grid line
 between neighboring nodes in the default layout. Use rounded right
-angles and route around nodes. Arrows may share a track or overlap
-entirely. At perpendicular crossings, leave a gap in the vertical arrow.
-Compare node arrangements and routing orders by how many routes fit,
-then by crossings and ambiguous shared tracks, followed by turns and
-total length.
-The search compares a bounded set of candidates within the existing ranks.
-If the initial spacing cannot fit all the arrows, try wider
-spacing. Use the Outputs list to select a specific overlapping route.
+angles and route around nodes. Arrows can share their initial path from
+one output port or their final approach to one input port. Elsewhere they
+cross at right angles, with a gap in the vertical arrow. Compare
+arrangements and routing orders by how many routes fit, then by crossings,
+turns, and length. Try wider spacing when it helps clarify the routes.
 
 The graph worker derives topology, ranks nodes, and routes the arrows.
 The UI caches connected chains for the current project data and cancels
@@ -94,17 +92,16 @@ Event nodes use the same text treatment in an ellipse. Each independently
 triggerable condition set gets an event node with its filters, where
 applicable. Clicking the event opens that condition in the editor.
 
-Show one arrow and list entry for each output reaching a destination.
+Show one arrow for each output reaching a destination.
 The generated `architecture-reviewed` handoff is one output regardless
-of which approval produced it. Where an output matches multiple condition
-sets, the list entry provides each matching trigger.
+of which approval produced it.
 
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
 matching trigger and condition set. Hover highlights the node or the edge and
-the endpoint that would open. Tooltips identify the target. See the
-[presentation handoff](automation-topology-handoff.md#next-batch--focused-chain-presentation)
-for keyboard behavior and acceptance checks.
+the endpoint that would open. Tooltips show the target and condition
+evidence. On a focused arrow, Left selects the output, Right selects or
+cycles through matching triggers, and Enter opens the selected endpoint.
 
 The definition editor's Output section has one row per output. Use Add
 output and select the row's type. Handoffs accept one name with suggestions

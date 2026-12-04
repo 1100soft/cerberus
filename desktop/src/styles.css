@@ -1476,17 +1476,11 @@ input[type="number"] { text-align: right; }
 .automation-graph-node > button { display: grid; gap: 4px; width: 100%; min-height: 44px; padding: 7px 9px; text-align: left; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); overflow-wrap: anywhere; }
 .automation-graph-node > button:hover { border-color: var(--accent-codex); }
 .automation-graph-node > .automation-graph-disabled { border-style: dashed; }
-.automation-graph-node small { display: block; color: var(--text-secondary); }
-.automation-graph-node details { margin-top: 3px; font-size: .8rem; }
-.automation-graph-node summary, .automation-pair-warnings summary { cursor: pointer; }
-.automation-graph-node ul { display: grid; gap: 5px; margin: 4px 0 0; padding-left: 18px; }
+.automation-pair-warnings summary { cursor: pointer; }
 @container automation-workspace (max-width: 700px) {
   .automation-panes { grid-template-columns: minmax(0, 1fr); grid-template-rows: repeat(2, minmax(0, 1fr)); gap: 8px; }
 }
 .automation-graph-connections .automation-graph-blocked { opacity: .4; }
-.automation-route-count { display: inline-block; margin-inline-start: 5px; padding: 0 4px; border: 1px solid var(--border-control); border-radius: 4px; }
-.automation-route-count.blocked { border-style: dotted; }
-.automation-route-count.uncertain { border-style: dashed; }
 
 .automation-definition-row[data-selected="true"] { background: var(--surface-control); box-shadow: inset 3px 0 var(--accent-codex-border); }
 .automation-row-select { min-width: 0; border: 0; padding: 0; text-align: left; background: transparent; color: inherit; }
@@ -1494,11 +1488,8 @@ input[type="number"] { text-align: right; }
 .automation-graph-node > button { height: 56px; overflow: hidden; display: grid; place-items: center; text-align: center; }
 .automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
 .automation-graph-node > .automation-node-highlight { outline: 2px solid var(--accent-codex-border); outline-offset: -2px; }
-.automation-graph-node details[open] { position: relative; z-index: 2; background: var(--surface-control); border: 1px solid var(--border-control); padding: 5px; max-height: 220px; overflow: auto; }
-.automation-graph-node:has(details[open]) { z-index: 2; }
 .automation-route-hit { fill: none; stroke: transparent; stroke-width: 12px; pointer-events: stroke; cursor: pointer; }
 .automation-route-highlight > path:first-child { stroke-width: 3px; opacity: 1; }
-.automation-route-actions { display: flex; flex-wrap: wrap; gap: 4px; margin-block: 4px; }
 .automation-loop-warning { margin: 6px 10px; }
 
 .automation-graph-stage { position: relative; overflow: clip; cursor: grab; user-select: none; }
@@ -1519,3 +1510,5 @@ input[type="number"] { text-align: right; }
 .automation-emits > .automation-field-heading { justify-content: flex-start; gap: 8px; }
 
 .automation-graph-event > button { border-radius: 50%; padding-inline: 15px; }
+.automation-graph-controls { display: flex; justify-content: flex-end; padding-inline: 10px; }
+.automation-graph-controls button { display: inline-grid; place-items: center; padding: 4px; }

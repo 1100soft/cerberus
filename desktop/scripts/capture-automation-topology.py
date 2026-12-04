@@ -51,7 +51,6 @@ fixture = {
     'mailbox': {key: mailbox.get(key) for key in ('enabled', 'inbox', 'drafts', 'sent', 'notes', 'metadata')},
     'folders': [{'path': name, 'delimiter': '/', 'selectable': name != 'Folders'} for name in sorted(folders)],
     'showEvidence': args.view == 'mail-evidence',
-    'zoomOut': args.view == 'review',
 }
 
 script = r"""
@@ -81,10 +80,12 @@ script = r"""
   const dom=await import('/node_modules/.vite/deps/react-dom_client.js');
   const createRoot=dom.createRoot||dom.default.createRoot;
   const {SavedPromptsPanel}=await import('/src/components/SavedPromptsPanel.tsx');
+  const {useZoomTooltips}=await import('/src/components/ZoomTooltips.tsx');
   const mount=document.createElement('div');
   document.body.replaceChildren(mount);
   const root=createRoot(mount);
   function Workspace(){
+    useZoomTooltips();
     const [selectedAutomation,setSelectedAutomation]=React.useState(fixture.selection);
     return h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
       h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:fixture.project.id,onProjectChange:()=>{},repositories:[fixture.project],
@@ -95,18 +96,9 @@ script = r"""
   for(let i=0;i<100&&!mount.querySelector('[data-graph-edge]');i++)await pause();
   if(!mount.querySelector('[data-graph-edge]'))throw Error('Expected graph connections');
   if(getComputedStyle(mount.querySelector('.automation-panes')).display!=='grid')throw Error('Automation stylesheet did not load');
-  if(fixture.zoomOut){
-    const pane=mount.querySelector('.automation-graph-scroll');
-    const rect=pane.getBoundingClientRect();
-    pane.dispatchEvent(new WheelEvent('wheel',{bubbles:true,cancelable:true,deltaY:270,
-      clientX:rect.left+rect.width/2,clientY:rect.top+rect.height/2}));
-  }
   if(fixture.showEvidence){
-    const node=mount.querySelector(`[data-graph-node="${fixture.selection}"]`);
-    const details=node.parentElement.querySelector('details');
-    details.open=true;
-    const route=[...details.querySelectorAll('li')].find(item=>item.textContent.includes('takes precedence'));
-    if(route)details.scrollTop+=route.getBoundingClientRect().top-details.getBoundingClientRect().top-26;
+    const route=[...mount.querySelectorAll('[data-graph-edge]')].find(item=>item.getAttribute('aria-description')?.includes('takes precedence'));
+    route?.focus();
   }
   await pause(250);
   window.__captureReady='ready';

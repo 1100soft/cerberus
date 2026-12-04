@@ -325,10 +325,38 @@ try{
        for(const edge of cycle.edges) connected.set(JSON.stringify([edge.from,edge.output.id,edge.to]),edge);
        const connections=[...connected.values(),...cycle.events.map(event=>({id:event.id,from:event.id,to:event.targetId}))];
        const paths=routeAutomationGraph(cycle.positions,cycle.width,cycle.height,connections);
-       assert.equal(paths.size,connections.length,project.name+' routes must all fit');
        verifyGrid(cycle.positions,paths);
        const arranged=routeAutomationChain(live.nodes,live.edges,reviewNode.id);
        assert.equal(arranged.unrouted,0);
+       assert.equal(arranged.routes.quality.overlaps,0);
+       verifyGrid(arranged.layout.positions,arranged.routes);
+       const usedSegments=new Map();
+       for(const connection of connections){
+         const points=arranged.routes.get(connection.id).points.map(({x,y})=>x+','+y);
+         for(let index=1;index<points.length;index++){
+           const segment=[points[index-1],points[index]].sort().join(':');
+           const prefix=points.slice(0,index+1).join(':');
+           const suffix=points.slice(index-1).join(':');
+           const others=usedSegments.get(segment)||[];
+           for(const prior of others){
+             assert(prior.prefix===prefix||prior.suffix===suffix,'Arrows may share only a common prefix or suffix');
+           }
+           others.push({prefix,suffix});
+           usedSegments.set(segment,others);
+         }
+       }
+       const portDirections=new Map();
+       for(const connection of connections){
+         const path=arranged.routes.get(connection.id);
+         for(const [point,direction] of [[path.source,'output'],[path.target,'input']]){
+           const port=JSON.stringify(point);
+           assert(!portDirections.has(port)||portDirections.get(port)===direction,'Node port direction must be exclusive');
+           portDirections.set(port,direction);
+         }
+       }
+       const architectReturn=arranged.layout.edges.find(edge=>titles.get(edge.from)==='Architect'&&edge.to===reviewNode.id);
+       assert((arranged.routes.get(architectReturn.id).path.match(/ Q /g)||[]).length<=2,'Architect return should avoid unnecessary S turns');
+
        assert(compareRouting(arranged.routes.quality,paths.quality)<0,'Reordering should improve on fixed node order');
        const byTitle=title=>arranged.layout.nodes.find(node=>node.title===title).id;
        const ciFixId=byTitle('CI fix');

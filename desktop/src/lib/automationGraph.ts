@@ -29,15 +29,19 @@ export function routeAutomationChain(nodes: TopologyNode[], edges: TopologyEdge[
       routes=candidate;
     }
   }
-  for (const spacing of [2,3]) {
-    if (routes.size === connections.length) break;
-    const width = ranked.width*spacing, height = ranked.height*spacing;
-    const positions = new Map([...ranked.positions].map(([id,{x,y}])=>[id,{x:x*spacing,y:y*spacing}]));
-    const candidate = routeAutomationGraph(positions,width,height,connections);
-    if (candidate.size > routes.size) {
-      layout = {...ranked,width,height,positions};
-      routes = candidate;
+  const base=layout;
+  const tryLayout=(positions:typeof layout.positions,width:number,height:number)=>{
+    const candidate=routeAutomationGraph(positions,width,height,connections);
+    if(compareRouting(candidate.quality,routes.quality)<0){
+      layout={...ranked,width,height,positions};
+      routes=candidate;
     }
+  };
+  // Give return arrows extra room without losing straight feeder alignment.
+  for (const [horizontal,vertical] of [[2,1],[2,2],[3,2],[3,3]]) {
+    if(connections.length>32 && routes.size===connections.length) break;
+    const positions=new Map([...base.positions].map(([id,{x,y}])=>[id,{x:x*horizontal,y:y*vertical}]));
+    tryLayout(positions,base.width*horizontal,base.height*vertical);
   }
   return {layout,routes,unrouted:connections.length-routes.size};
 }
