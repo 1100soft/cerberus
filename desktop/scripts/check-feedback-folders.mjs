@@ -5,8 +5,10 @@ const source=await readFile(new URL('../src/lib/feedbackFolders.ts',import.meta.
 let implementation=()=>{throw Error('Unexpected server call');};
 globalThis.feedbackFolderFixture={setup:(...args)=>implementation(...args)};
 const mailboxSource=await readFile(new URL('../src/lib/mailboxPath.ts',import.meta.url),'utf8');
+const folderPathsSource=await readFile(new URL('../src/lib/feedbackFolderPaths.ts',import.meta.url),'utf8');
 const mailboxModule='data:text/javascript;base64,'+Buffer.from(ts.transpileModule(mailboxSource,{compilerOptions:{module:ts.ModuleKind.ESNext}}).outputText).toString('base64');
-const compiled=ts.transpileModule(source.replaceAll("'./mailboxPath'",JSON.stringify(mailboxModule)).replace(/^import .* from '\.\/feedback';\r?\n/, 'const feedback=globalThis.feedbackFolderFixture;\n'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
+const folderPathsModule='data:text/javascript;base64,'+Buffer.from(ts.transpileModule(folderPathsSource.replaceAll("'./mailboxPath'",JSON.stringify(mailboxModule)),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText).toString('base64');
+const compiled=ts.transpileModule(source.replaceAll("'./mailboxPath'",JSON.stringify(mailboxModule)).replaceAll("'./feedbackFolderPaths'",JSON.stringify(folderPathsModule)).replace(/^import .* from '\.\/feedback';\r?\n/, 'const feedback=globalThis.feedbackFolderFixture;\n'),{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const {folderKey,folderParts,mergedFolderTree,relativeFolder,resolveFeedbackFolder,ensureRelativeFolder,mailboxScopeKey,mailboxFolderScope}=await import(`data:text/javascript;base64,${Buffer.from(compiled).toString('base64')}`);
 const config=(inbox)=>({inbox,drafts:'Drafts',sent:'Sent',notes:'Notes',metadata:'Receipts'});
 const node=(path,delimiter='/',selectable=true)=>({path,delimiter,selectable});
