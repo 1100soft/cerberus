@@ -21,7 +21,7 @@ function adjacencyFor(edges: TopologyEdge[], reverse = false) {
   return adjacency;
 }
 
-/** Only a known, usable handoff with a single receiving condition fixes order. */
+/** A known, usable handoff with a single receiving condition fixes order even in a cycle. */
 export function isUnconditionalRoute(edge: TopologyEdge, enabled: ReadonlySet<string>) {
   return edge.trigger === 'handoff' && !edge.output.conditional && edge.compatibility === 'compatible' &&
     edge.input.conditions.length === 1 && !edge.input.flags.length &&
@@ -67,6 +67,20 @@ function stronglyConnected(ids: string[], edges: TopologyEdge[]) {
   return components;
 }
 
+function reachable(forward: Map<string, string[]>, roots: Iterable<string>) {
+  const distances = new Map<string, number>();
+  const queue = [...roots];
+  for (const id of queue) distances.set(id, 0);
+  for (const id of queue) {
+    for (const next of forward.get(id) || []) {
+      if (distances.has(next)) continue;
+      distances.set(next, distances.get(id)! + 1);
+      queue.push(next);
+    }
+  }
+  return distances;
+}
+
 export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge[]) {
   const compare = (a: {id: string}, b: {id: string}) => a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
   const visible = [...nodes].sort(compare);
@@ -78,14 +92,47 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
   const routeComponents = stronglyConnected(ids, routes);
   const loops = new Set(firm.filter(edge => firmComponents.get(edge.from) === firmComponents.get(edge.to)).map(edge => edge.id));
 
-  // Keep cross-component routes and let firm evidence order nodes inside conditional cycles.
-  const ordering = routes.filter(edge => routeComponents.get(edge.from) !== routeComponents.get(edge.to) ||
+  const crossesCycleBoundary = (edge: TopologyEdge) => routeComponents.get(edge.from) !== routeComponents.get(edge.to);
+  const ordering = routes.filter(edge => crossesCycleBoundary(edge) ||
     (isUnconditionalRoute(edge, enabled) && !loops.has(edge.id)));
   const forward = adjacencyFor(ordering);
+  const externalEntries = new Set(visible.filter(node => node.externalTrigger && node.enabled).map(node => node.id));
+  const entries = new Set(externalEntries);
+  for (const edge of routes) if (crossesCycleBoundary(edge)) entries.add(edge.to);
+
+  // Use explicit routes outward from the entries. Keep returning routes in the drawing.
+  const cycleRoutes = routes.filter(edge => !crossesCycleBoundary(edge) &&
+    firmComponents.get(edge.from) !== firmComponents.get(edge.to) &&
+    enabled.has(edge.from) && enabled.has(edge.to) && (!edge.mailbox || edge.mailbox === 'available') &&
+    (edge.trigger === 'handoff' || (edge.trigger === 'commit' && edge.filters.architectureProducerId)));
+  const distance = reachable(adjacencyFor(cycleRoutes), entries);
+  const candidates = cycleRoutes.filter(edge => distance.has(edge.from) && !entries.has(edge.to) &&
+    !isUnconditionalRoute(edge, enabled));
+  candidates.sort((a, b) => distance.get(a.from)! - distance.get(b.from)! ||
+    Number(b.trigger === 'handoff') - Number(a.trigger === 'handoff') || compare(a, b));
+  const rankBefore = (from: string, to: string) => {
+    const targets = forward.get(from) || [];
+    if (targets.includes(to) || reachable(forward, [to]).has(from)) return;
+    targets.push(to);
+    forward.set(from, targets);
+  };
+  for (const edge of candidates) rankBefore(edge.from, edge.to);
+  // Keep independent external entries ahead of non-entry peers with longer branches.
+  for (const entry of externalEntries) {
+    const downstream = reachable(forward, [entry]);
+    for (const id of ids) {
+      if (!externalEntries.has(id) && !downstream.has(id) &&
+        routeComponents.get(entry) === routeComponents.get(id) &&
+        firmComponents.get(entry) !== firmComponents.get(id)) rankBefore(entry, id);
+    }
+  }
+
   const inbound = new Map(ids.map(id => [id, 0]));
   const fromRoot = new Map(ids.map(id => [id, 0]));
   const toLeaf = new Map(ids.map(id => [id, 0]));
-  for (const edge of ordering) inbound.set(edge.to, inbound.get(edge.to)! + 1);
+  for (const targets of forward.values()) {
+    for (const id of targets) inbound.set(id, inbound.get(id)! + 1);
+  }
 
   const ordered = ids.filter(id => inbound.get(id) === 0);
   for (const id of ordered) {

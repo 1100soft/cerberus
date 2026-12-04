@@ -195,7 +195,7 @@ try{
  const pendingMail=mailGraph(expenseRule,'available',null);
  assert(pendingMail.edges.every(edge=>edge.folderMatch==='unresolved'&&!edge.precedence.length));
  const {layoutAutomationGraph,layoutConnectedAutomationGraph,graphConnector,nearestGraphEndpoint}=await import(pathToFileURL(join(dir,'focusedAutomationGraph.mjs')));
- const layoutNodes=ids=>ids.map(id=>({id,title:id,enabled:true,outputs:[]}));
+ const layoutNodes=ids=>ids.map(id=>({id,title:id,enabled:true,externalTrigger:false,outputs:[]}));
  const edge=(from,to,conditional=false,compatibility='compatible')=>({
    id:from+'→'+to,from,to,trigger:'handoff',output:{conditional},input:{conditions:['handoff'],flags:[]},filters:{},compatibility,
  });
@@ -221,6 +221,17 @@ try{
  const horizontal=layoutAutomationGraph(layoutNodes(['a','b','c']),
    [edge('b','a',false,'uncertain'),edge('a','b',true),edge('a','c',true),edge('c','a',true)]);
  assert.equal(new Set([...horizontal.positions.values()].map(point=>point.y)).size,1);
+ const cycleNodes=layoutNodes(['a-return','b-next','z-entry']);
+ cycleNodes[2].externalTrigger=true;
+ const cycleEdges=[edge('z-entry','b-next',true),edge('b-next','a-return',true),edge('a-return','z-entry',true)];
+ const rankedCycle=layoutConnectedAutomationGraph(cycleNodes,cycleEdges,'a-return');
+ assert(rankedCycle.positions.get('z-entry').y<rankedCycle.positions.get('b-next').y);
+ assert(rankedCycle.positions.get('b-next').y<rankedCycle.positions.get('a-return').y);
+ assert.equal(rankedCycle.edges.length,3,'Feedback edge must remain visible');
+ assert.deepEqual(layoutConnectedAutomationGraph([...cycleNodes].reverse(),[...cycleEdges].reverse(),'z-entry'),rankedCycle);
+ const multiEntry=[...cycleNodes,{...cycleNodes[2],id:'short-entry'}];
+ const multiEntryLayout=layoutAutomationGraph(multiEntry,[...cycleEdges,edge('a-return','short-entry',true),edge('short-entry','a-return',true)]);
+ assert(multiEntryLayout.positions.get('short-entry').y<multiEntryLayout.positions.get('b-next').y);
  const anomaly=layoutAutomationGraph(layoutNodes(['a','b','c']),[edge('a','b'),edge('b','a'),edge('b','c'),edge('a','a')]);
  assert.deepEqual([...anomaly.loops].sort(),['a→a','a→b','b→a']);
  assert(layoutAutomationGraph(layoutNodes(['solo','other']),[]).positions.has('solo'));
@@ -269,6 +280,15 @@ try{
      assert.equal(route('Review','Architect').length,3);
      if(project.name==='Mountlet'){
        assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
+     }
+     if(project.name==='Mountlet'||project.name==='Cerberus'){
+       const reviewNode=live.nodes.find(node=>node.title==='Review');
+       const cycle=layoutConnectedAutomationGraph(live.nodes,live.edges,reviewNode.id);
+       const row=title=>cycle.positions.get(cycle.nodes.find(node=>node.title===title).id).y;
+       assert(reviewNode.externalTrigger);
+       assert(!cycle.nodes.find(node=>node.title==='Architect review').externalTrigger);
+       for(const title of ['Architect','Integrate','Publish','Revise']) assert(row('Review')<row(title),title+' should be below Review');
+       assert(row('Architect')<row('Architect review'));
      }
      const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
      assert(ciFix,'CI fix is missing from the reviewed export');

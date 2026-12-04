@@ -1,7 +1,7 @@
 import {folderPathLabel, mailboxFolderScope, resolveFeedbackFolder} from './feedbackFolders';
 import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerConflict} from './emailPrecedence';
 import type {MailboxConfig, MailFolder} from './feedback';
-import { automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
+import { automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
 import type { SavedPrompt } from './savedPrompts';
 import type { Repository } from '../types';
@@ -15,6 +15,7 @@ export type TopologyNode = {
   id: string;
   title: string;
   enabled: boolean;
+  externalTrigger: boolean;
   eligibility?: ManualEligibility;
   mailbox?: MailboxAvailability;
   outputs: (TopologyOutput & { matched: boolean; folderMatch?: 'missing' | 'unresolved' })[];
@@ -36,6 +37,13 @@ export type TopologyEdge = {
 export function inTopologyProject(job: SavedPrompt, project: Repository) {
   const local = () => localAutomationProjects([project]).length > 0;
   return job.trigger === 'manual' ? local() : targetsProject(job, project.id, local);
+}
+
+function hasExternalTrigger(job: SavedPrompt) {
+  const producerScopedCommit = job.architectureProducerId &&
+    (job.commitContent === 'architecture' || job.commitContent === 'architectureInvalid');
+  return automationConditionSets(job).some(set => set.length > 0 && !set.includes('handoff') &&
+    !set.includes('afterIdle') && !(producerScopedCommit && set.includes('commit')));
 }
 
 function edgeFilters(job: SavedPrompt, conditions: TopologyEdge['input']['conditions']): TopologyEdge['filters'] {
@@ -95,7 +103,7 @@ export function deriveAutomationTopology(
   for (const job of definitions) {
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
-    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, eligibility,
+    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, externalTrigger: hasExternalTrigger(job), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
       outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
     for (const output of job.declaredOutputs || []) {

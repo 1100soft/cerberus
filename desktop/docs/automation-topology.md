@@ -47,9 +47,16 @@ mouse wheel zooms around the pointer.
 Rank nodes by the longest remaining path to a leaf, then by how far they
 are from a root. All leaves share the bottom row. Within a row, sort by
 automation ID. This places A and E above D, then B, then C and F, for the
-chains A → B → C, D → C, and E → B → F. Within a cycle, only unconditional
-paths establish order. Unconditional loops are flagged as anomalies, and
-all routes remain visible.
+chains A → B → C, D → C, and E → B → F.
+
+Within a cycle, rank from entry points. An automation can be an entry if
+one of its condition sets can run from an external event, such as an
+ordinary commit, or if it has an incoming route from outside the cycle.
+Keep unconditional precedence, then add explicit handoffs and
+producer-scoped commit routes outward from the entries where they can
+establish order without closing a cycle. A producer-scoped commit depends
+on that automation's output. Return routes remain visible, and
+unconditional loops are flagged as anomalies.
 
 The top of a node accepts input from nodes above it. The bottom sends
 output to nodes below it. Routes within a row and routes going upward use
