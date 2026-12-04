@@ -66,7 +66,7 @@ function edgeContext(edge: TopologyEdge) {
   const branch = filters.commitBranch && (filters.commitBranch !== '*' || filters.commitAllExcept) ?
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
   const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
-  const approval = output.approvalOutput ? ` · ${output.approvalOutput} approval of a commit outside architecture-only paths` : '';
+  const approval = output.kind==='handoff' && output.generated==='reviewed' ? ' · Approval of a commit outside architecture-only paths' : '';
   const producer = edge.trigger === 'commit' && filters.architectureProducerId ?
     ` · producer ${filters.architectureProducerId} · changed paths and Git checks unknown` : '';
   const uncertainty = edge.trigger === 'feedback' ?
@@ -79,6 +79,17 @@ function edgeContext(edge: TopologyEdge) {
 type GraphLayout = ReturnType<typeof layoutConnectedAutomationGraph>;
 type Highlight = {nodeId: string; edgeId?: string; side?: GraphEditorTarget['side']};
 
+function displayRoutes(edges: TopologyEdge[]) {
+  const groups = new Map<string, TopologyEdge[]>();
+  for (const edge of edges) {
+    const key = JSON.stringify([edge.from, edge.output.id, edge.to]);
+    const matches = groups.get(key) || [];
+    matches.push(edge);
+    groups.set(key, matches);
+  }
+  return [...groups.values()].map(matches => matches.sort((a,b)=>a.input.setIndex-b.input.setIndex));
+}
+
 function GraphConnections({layout, names, highlight, setHighlight, edit}: {
   layout: GraphLayout; names: Map<string,string>; highlight?: Highlight;
   setHighlight: (value?: Highlight) => void; edit: Props['edit'];
@@ -90,7 +101,7 @@ function GraphConnections({layout, names, highlight, setHighlight, edit}: {
     <defs><marker id={marker} markerWidth="7" markerHeight="7" refX="6" refY="3.5" orient="auto">
       <path d="M0 0 L7 3.5 L0 7 Z" fill="currentColor"/>
     </marker></defs>
-    {layout.edges.map(edge => {
+    {displayRoutes(layout.edges).map(([edge]) => {
       const from = layout.positions.get(edge.from)!, to = layout.positions.get(edge.to)!;
       const laneKey = JSON.stringify([edge.from,edge.to].sort());
       const lane = lanes.get(laneKey) || 0;
@@ -265,38 +276,39 @@ export function AutomationTopology(props: Props) {
           const point=layout.positions.get(node.id)!;
           const routes = outgoing.get(node.id) || [];
           const counts = {blocked: 0, unknown: 0};
-          for (const edge of routes) {
+          for (const [edge] of displayRoutes(routes)) {
             if (edge.mailbox && edge.mailbox !== 'available') counts.blocked++;
             else if (edge.compatibility === 'uncertain') counts.unknown++;
           }
+          const status = [!node.enabled && 'Disabled', node.eligibility==='pending' && 'Checking run eligibility…',
+            node.mailbox && node.mailbox !== 'available' && mailboxLabel[node.mailbox]].filter(Boolean).join(' · ');
           return <div className="automation-graph-node" key={node.id} style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
             <button type="button" data-graph-node={node.id} aria-label={`Edit ${node.title} from graph`}
-              title={`Edit ${node.title}`}
+              title={status ? `${node.title} · ${status}` : node.title} aria-description={status || undefined}
               onMouseEnter={()=>setHighlight({nodeId:node.id})} onMouseLeave={()=>setHighlight(undefined)}
               onFocus={()=>setHighlight({nodeId:node.id})} onBlur={()=>setHighlight(undefined)}
               onClick={event=>edit(node.id,undefined,event.currentTarget)}
               className={`${node.enabled?'':'automation-graph-disabled'} ${highlight?.nodeId===node.id?'automation-node-highlight':''}`}>
               <strong>{node.title}</strong>
-              {!node.enabled && <small>Disabled</small>}
-              {node.eligibility === 'pending' && <small role="status">Checking run eligibility…</small>}
-              {node.mailbox && node.mailbox !== 'available' && <small role="status">{mailboxLabel[node.mailbox]}</small>}
             </button>
             {(routes.length > 0 || node.outputs.length > 0) && <details>
               <summary>Outputs{node.outputs.some(output=>output.kind==='commit') && ' · May commit'}{node.outputs.some(output=>output.kind==='mail-move') && ' · Mail moves'}{counts.blocked > 0 && <span className="automation-route-count blocked">{counts.blocked} mailbox limited</span>}{counts.unknown > 0 && <span className="automation-route-count uncertain">{counts.unknown} uncertain</span>}</summary>
               <ul>
-                {routes.map(edge => <li key={edge.id} data-route-id={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
-                  <small>{edge.output.conditional ? 'Conditional · ' : ''}{edgeContext(edge)}</small>
-                  {layout.loops.has(edge.id)&&<small>Unconditional loop</small>}
-                  {edge.mailbox && edge.mailbox !== 'available' && <small>{mailboxLabel[edge.mailbox]}</small>}
+                {displayRoutes(routes).map(([edge, ...otherMatches]) => <li key={edge.id} data-route-id={edge.id}><strong>{edge.output.name} → {names.get(edge.to)}</strong>
+                  {[edge, ...otherMatches].map((match, index) => <div key={match.id}>
+                  <small>{match.output.conditional ? 'Conditional · ' : ''}{edgeContext(match)}</small>
+                  {layout.loops.has(match.id)&&<small>Unconditional loop</small>}
+                  {match.mailbox && match.mailbox !== 'available' && <small>{mailboxLabel[match.mailbox]}</small>}
                   <div className="automation-route-actions">{(['output','trigger'] as const).map(side=>{
-                    const nodeId=side==='output'?edge.from:edge.to;
+                    if(side==='output' && index>0)return null;
+                    const nodeId=side==='output'?match.from:match.to;
                     const label=side==='output'?`Edit output · ${names.get(nodeId)} · ${edge.output.name}`:
-                      `Edit trigger · ${names.get(nodeId)} · ${edge.trigger} · Set ${edge.input.setIndex+1}`;
+                      `Edit trigger · ${names.get(nodeId)} · ${match.trigger} · Set ${match.input.setIndex+1}`;
                     return <button key={side} type="button" title={label} aria-label={label}
                       onFocus={()=>setHighlight({edgeId:edge.id,side,nodeId})} onBlur={()=>setHighlight(undefined)}
-                      onClick={event=>edit(nodeId,{side,edge},event.currentTarget)}>{side==='output'?'Output':'Trigger'}</button>;
+                      onClick={event=>edit(nodeId,{side,edge:match},event.currentTarget)}>{side==='output'?'Output':otherMatches.length?`Trigger · Set ${match.input.setIndex+1}`:'Trigger'}</button>;
                   })}</div>
-                  {edge.precedence?.map(rule => <small key={rule.id}>{rule.title}{rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence {rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}{rule.phase === 'dispatch' ? ' when its conditions are satisfied' : ' when eligible'}.</small>)}</li>)}
+                  {match.precedence?.map(rule => <small key={rule.id}>{rule.title}{rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence {rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}{rule.phase === 'dispatch' ? ' when its conditions are satisfied' : ' when eligible'}.</small>)}</div>)}</li>)}
                 {node.outputs.filter(output => !output.matched).map(output => <li key={output.id}><strong>{output.name}</strong>
                   <small>{output.conditional ? 'Conditional · ' : ''}{node.eligibility === 'pending' ? 'Eligibility pending' : output.folderMatch === 'missing' ? 'Destination unavailable' : output.folderMatch === 'unresolved' ? 'Folder match unresolved' : 'No matching trigger'}</small></li>)}
               </ul>

@@ -9,8 +9,8 @@ import type { Repository } from '../types';
 export type MailboxAvailability = 'checking' | 'available' | 'unavailable' | 'failed';
 export type ManualEligibility = 'eligible' | 'ineligible' | 'pending';
 type TopologyOutput = (HandoffOutput & {kind: 'handoff'}) |
-  {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false; approvalOutput?: never} |
-  {kind: 'mail-move'; id: string; name: string; destination: string[]; conditional: false; approvalOutput?: never};
+  {kind: 'commit'; id: 'declared-commit'; name: 'May commit'; conditional: false} |
+  {kind: 'mail-move'; id: string; name: string; destination: string[]; conditional: false};
 export type TopologyNode = {
   id: string;
   title: string;

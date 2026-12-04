@@ -65,6 +65,14 @@ output to nodes below it. Routes within a row and routes going upward use
 the left or right sides at both ends. Self-loops use separate side ports
 for input and output.
 
+Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
+two lines, with an ellipsis when it still overflows.
+
+Show one arrow and list entry for each output reaching a destination.
+The generated `architecture-reviewed` handoff is one output regardless
+of which approval produced it. Where an output matches multiple condition
+sets, the list entry provides each matching trigger.
+
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
 matching trigger and condition set. Hover highlights the node or the edge and

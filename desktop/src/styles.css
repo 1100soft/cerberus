@@ -1472,7 +1472,7 @@ input[type="number"] { text-align: right; }
 .automation-graph-scroll { overflow: auto; flex: 1; min-height: 0; min-width: 0; }
 .automation-graph-board { position: relative; margin-inline: auto; }
 .automation-graph-connections { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; color: var(--accent-codex); }
-.automation-graph-node { position: absolute; width: 180px; min-width: 0; overflow-wrap: anywhere; }
+.automation-graph-node { position: absolute; width: 112px; min-width: 0; overflow-wrap: anywhere; }
 .automation-graph-node > button { display: grid; gap: 4px; width: 100%; min-height: 44px; padding: 7px 9px; text-align: left; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); overflow-wrap: anywhere; }
 .automation-graph-node > button:hover { border-color: var(--accent-codex); }
 .automation-graph-node > .automation-graph-disabled { border-style: dashed; }
@@ -1491,8 +1491,8 @@ input[type="number"] { text-align: right; }
 .automation-definition-row[data-selected="true"] { background: var(--surface-control); box-shadow: inset 3px 0 var(--accent-codex-border); }
 .automation-row-select { min-width: 0; border: 0; padding: 0; text-align: left; background: transparent; color: inherit; }
 .automation-graph-scroll { position: relative; }
-.automation-graph-node > button { height: 64px; overflow: hidden; }
-.automation-graph-node > button strong { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.automation-graph-node > button { height: 56px; overflow: hidden; display: grid; place-items: center; text-align: center; }
+.automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.25; }
 .automation-graph-node > .automation-node-highlight { outline: 2px solid var(--accent-codex-border); outline-offset: -2px; }
 .automation-graph-node details[open] { position: relative; z-index: 2; background: var(--surface-control); border: 1px solid var(--border-control); padding: 5px; max-height: 220px; overflow: auto; }
 .automation-graph-node:has(details[open]) { z-index: 2; }

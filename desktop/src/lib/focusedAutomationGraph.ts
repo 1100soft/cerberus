@@ -4,10 +4,10 @@ export type GraphEditorTarget =
   | {side: 'trigger'; edge: TopologyEdge}
   | {side: 'output'; edge: TopologyEdge};
 
-export const graphNodeWidth = 180;
-export const graphNodeHeight = 64;
+export const graphNodeWidth = 112;
+export const graphNodeHeight = 56;
 const columnSpacing = 224;
-const layerSpacing = 132;
+const layerSpacing = 140;
 const margin = 56;
 
 function adjacencyFor(edges: TopologyEdge[], reverse = false) {

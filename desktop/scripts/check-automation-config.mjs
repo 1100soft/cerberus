@@ -85,7 +85,7 @@ try{
  const definitions=[source,reviewed,flagged,legacy,manual,cycle];
  const graph=(id,facts=new Map())=>deriveAutomationTopology(definitions,projects,id,facts);
  const first=graph('p1',new Map([['manual','eligible']]));
- assert.equal(first.edges.filter(edge=>edge.to==='reviewed').length,4,'Separate approval outputs and condition sets must have separate edges');
+ assert.equal(first.edges.filter(edge=>edge.to==='reviewed').length,2,'One generated handoff can match multiple condition sets');
  assert(first.edges.filter(edge=>edge.to==='reviewed').every(edge=>edge.output.generated==='reviewed'&&edge.output.conditional));
  assert(!first.edges.some(edge=>edge.to==='flagged'),'Generated review payload cannot supply flags');
  assert(!first.nodes.find(node=>node.id==='reviewed').enabled);
@@ -244,18 +244,18 @@ try{
  const top={x:200,y:100};
  const bottom={x:200,y:240};
  const downRoute=graphConnector(top,bottom,false,0);
- assert.deepEqual(downRoute.source,{x:200,y:132});
- assert.deepEqual(downRoute.target,{x:200,y:203});
+ assert.deepEqual(downRoute.source,{x:200,y:128});
+ assert.deepEqual(downRoute.target,{x:200,y:207});
  const upRoute=graphConnector(bottom,top,false,0);
- assert.deepEqual(upRoute.source,{x:290,y:252});
- assert.deepEqual(upRoute.target,{x:295,y:88});
+ assert.deepEqual(upRoute.source,{x:256,y:252});
+ assert.deepEqual(upRoute.target,{x:261,y:88});
  const right={x:424,y:100};
  const rightRoute=graphConnector(top,right,false,0);
  const leftRoute=graphConnector(right,top,false,0);
- assert.deepEqual(rightRoute.source,{x:290,y:112});
- assert.deepEqual(rightRoute.target,{x:329,y:88});
- assert.deepEqual(leftRoute.source,{x:334,y:112});
- assert.deepEqual(leftRoute.target,{x:295,y:88});
+ assert.deepEqual(rightRoute.source,{x:256,y:112});
+ assert.deepEqual(rightRoute.target,{x:363,y:88});
+ assert.deepEqual(leftRoute.source,{x:368,y:112});
+ assert.deepEqual(leftRoute.target,{x:261,y:88});
  assert.notEqual(graphConnector(top,right,false,1).path,rightRoute.path);
  const selfRoute=graphConnector(top,top,true,0);
  assert.equal(nearestGraphEndpoint(selfRoute.source,selfRoute.source,selfRoute.target),'output');
@@ -281,7 +281,7 @@ try{
      assert(triage.some(edge=>edge.compatibility==='uncertain'));
      const review=live.edges.filter(edge=>edge.trigger==='handoff'&&titles.get(edge.to)==='Review');
      assert(review.length&&review.every(edge=>!edge.filters.commitContent));
-     assert.equal(route('Review','Architect').length,3);
+     assert.equal(route('Review','Architect').length,1);
      if(project.name==='Mountlet'){
        assert(route('Integrate','Publish').length&&route('Publish','Release publish').some(edge=>edge.compatibility==='uncertain'));
      }
