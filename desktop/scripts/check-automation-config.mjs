@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|focusedAutomationGraph)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -243,7 +243,7 @@ try{
  assert.equal(nearestGraphEndpoint({x:6,y:0},{x:0,y:0},{x:10,y:0}),'trigger');
  const {routeAutomationGraph}=await import(pathToFileURL(join(dir,'automationGraphRouting.mjs')));
  const ports=new Map([['top',{x:140,y:84}],['bottom',{x:140,y:224}],['right',{x:364,y:84}]]);
- const routed=routeAutomationGraph(ports,504,350,[
+ const routed=routeAutomationGraph(ports,504,364,[
    {id:'down',from:'top',to:'bottom'},{id:'up',from:'bottom',to:'top'},
    {id:'lateral',from:'right',to:'top'},{id:'fanin',from:'right',to:'bottom'},
  ]);
@@ -254,24 +254,24 @@ try{
  assert.deepEqual(routed.get('fanin').points.at(-2),routed.get('down').points.at(-2),'Incoming arrows share the final segment');
  assert.equal(routed.get('up').source.y,224);
  assert.equal(routed.get('lateral').target.y,84);
- const loopRoute=routeAutomationGraph(ports,504,350,[{id:'loop',from:'right',to:'right'}]).get('loop');
+ const loopRoute=routeAutomationGraph(ports,504,364,[{id:'loop',from:'right',to:'right'}]).get('loop');
  assert.notDeepEqual(loopRoute.source,loopRoute.target);
  assert(loopRoute.path.includes(' Q '),'Turns must be rounded');
  const verifyGrid=(positions, routes)=>{
    for(const route of routes.values()){
      for(const [i,point] of route.points.entries()){
-       assert(point.x%7===0&&point.y%7===0,'Route points must lie on the grid');
+       assert(point.x%28===0&&point.y%28===0,'Route points must lie on the grid');
        if(i){
          const prior=route.points[i-1];
-         assert.equal(Math.abs(prior.x-point.x)+Math.abs(prior.y-point.y),7);
+         assert.equal(Math.abs(prior.x-point.x)+Math.abs(prior.y-point.y),28);
        }
        for(const center of positions.values()) assert(!(Math.abs(center.x-point.x)<56&&Math.abs(center.y-point.y)<28),'Arrow overlaps a node');
      }
    }
  };
  verifyGrid(ports,routed);
- const crossingNodes=new Map([['left',{x:84,y:420}],['right',{x:1470,y:420}],['top',{x:777,y:84}],['bottom',{x:777,y:840}]]);
- const crossings=routeAutomationGraph(crossingNodes,1554,924,[
+ const crossingNodes=new Map([['left',{x:84,y:420}],['right',{x:1484,y:420}],['top',{x:784,y:84}],['bottom',{x:784,y:840}]]);
+ const crossings=routeAutomationGraph(crossingNodes,1568,924,[
    {id:'vertical',from:'top',to:'bottom'},{id:'horizontal',from:'left',to:'right'},
  ]);
  assert.equal(crossings.get('vertical').visiblePath.split(' M ').length,2,'Vertical stroke needs a gap at the crossing');
@@ -290,7 +290,10 @@ try{
      let mailbox='unavailable', config;
      try{config=await readJson(`feedback-mailboxes/${project.id}.json`);mailbox=config?.enabled?'available':'unavailable';}
      catch(error){if(error.code!=='ENOENT')mailbox='failed';}
-     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,new Map(),mailbox);
+     const releaseScript=liveDefinitions.find(job=>job.title==='Release'&&job.kind==='shell'&&job.trigger==='manual');
+     const releaseAgent=liveDefinitions.find(job=>job.title==='Release'&&job.kind==='prompt'&&job.handoffName==='release');
+     const eligibility=new Map(releaseScript?[[releaseScript.id,'eligible']]:[]);
+     const live=deriveAutomationTopology(liveDefinitions,liveCatalog,project.id,eligibility,mailbox);
      const titles=new Map(live.nodes.map(node=>[node.id,node.title]));
      const route=(from,to)=>live.edges.filter(edge=>titles.get(edge.from)===from&&titles.get(edge.to)===to);
      const triage=route('Email injection guard','Email triage');
@@ -311,7 +314,12 @@ try{
        assert(row('Review')<row('Architect'));
        for(const title of ['Integrate','Publish','Revise']) assert.equal(row(title),row('Architect'));
        assert(row('Architect')<row('Architect review'));
-       assert(cycle.events.some(event=>event.targetId===reviewNode.id&&event.title.includes('Commit')));
+       const commitEvent=cycle.events.find(event=>event.targetId===reviewNode.id&&event.title.includes('Commit'));
+       assert(commitEvent);
+       const rank=id=>cycle.positions.get(id).y;
+       assert.equal(rank(commitEvent.id),row('CI fix'));
+       assert.equal(rank(releaseAgent.id),row('CI fix'));
+       assert(rank(releaseScript.id)<rank(releaseAgent.id)&&rank(releaseAgent.id)<row('Review'));
        const connected=new Map();
        for(const edge of cycle.edges) connected.set(JSON.stringify([edge.from,edge.output.id,edge.to]),edge);
        const connections=[...connected.values(),...cycle.events.map(event=>({id:event.id,from:event.id,to:event.targetId}))];
@@ -322,7 +330,7 @@ try{
      }
      const ciFix=liveDefinitions.find(job=>job.title==='CI fix');
      assert(ciFix,'CI fix is missing from the reviewed export');
-     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,new Map(),mailbox);
+     const proposed=deriveAutomationTopology(liveDefinitions.map(job=>job===ciFix?{...job,declaredOutputs:[declared]}:job),liveCatalog,project.id,eligibility,mailbox);
      const ciReview=proposed.edges.find(edge=>edge.from===ciFix.id&&titles.get(edge.to)==='Review'&&edge.trigger==='commit');
      assert(ciReview?.filters.commitContent==='ordinary'&&ciReview.compatibility==='uncertain');
      if(ciFix.declaredOutputs?.length)assert(live.edges.some(edge=>edge.id===ciReview.id),'Saved CI fix declaration must produce the Review edge without overrides');

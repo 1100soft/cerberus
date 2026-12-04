@@ -55,6 +55,11 @@ chains A → B → C, D → C, and E → B → F.
 Within a cycle, rank from entry points. An automation can be an entry if
 one of its condition sets can run from an external event, such as an
 ordinary commit, or if it has an incoming route from outside the cycle.
+An explicit handoff from an outside entry can lead to an automation that
+also has its own external trigger. Show an event in the row above its
+target, alongside the target's direct predecessors. For Review, the
+Release script sits above the Release agent, and the agent shares the row
+above Review with CI fix and the Commit event.
 Keep unconditional precedence, then add explicit handoffs and
 producer-scoped commit routes outward from the entries. Routes between
 peers the same distance from an entry can run sideways. A producer-scoped commit depends
@@ -66,12 +71,17 @@ from nodes above it and the bottom sends output to nodes below it. Routes
 within a row and routes going upward use the left or right sides at both
 ends. Self-loops use separate side ports for input and output.
 
-Place nodes and arrow tracks on an invisible grid. Use rounded right
-angles and route around nodes. Arrows can share tracks from the same
-source and along the final approach to the same input port. At other
-crossings, leave a gap in the vertical arrow. Compare routing orders by
-how many routes fit, then by crossings and turns. If the initial spacing
-cannot fit all the arrows, try wider spacing.
+Place nodes and arrow tracks on an invisible grid with one grid line
+between neighboring nodes in the default layout. Use rounded right
+angles and route around nodes. Arrows may share a track or overlap
+entirely. At perpendicular crossings, leave a gap in the vertical arrow.
+Compare routing orders by how many routes fit, then by crossings and
+turns. If the initial spacing cannot fit all the arrows, try wider
+spacing. Use the Outputs list to select a specific overlapping route.
+
+The graph worker derives topology, ranks nodes, and routes the arrows.
+The UI caches connected chains for the current project data and cancels
+obsolete work when the selection or project inputs change.
 
 Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
 two lines, with an ellipsis when it still overflows.

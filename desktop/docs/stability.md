@@ -16,7 +16,8 @@
    changing its format.
 3. **Bound work and give it a lifecycle owner.** Move blocking native work to
    workers, including blocking setup before a call. Keep rendering free of
-   synchronous I/O. For new or changed polling, caches, and queues, define keys,
+   synchronous I/O and CPU-intensive non-UI work. Run graph ranking and routing
+   in a Web Worker. For new or changed polling, caches, and queues, define keys,
    bounds, invalidation, and stale-result handling. Coalesce equivalent reads
    and suspend hidden view work. App-owned scheduling and recovery keep their
    existing lifecycle.

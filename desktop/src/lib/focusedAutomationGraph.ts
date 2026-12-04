@@ -7,9 +7,8 @@ export type GraphEditorTarget =
 
 export const graphNodeWidth = 112;
 export const graphNodeHeight = 56;
-const columnSpacing = 224;
-const eventSpacing = 168;
-const layerSpacing = 140;
+const columnSpacing = 168;
+const layerSpacing = 112;
 const margin = 56;
 
 function adjacencyFor(edges: TopologyEdge[], reverse = false) {
@@ -83,7 +82,7 @@ function reachable(forward: Map<string, string[]>, roots: Iterable<string>) {
   return distances;
 }
 
-function alignFanOut(ids: string[], forward: Map<string, string[]>, fanOuts: string[][]) {
+function alignPeers(ids: string[], forward: Map<string, string[]>, fanOuts: string[][]) {
   const peers = new Map(ids.map(id => [id, id]));
   const members = new Map(ids.map(id => [id, [id]]));
   const groupedRoutes = () => {
@@ -133,8 +132,8 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     (isUnconditionalRoute(edge, enabled) && !loops.has(edge.id)));
   const forward = adjacencyFor(ordering);
   const externalEntries = new Set(visible.filter(node => node.externalTrigger && node.enabled).map(node => node.id));
-  const entries = new Set(externalEntries);
-  for (const edge of routes) if (crossesCycleBoundary(edge)) entries.add(edge.to);
+  const boundaryEntries = new Set(routes.filter(crossesCycleBoundary).map(edge=>edge.to));
+  const entries = new Set([...externalEntries,...boundaryEntries]);
 
   // Use explicit routes outward from the entries. Keep returning routes in the drawing.
   const cycleRoutes = routes.filter(edge => !crossesCycleBoundary(edge) &&
@@ -142,18 +141,25 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     enabled.has(edge.from) && enabled.has(edge.to) && (!edge.mailbox || edge.mailbox === 'available') &&
     (edge.trigger === 'handoff' || (edge.trigger === 'commit' && edge.filters.architectureProducerId)));
   const distance = reachable(adjacencyFor(cycleRoutes), entries);
-  const candidates = cycleRoutes.filter(edge => distance.has(edge.from) && distance.get(edge.from)! < distance.get(edge.to)! && !entries.has(edge.to) &&
-    !isUnconditionalRoute(edge, enabled));
-  candidates.sort((a, b) => distance.get(a.from)! - distance.get(b.from)! ||
-    Number(b.trigger === 'handoff') - Number(a.trigger === 'handoff') || compare(a, b));
   const rankBefore = (from: string, to: string) => {
     const targets = forward.get(from) || [];
     if (targets.includes(to) || reachable(forward, [to]).has(from)) return;
     targets.push(to);
     forward.set(from, targets);
   };
+  // A named handoff from a boundary entry can feed an automation with its own
+  // external trigger. The trigger is another way in, not a reason to reverse it.
+  for (const edge of cycleRoutes) {
+    if (edge.trigger==='handoff' && boundaryEntries.has(edge.from) && externalEntries.has(edge.to)) rankBefore(edge.from,edge.to);
+  }
+  const candidates = cycleRoutes.filter(edge => distance.has(edge.from) && distance.get(edge.from)! < distance.get(edge.to)! && !entries.has(edge.to) &&
+    !isUnconditionalRoute(edge, enabled));
+  candidates.sort((a, b) => distance.get(a.from)! - distance.get(b.from)! ||
+    Number(b.trigger === 'handoff') - Number(a.trigger === 'handoff') || compare(a, b));
   for (const edge of candidates) rankBefore(edge.from, edge.to);
   const fanOuts = ids.map(id => [...new Set(forward.get(id))].sort()).filter(targets => targets.length > 1);
+  const fanIns = visible.filter(node=>node.events?.length)
+    .map(node=>ids.filter(id=>forward.get(id)?.includes(node.id))).filter(sources=>sources.length>1);
   // Keep independent external entries ahead of non-entry peers with longer branches.
   for (const entry of externalEntries) {
     const downstream = reachable(forward, [entry]);
@@ -164,7 +170,7 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
     }
   }
 
-  const {grouped, members} = alignFanOut(ids, forward, fanOuts);
+  const {grouped, members} = alignPeers(ids, forward, [...fanOuts,...fanIns]);
   const ranks = [...members.keys()];
   const inbound = new Map(ranks.map(id => [id, 0]));
   const fromRoot = new Map(ranks.map(id => [id, 0]));
@@ -201,29 +207,27 @@ export function layoutAutomationGraph(nodes: TopologyNode[], edges: TopologyEdge
 
   const rows = [...groups.values()].sort((a, b) => b.remaining - a.remaining || a.progress - b.progress);
   const nodesById = new Map(visible.map(node => [node.id,node]));
-  const slots = rows.map(row => {
-    const count = Math.max(0, ...row.ids.map(id => nodesById.get(id)?.events?.length ?? 0));
-    return {width: Math.max(columnSpacing, count * eventSpacing), hasEvents: count > 0};
-  });
-  const width = Math.max(columnSpacing, ...rows.map((row,index) => row.ids.length * slots[index].width)) + margin * 2;
   const positions = new Map<string, {x: number; y: number}>();
   const events: (TopologyEvent & {targetId: string})[] = [];
-  let y = margin + graphNodeHeight / 2;
-  rows.forEach((row, rank) => {
-    const slot = slots[rank];
-    const eventY = y;
-    if (slot.hasEvents) y += layerSpacing;
-    row.ids.sort().forEach((id, column) => {
-      const x = width / 2 + (column - (row.ids.length - 1) / 2) * slot.width;
-      positions.set(id, {x, y});
-      (nodesById.get(id)?.events || []).forEach((event,index,entries) => {
-        positions.set(event.id, {x: x + (index - (entries.length - 1) / 2) * eventSpacing, y: eventY});
-        events.push({...event, targetId: id});
-      });
-    });
-    if (rank < rows.length - 1) y += layerSpacing;
+  const boardRows = [{ids: [] as string[], events: [] as typeof events},
+    ...rows.map(row=>({ids: row.ids.sort(), events: [] as typeof events}))];
+  rows.forEach((row,index)=>{
+    for (const id of row.ids) {
+      for (const event of nodesById.get(id)?.events || []) {
+        const entry={...event,targetId:id};
+        boardRows[index].events.push(entry);
+        events.push(entry);
+      }
+    }
   });
-  const height = y + graphNodeHeight / 2 + margin;
+  if (!boardRows[0].events.length) boardRows.shift();
+  const width = Math.max(1,...boardRows.map(row=>row.ids.length+row.events.length))*columnSpacing + margin*2;
+  boardRows.forEach((row, rank)=>{
+    const y=margin+graphNodeHeight/2+rank*layerSpacing;
+    const ids=[...row.ids,...row.events.map(event=>event.id)];
+    ids.forEach((id,column)=>positions.set(id,{x:width/2+(column-(ids.length-1)/2)*columnSpacing,y}));
+  });
+  const height = Math.max(0,boardRows.length-1)*layerSpacing+graphNodeHeight+margin*2;
   return {nodes: visible, edges: routes, events, positions, loops, width, height};
 }
 

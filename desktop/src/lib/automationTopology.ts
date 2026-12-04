@@ -1,4 +1,4 @@
-import {folderPathLabel, mailboxFolderScope, resolveFeedbackFolder} from './feedbackFolders';
+import {folderPathLabel, mailboxFolderScope, resolveFeedbackFolder} from './feedbackFolderPaths';
 import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerConflict} from './emailPrecedence';
 import type {MailboxConfig, MailFolder} from './feedback';
 import { automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';

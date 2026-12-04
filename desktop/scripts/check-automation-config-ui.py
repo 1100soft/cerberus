@@ -114,7 +114,11 @@ script = r"""
  root.render(h(Workspace));
  const graph=()=>mount.querySelector('.automation-graph-pane');
  const row=id=>mount.querySelector(`[data-automation-id="${id}"] .automation-row-select`);
- const select=async id=>{(await wait(()=>row(id))).click();await wait(()=>row(id).getAttribute('aria-pressed')==='true');};
+ const graphSettled=()=>!graph().querySelector('[aria-busy="true"]');
+ const select=async id=>{
+   (await wait(()=>row(id))).click();
+   await wait(()=>row(id).getAttribute('aria-pressed')==='true'&&graphSettled());
+ };
  const node=id=>graph()?.querySelector(`[data-graph-node="${id}"]`);
  const routeText=(id,route)=>[...(node(id)?.parentElement.querySelectorAll('li')||[])].find(item=>item.querySelector('strong')?.textContent===route)?.textContent||'';
  const pick=()=>graph().querySelector('[aria-label="Graph project"]');
@@ -295,8 +299,10 @@ script = r"""
    await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  };
  await editName(node('producer'),'Graph edit');
+ await wait(()=>graphSettled());
  assert(node('producer').textContent.includes('Graph edit')&&mount.querySelector('[aria-label="Select Graph edit"]'),'Graph edit missed a pane');
  await editName(mount.querySelector('[aria-label="Edit Graph edit"]'),'List edit');
+ await wait(()=>graphSettled());
  assert(node('producer').textContent.includes('List edit'),'List edit missed graph');
  const addOutput=async(kind)=>{
    const count=mount.querySelectorAll('.automation-output-row').length;
@@ -341,8 +347,10 @@ script = r"""
    await wait(()=>!mount.querySelector('.automation-config-dialog'));
  };
  await applyWorkflowOutput(true);
+ await wait(()=>graphSettled());
  assert(commitRoute()===graphEvidence,'Equivalent editor and workflow declarations produced different graph evidence');
  await applyWorkflowOutput(false);
+ await wait(()=>graphSettled());
  assert(!commitRoute()&&mount.querySelector('[aria-label="Select Workflow edit"]'),'Workflow removal did not update the graph and list');
  assert(saved.savedPrompts().find(job=>job.id==='producer').emitsHandoffs[0]==='(review)','Editor or workflow apply changed the conditional output');
  // Simulate a workflow update while a previously opened editor changes only the title.
@@ -353,9 +361,11 @@ script = r"""
  staleEditor.dispatchEvent(new Event('input',{bubbles:true}));
  (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
  await wait(()=>!mount.querySelector('.automation-edit-dialog'));
+ await wait(()=>graphSettled());
  assert(commitRoute(),'A stale editor stripped a concurrently saved declaration');
  await setDeclaration(node('producer'),false);
  await setDeclaration(node('producer'),true);
+ await wait(()=>graphSettled());
  const commitDetail=[...node('producer').parentElement.querySelectorAll('[data-route-id]')].find(item=>item.querySelector('strong').textContent==='May commit → Consumer');
  commitDetail.closest('details').open=true;
  commitDetail.querySelectorAll('.automation-route-actions button')[1].click();
@@ -415,6 +425,7 @@ script = r"""
  const mailReload=await import(mailReloadUrl.href);
  assert(mailReload.savedPrompts().find(job=>job.id==='mail-output')?.declaredOutputs?.[0]?.destination[1]==='Reports','Reload lost the changed mail declaration');
  await changeDestination('Remove');
+ await wait(()=>graphSettled());
  assert(!routeText('mail-output','May move mail to Reports → Reports'),'Removing the mail declaration left a route');
  const applyMail=async(adding)=>{
    current={schemaVersion:adding?2:3,revision:'mail-topology-fixture',automations:config.exportAutomationDefinitions(saved.savedPrompts())};
@@ -433,6 +444,7 @@ script = r"""
  await applyMail(true);
  await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('recipient unknown'));
  await applyMail(false);
+ await wait(()=>graphSettled());
  assert(!routeText('mail-output','May move mail to Support → Support'),'Workflow removal left a mail edge');
  for(let i=0;i<18;i++)saved.savePrompt({...base,id:'fan-'+i,title:'Fan-out '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-12'});
  await select('large-12');

@@ -2,10 +2,10 @@ import {graphNodeHeight, graphNodeWidth} from './focusedAutomationGraph';
 
 type Point = {x: number; y: number};
 type Connection = {id: string; from: string; to: string};
-type Route = {connection: Connection; cells: number[]; sourcePort: number; targetPort: number; stem: number[]; cost: number};
+type Route = {connection: Connection; cells: number[]; sourcePort: number; targetPort: number; cost: number};
 type Track = {route: Route; axis: number};
 
-const grid = 7;
+const grid = 28;
 const directions = [[1, 0], [0, 1], [-1, 0], [0, -1]];
 const crossingCost = 48;
 const turnCost = 11;
@@ -41,8 +41,7 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
     const p = point(a), q = point(b);
     return Math.abs(p.x - q.x) + Math.abs(p.y - q.y);
   };
-  const fanIn = new Map<string,number>();
-  for (const {to} of connections) fanIn.set(to,(fanIn.get(to) || 0)+1);
+
 
   const solve = (order: Connection[]) => {
     const routed: Route[] = [];
@@ -54,25 +53,15 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
       const sourcePort = port(connection.from, fromSide), targetPort = port(connection.to, toSide);
       if (sourcePort === targetPort) return;
       const start = adjacent(sourcePort, fromSide);
-      if (start < 0 || blocked.has(start) ||
-        segments.get(segmentId(sourcePort,start))?.some(route=>route.connection.from!==connection.from)) return;
-      // The open cells immediately outside an input port are available for a shared final segment.
-      const stem = [targetPort];
-      const stemLength = Math.max(4, Math.ceil(fanIn.get(connection.to)! / 2) + 1);
-      for (let i = 0; i < stemLength; i++) {
-        const base = stem.at(-1)!;
-        const next = adjacent(base, toSide);
-        if (next < 0 || blocked.has(next) || segments.get(segmentId(base,next))?.some(route=>route.targetPort!==targetPort)) break;
-        stem.push(next);
-      }
-      if (stem.length < 2) return;
-      const endings = new Map(stem.slice(1).map((id,index) => [id,index+1]));
+      if (start < 0 || blocked.has(start)) return;
+      const end = adjacent(targetPort,toSide);
+      if (end < 0 || blocked.has(end)) return;
       const startState = start * 4 + fromSide;
       const estimates = new Map<number, number>();
       const heuristic = (id: number) => {
         const prior = estimates.get(id);
         if (prior !== undefined) return prior;
-        const value = Math.min(...stem.slice(1).map(end => distance(id,end)));
+        const value = distance(id,end);
         estimates.set(id,value);
         return value;
       };
@@ -86,8 +75,7 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
           const current = Math.floor(state / 4), direction = state % 4;
           const score = scores.get(state)!;
           if (score + heuristic(current) !== priority) continue;
-          const endIndex = endings.get(current);
-          if (endIndex !== undefined && direction !== toSide) {
+          if (current === end && direction !== toSide) {
             const cells = [current];
             let previous = state;
             while (parents.has(previous)) {
@@ -96,26 +84,20 @@ export function routeAutomationGraph(positions: Map<string, Point>, width: numbe
             }
             cells.push(sourcePort);
             cells.reverse();
-            cells.push(...stem.slice(0,endIndex).reverse());
-            return {connection, cells, sourcePort, targetPort, stem:stem.slice(0,endIndex+1), cost:score + endIndex};
+            cells.push(targetPort);
+            return {connection, cells, sourcePort, targetPort, cost:score+1};
           }
-          const currentAxis = direction % 2;
-          const others = (tracks.get(current) || []).filter(track => track.route.connection.from !== connection.from);
           for (let nextDirection = 0; nextDirection < 4; nextDirection++) {
             if (nextDirection === (direction + 2) % 4) continue;
             const nextAxis = nextDirection % 2;
-            if (others.length && others.some(track => track.axis !== 1-currentAxis || nextAxis !== currentAxis) &&
-              !(endings.has(current) && others.every(track=>track.route.targetPort===targetPort))) continue;
             const next = adjacent(current, nextDirection);
             if (next < 0 || blocked.has(next)) continue;
             const owners = segments.get(segmentId(current,next));
-            if (owners?.some(route=>route.connection.from!==connection.from)) continue;
-            const occupied = (tracks.get(next) || []).filter(track=>track.route.connection.from!==connection.from);
-            const sharedEnd = endings.has(next) && occupied.every(track=>track.route.targetPort===targetPort);
-            if (!sharedEnd && occupied.some(track=>track.axis!==1-nextAxis)) continue;
+            const occupied = tracks.get(next) || [];
+            const crosses = !owners && next!==end && occupied.some(track=>track.axis===1-nextAxis);
             const nextState = next * 4 + nextDirection;
             const nextScore = score + (owners ? 1 : 2) + (nextDirection!==direction ? turnCost : 0) +
-              (occupied.length && !sharedEnd ? crossingCost : 0);
+              (crosses ? crossingCost : 0);
             if (nextScore >= (scores.get(nextState) ?? Infinity)) continue;
             scores.set(nextState,nextScore);
             parents.set(nextState,state);

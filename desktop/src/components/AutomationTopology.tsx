@@ -1,8 +1,9 @@
-import {routeAutomationGraph} from '../lib/automationGraphRouting';
-import {layoutConnectedAutomationGraph, graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
+import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/automationGraph';
+import {useAutomationGraph} from '../lib/useAutomationGraph';
+import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import {feedback} from '../lib/feedback';
 import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type MouseEvent } from 'react';
-import { deriveAutomationTopology, inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
+import { inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
 import { automationRequiresMailbox } from '../lib/automationDefinition';
 import { resolveAutomationRunAccount } from '../lib/automationAccounts';
 import { type SavedPrompt } from '../lib/savedPrompts';
@@ -77,22 +78,11 @@ function edgeContext(edge: TopologyEdge) {
   return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${producer}${uncertainty}`;
 }
 
-type GraphLayout = ReturnType<typeof layoutConnectedAutomationGraph>;
+type GraphLayout = RoutedChain['layout'];
 type Highlight = {nodeId: string; edgeId?: string; side?: 'output' | 'trigger'};
 
-function displayRoutes(edges: TopologyEdge[]) {
-  const groups = new Map<string, TopologyEdge[]>();
-  for (const edge of edges) {
-    const key = JSON.stringify([edge.from, edge.output.id, edge.to]);
-    const matches = groups.get(key) || [];
-    matches.push(edge);
-    groups.set(key, matches);
-  }
-  return [...groups.values()].map(matches => matches.sort((a,b)=>a.input.setIndex-b.input.setIndex));
-}
-
 function GraphConnections({layout, routes, names, highlight, setHighlight, edit}: {
-  layout: GraphLayout; routes: ReturnType<typeof routeAutomationGraph>; names: Map<string,string>; highlight?: Highlight;
+  layout: GraphLayout; routes: RoutedChain['routes']; names: Map<string,string>; highlight?: Highlight;
   setHighlight: (value?: Highlight) => void; edit: Props['edit'];
 }) {
   const marker = useId();
@@ -166,34 +156,8 @@ export function AutomationTopology(props: Props) {
   const needsFolders = scoped.some(job => job.declaredOutputs?.some(output => output.kind === 'mail-move'));
   const {status: mailbox, folders} = useProjectMailbox(project?.id, needsFolders || scoped.some(automationRequiresMailbox), needsFolders);
   const factKey = JSON.stringify([...facts]);
-  const graph = useMemo(() => deriveAutomationTopology(jobs, repositories, project?.id, facts, mailbox, folders),
-    [jobs, repositories, project?.id, factKey, mailbox, folders]);
-  type RoutedChain = {layout: GraphLayout; routes: ReturnType<typeof routeAutomationGraph>; unrouted: number};
-  const chains = useMemo(() => new Map<string,RoutedChain>(),[graph]);
-  const {layout,routes,unrouted} = useMemo(() => {
-    const cached = chains.get(selectedId);
-    if (cached) return cached;
-    const ranked = layoutConnectedAutomationGraph(graph.nodes,graph.edges,selectedId);
-    const connections = [
-      ...displayRoutes(ranked.edges).map(([edge])=>edge),
-      ...ranked.events.map(event=>({id:event.id,from:event.id,to:event.targetId})),
-    ];
-    let layout = ranked;
-    let routes = routeAutomationGraph(layout.positions,layout.width,layout.height,connections);
-    for (const spacing of [2,3]) {
-      if (routes.size === connections.length) break;
-      const width = ranked.width*spacing, height = ranked.height*spacing;
-      const positions = new Map([...ranked.positions].map(([id,{x,y}])=>[id,{x:x*spacing,y:y*spacing}]));
-      const candidate = routeAutomationGraph(positions,width,height,connections);
-      if (candidate.size > routes.size) {
-        layout = {...ranked,width,height,positions};
-        routes = candidate;
-      }
-    }
-    const result = {layout,routes,unrouted:connections.length-routes.size};
-    for (const node of ranked.nodes) chains.set(node.id,result);
-    return result;
-  },[chains,graph,selectedId]);
+  const {chain, error, pending} = useAutomationGraph({jobs,repositories,projectId:project?.id,selectedId,facts,factKey,mailbox,folders});
+  const {layout,routes,unrouted} = chain || emptyAutomationChain;
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
   const zoomAnchor = useRef<{x: number; y: number}>();
@@ -266,12 +230,14 @@ export function AutomationTopology(props: Props) {
   }
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
   if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
+  if (error) return <p className="panel-copy" role="status">Could not lay out the automation graph.</p>;
+  if (!chain) return <p className="panel-copy" role="status" aria-busy="true">Laying out the automation graph…</p>;
   if (!hasGraph) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
   return <>
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
     {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid. See Outputs for details.</p>}
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
-      aria-label="Project automation graph"
+      aria-label="Project automation graph" aria-busy={pending}
       onPointerDown={event => {
         dragged.current = false;
         if (event.button !== 0 || event.pointerType !== 'mouse' ||
