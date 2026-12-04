@@ -254,4 +254,3 @@ export function nearestGraphEndpoint(
   const distance = (point: {x:number;y:number}) => (pointer.x-point.x)**2+(pointer.y-point.y)**2;
   return distance(source) <= distance(target) ? 'output' : 'trigger';
 }
-

@@ -569,3 +569,42 @@ masks recipients.
 During human review, trace each chain from the selected automation, check
 what allows each route to run, and open the corresponding editor control
 from both endpoints.
+
+### Current implementation · 2026-12-04
+
+Selecting an automation opens its connected chain for the shared project.
+The layout keeps its ranks when selection changes. It places independent
+feeders and fan-out destinations in rows, then compares node arrangements
+and grid routes. Source branches and shared input approaches draw once.
+Other crossings use a gap in the vertical stroke. Conditional tracks use
+half opacity. Automation type contours, highlight rings, and the legends
+remain legible as the graph zoom changes.
+
+The graph fits when opened and has a Fit graph to viewport control.
+Panning and zooming remain available. Each track section shows a tooltip
+with the routes that use it. Pointer and keyboard actions open the
+matching editor endpoint and return focus on close. The editor lists
+each output on its own row with a type dropdown.
+
+An app-level worker warms graph previews while idle and persists them
+in IndexedDB. It compares nodes and routes per connected chain and
+reuses unchanged geometry. The graph pane reads the cache and shows a
+pending message for a chain awaiting its first build or refresh.
+
+The production build, topology and workflow checks, and WebKit fixtures
+passed. The cache fixture covers prewarming with the graph closed and
+hydrating a persisted chain in a fresh, busy session without a build.
+The current Review capture shows the fitted graph and type legend.
+[Mountlet Review chain](review-assets/focused-topology/automation-review-cached.png)
+
+### Deferred improvements
+
+- Indicate automation groups in the list and provide an optional
+  group-based sort. Keep the existing order available when the sort
+  is off.
+- Add an optional project filter to the automation list using the
+  shared project selection.
+- Add context menus to graph nodes and arrows, with commands relevant
+  to the automation or route under the pointer.
+- Link hover feedback between list rows and their graph nodes when
+  both are visible.

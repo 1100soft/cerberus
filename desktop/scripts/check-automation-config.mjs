@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph','automationGraphCache']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes|automationGraph|automationTopology)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -304,6 +304,22 @@ try{
      'Turns should use a fixed screen radius');
  }
  assert(crossingStrokes.some(stroke=>stroke.arrow),'Merged straight runs preserve arrowheads');
+ const {refreshCachedProject}=await import(pathToFileURL(join(dir,'automationGraphCache.mjs')));
+ const cacheJobs=[{...job,id:'cache-a',title:'Cache A',kind:'shell',emitsHandoffs:['cache-output']},
+   {...job,id:'cache-b',title:'Cache B',kind:'prompt',trigger:'handoff',conditions:['handoff'],handoffName:'cache-output'},
+   {...job,id:'cache-c',title:'Cache C',kind:'notification'}];
+ const cacheInput=jobs=>[jobs,projects,'p1',new Map(cacheJobs.map(item=>[item.id,'eligible']))];
+ const initialCache=refreshCachedProject(cacheInput(cacheJobs));
+ const originalChain=id=>initialCache.chains.find(item=>item.chain.layout.positions.has(id));
+ assert.equal(initialCache.chains.length,2);
+ assert.equal(originalChain('cache-a').chain.layout.nodes.find(item=>item.id==='cache-a').automationType,'script');
+ assert.equal(originalChain('cache-b').chain.layout.nodes.find(item=>item.id==='cache-b').automationType,'agent');
+ assert.equal(originalChain('cache-c').chain.layout.nodes[0].automationType,'notification');
+ assert.equal(refreshCachedProject(cacheInput(cacheJobs.map(item=>({...item,prompt:'Different body',nextAt:900}))),initialCache),initialCache,
+   'Unvisualized edits must preserve the cache');
+ const changedCache=refreshCachedProject(cacheInput(cacheJobs.map(item=>item.id==='cache-a'?{...item,title:'New title'}:item)),initialCache);
+ assert.notEqual(changedCache.chains[0].chain,originalChain('cache-a').chain);
+ assert.equal(changedCache.chains[1],originalChain('cache-c'),'An unrelated component stays cached');
  const liveRoot=process.argv[2];
  if(liveRoot){
    const readJson=name=>readFile(join(liveRoot,name),'utf8').then(JSON.parse);

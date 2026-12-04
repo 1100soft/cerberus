@@ -16,6 +16,7 @@ export type TopologyEvent = {id: string; title: string; setIndex: number; condit
 export type TopologyNode = {
   id: string;
   title: string;
+  automationType: 'agent' | 'script' | 'notification';
   enabled: boolean;
   externalTrigger: boolean;
   events: TopologyEvent[];
@@ -126,7 +127,8 @@ export function deriveAutomationTopology(
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
     const entrySets = externalConditionSets(job);
-    const node: TopologyNode = { id: job.id, title: job.title, enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
+    const node: TopologyNode = { id: job.id, title: job.title,
+      automationType: job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'script':'agent', enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
       outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
     for (const output of job.declaredOutputs || []) {

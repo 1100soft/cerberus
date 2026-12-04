@@ -1488,7 +1488,6 @@ input[type="number"] { text-align: right; }
 .automation-graph-node > button { height: 56px; overflow: hidden; display: grid; place-items: center; text-align: center; }
 .automation-graph-node > button strong { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; overflow-wrap: anywhere; line-height: 1.12; font-size: calc(.875rem / var(--graph-zoom)); width: 100%; max-height: 100%; }
 .automation-graph-board[data-compact-labels="true"] .automation-graph-node > button strong { display: block; white-space: nowrap; text-overflow: ellipsis; }
-.automation-graph-node > .automation-node-highlight { outline: calc(2px / var(--graph-zoom)) solid var(--accent-codex-border); outline-offset: calc(-2px / var(--graph-zoom)); }
 .automation-route-keyboard { fill: none; stroke: transparent; pointer-events: none; outline: none; }
 .automation-route-hit { outline: none; fill: none; stroke: transparent; stroke-width: calc(10px / var(--graph-zoom)); pointer-events: stroke; cursor: pointer; }
 .automation-graph-strokes { pointer-events: none; }
@@ -1518,3 +1517,16 @@ input[type="number"] { text-align: right; }
 .automation-graph-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .75rem; }
 .automation-graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .automation-graph-legend svg { color: var(--accent-codex); }
+.automation-graph-pane [data-automation-type="agent"] { --automation-contour: var(--accent-codex-border); }
+.automation-graph-pane [data-automation-type="script"] { --automation-contour: var(--status-success); }
+.automation-graph-pane [data-automation-type="notification"] { --automation-contour: var(--status-warning); }
+.automation-graph-node > button[data-automation-type] {
+  border-color: var(--automation-contour);
+  border-width: calc(1.5px / var(--graph-zoom));
+}
+.automation-graph-node > button.automation-node-highlight {
+  outline: calc(2px / var(--graph-zoom)) solid var(--text-primary);
+  outline-offset: calc(2px / var(--graph-zoom));
+  overflow: hidden;
+}
+.automation-graph-legend i { width: 14px; height: 10px; border: 1.5px solid var(--automation-contour); border-radius: 3px; }

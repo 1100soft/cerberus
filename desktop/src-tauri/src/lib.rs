@@ -1357,6 +1357,33 @@ struct EditorFile {
     column: Option<u32>,
 }
 
+fn resolve_editor_file(root: &std::path::Path, file: &EditorFile) -> Result<std::path::PathBuf, String> {
+    let path = std::path::Path::new(&file.path);
+    if file.path.is_empty()
+        || file.path.chars().any(char::is_control)
+        || path.is_absolute()
+        || path.components().any(|component| {
+            matches!(
+                component,
+                std::path::Component::ParentDir
+                    | std::path::Component::RootDir
+                    | std::path::Component::Prefix(_)
+            )
+        })
+    {
+        return Err("Invalid local file link.".into());
+    }
+    let root = root
+        .canonicalize()
+        .map_err(|_| "The linked project folder is unavailable.".to_string())?;
+    let resolved = std::fs::canonicalize(root.join(path))
+        .map_err(|_| "This file is unavailable on this device.".to_string())?;
+    if !resolved.starts_with(&root) || !resolved.is_file() {
+        return Err("This file is unavailable on this device.".into());
+    }
+    Ok(resolved)
+}
+
 #[tauri::command]
 async fn open_in_editor(
     repository_id: String,
@@ -1368,19 +1395,7 @@ async fn open_in_editor(
         let root = db.repository_path(&repository_id)?;
         let mut editor = Command::new("code");
         if let Some(file) = file {
-            let path = std::path::Path::new(&file.path);
-            if file.path.is_empty()
-                || file.path.starts_with('\\')
-                || file.path.starts_with("//")
-                || file.path.starts_with("/\\")
-                || file.path.chars().any(char::is_control)
-            {
-                return Err("Invalid local file link.".into());
-            }
-            let resolved = root.join(path);
-            if !resolved.is_absolute() || !resolved.is_file() {
-                return Err("This file is unavailable on this device.".into());
-            }
+            let resolved = resolve_editor_file(&root, &file)?;
             let mut location = resolved.into_os_string();
             if let Some(line) = file.line.filter(|line| *line > 0) {
                 location.push(format!(":{line}"));
@@ -1451,7 +1466,36 @@ fn permitted_external_url(url:&str)->bool{
 
 #[cfg(test)]
 mod external_url_tests {
+    use std::fs;
+
     #[test] fn email_links_allow_browser_and_mail_only(){for link in ["https://example.org/path","http://example.org","mailto:hello@example.org"]{assert!(super::permitted_email_link(link));}for link in ["javascript:alert(1)","file:///etc/passwd","data:text/html,test","https://example.org\n"]{assert!(!super::permitted_email_link(link));}}
+    #[test]
+    fn editor_files_must_resolve_inside_the_linked_project() {
+        let root = tempfile::tempdir().unwrap();
+        let outside = tempfile::NamedTempFile::new().unwrap();
+        let inside = root.path().join("src");
+        fs::create_dir(&inside).unwrap();
+        fs::write(inside.join("main.rs"), "fn main() {}").unwrap();
+
+        let valid = super::EditorFile {
+            path: "src/main.rs".into(),
+            line: Some(1),
+            column: None,
+        };
+        assert_eq!(
+            super::resolve_editor_file(root.path(), &valid).unwrap(),
+            fs::canonicalize(inside.join("main.rs")).unwrap()
+        );
+
+        for path in ["../outside.rs", outside.path().to_string_lossy().as_ref(), "/tmp/outside.rs"] {
+            let invalid = super::EditorFile {
+                path: path.into(),
+                line: None,
+                column: None,
+            };
+            assert!(super::resolve_editor_file(root.path(), &invalid).is_err(), "{path}");
+        }
+    }
     use super::permitted_external_url;
     #[test]
     fn github_issue_links_are_allowed_without_opening_arbitrary_destinations() {

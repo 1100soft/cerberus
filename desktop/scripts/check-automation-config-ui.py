@@ -17,7 +17,7 @@ script = r"""
  const pause=ms=>new Promise(r=>setTimeout(r,ms));
  let stage="load";
  const browserErrors=[];window.addEventListener('error',event=>browserErrors.push(event.error?.stack||event.message));
- const wait=async(fn)=>{window.__automationConfigStage=stage;for(let i=0;i<120;i++){const result=fn();if(result)return result;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200)+' '+browserErrors.join(' | '));};
+ const wait=async(fn,attempts=120)=>{window.__automationConfigStage=stage;for(let i=0;i<attempts;i++){const result=fn();if(result)return result;await pause(40);}throw Error('UI timed out at '+stage+': '+document.body.innerText.slice(-1200)+' '+browserErrors.join(' | '));};
  const source=await(await fetch('/src/components/AutomationConfigDialog.tsx')).text();
  const lib=name=>source.match(new RegExp('from "([^"\\n]*/'+name+'\\.ts[^"\\n]*)"'))[1];
  const {api}=await import(lib('api'));const saved=await import(lib('savedPrompts'));
@@ -80,6 +80,8 @@ script = r"""
  document.body.style.zoom='';
  document.documentElement.style.setProperty('--ui-zoom','1');
  const {SavedPromptsPanel}=await import('/src/components/SavedPromptsPanel.tsx');
+ const {useAutomationGraphPreload}=await import('/src/lib/useAutomationGraph.ts');
+ const graphAccounts=[[],{initialized:true,defaultAccount:null,repositories:{}},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[]];
  const schedulerSource=await(await fetch(lib('savedPrompts'))).text();
  const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
  const repositories=[{id:'p1',displayName:'Fixture One',localPath:'/tmp/one'},{id:'p2',displayName:'Fixture Two',localPath:'/tmp/two'}];
@@ -105,13 +107,26 @@ script = r"""
    accountsByRepository:{p1:{route:'profile',profile:{id:'fixture',label:'Fixture account',provider:'codex'}}}});
  for(let i=0;i<24;i++)saved.savePrompt({...base,id:'large-'+i,title:'Large graph node '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-'+(i-1),emitsHandoffs:['output-'+i]});
  const h=React.createElement;
- function Workspace(){
-   const [project,setProject]=React.useState();
-   const [selectedAutomation,setSelectedAutomation]=React.useState('');
+ const graphRequests=[];
+ const workerPostMessage=Worker.prototype.postMessage;
+ Worker.prototype.postMessage=function(message,...args){
+   if(message?.kind==='build'&&message.project?.[2]==='p1')graphRequests.push(message.kind);
+   return workerPostMessage.call(this,message,...args);
+ };
+ function Workspace({open=false,busy=false,initialProject,initialSelection=''}) {
+   const [project,setProject]=React.useState(initialProject);
+   const [selectedAutomation,setSelectedAutomation]=React.useState(initialSelection);
+   const graphCache=useAutomationGraphPreload(repositories,graphAccounts,busy,project);
+   if(!open)return h('div',{'data-background-projects':graphCache.has('p1')&&graphCache.has('p2')});
    return h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
-     h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]}))));
+     h(SavedPromptsPanel,{graphCache,selectedAutomation,setSelectedAutomation,initialRepositoryId:project,onProjectChange:setProject,repositories,profiles:[],chatgptSettings:{initialized:true,defaultAccount:null,repositories:{}},external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]}))));
  }
+ stage='prewarm while the graph is closed';
  root.render(h(Workspace));
+ await wait(()=>mount.querySelector('[data-background-projects="true"]'),400);
+ assert(graphRequests.length>0,'The graph was not built in the background');
+ assert(!mount.querySelector('.automation-graph-pane'),'The graph opened before prewarming');
+ root.render(h(Workspace,{open:true}));
  const graph=()=>mount.querySelector('.automation-graph-pane');
  const row=id=>mount.querySelector(`[data-automation-id="${id}"] .automation-row-select`);
  const graphSettled=()=>!graph().querySelector('[aria-busy="true"]');
@@ -214,8 +229,8 @@ script = r"""
  const previousProjectRead=mailboxResolvers.get('p1');
  pick().click();await wait(()=>document.querySelector('[role=option][data-value=p1]'));
  document.querySelector('[role=option][data-value=p1]').click();
- const projectRead=await wait(()=>mailboxResolvers.get('p1')!==previousProjectRead&&mailboxResolvers.get('p1'));
- projectRead.resolve({enabled:true});
+ await pause(100);
+ assert(mailboxResolvers.get('p1')===previousProjectRead,'Opening a cached project reread its mailbox');
  await select('producer');
  await wait(()=>node('producer'));
  stage='edge endpoint editor and keyboard return';
@@ -339,7 +354,7 @@ script = r"""
    (await wait(()=>button('Update automation')&&!button('Update automation').disabled&&button('Update automation'))).click();
    await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  };
- await setDeclaration(node('producer'),true);
+ await setDeclaration(await wait(()=>node('producer')),true);
  const commitRoute=()=>routeText('producer','May commit → Consumer');
  const graphEvidence=await wait(commitRoute);
  assert(graphEvidence.includes('ordinary commit')&&graphEvidence.includes('output branch and commit classification unknown'),'Declared route lost its evidence');
@@ -371,7 +386,7 @@ script = r"""
  assert(!commitRoute()&&mount.querySelector('[aria-label="Select Workflow edit"]'),'Workflow removal did not update the graph and list');
  assert(saved.savedPrompts().find(job=>job.id==='producer').emitsHandoffs[0]==='(review)','Editor or workflow apply changed the conditional output');
  // Simulate a workflow update while a previously opened editor changes only the title.
- node('producer').click();
+ (await wait(()=>node('producer'))).click();
  const staleEditor=await wait(()=>mount.querySelector('[aria-label="Automation name"]'));
  saved.savePrompt({...saved.savedPrompts().find(job=>job.id==='producer'),declaredOutputs:[{kind:'commit'}]});
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(staleEditor,'Concurrent declaration');
@@ -380,8 +395,8 @@ script = r"""
  await wait(()=>!mount.querySelector('.automation-edit-dialog'));
  await wait(()=>graphSettled());
  assert(commitRoute(),'A stale editor stripped a concurrently saved declaration');
- await setDeclaration(node('producer'),false);
- await setDeclaration(node('producer'),true);
+ await setDeclaration(await wait(()=>node('producer')),false);
+ await setDeclaration(await wait(()=>node('producer')),true);
  await wait(()=>graphSettled());
  const commitDetail=await wait(()=>graphRoute('producer','May commit → Consumer'));
  commitDetail.focus();routeKey(commitDetail,'ArrowRight');
@@ -389,7 +404,7 @@ script = r"""
  routeKey(commitDetail,'Enter');
  await wait(()=>document.activeElement===mount.querySelector('.automation-edit-dialog [data-editor-set="1"] [data-condition="commit"] .automation-condition-edit'));
  await closeEdit();
- await setDeclaration(node('producer'),false);
+ await setDeclaration(await wait(()=>node('producer')),false);
  stage='mail destination editor and workflow apply';
  const mailboxPath='\0mailbox';
  const mailOutput=folder=>({kind:'mail-move',destination:[mailboxPath,folder]});
@@ -433,7 +448,7 @@ script = r"""
  await wait(()=>routeText('mail-output','May move mail to Support → Support').includes('Expense (priority 1) takes precedence for expense@example.test'));
  assert(routeText('mail-output','May move mail to Support → Expense').includes('recipient unknown'),'Recipient-specific route was hidden');
  await select('architect-group');
- assert(routeText('architect-group','May commit → Architecture review').includes('producer architect-group'),'Architecture producer restriction was not rendered');
+ await wait(()=>routeText('architect-group','May commit → Architecture review').includes('producer architect-group'));
  await select('mail-output');
  await changeDestination('Change','Reports');
  await wait(()=>routeText('mail-output','May move mail to Reports → Reports'));
@@ -465,17 +480,17 @@ script = r"""
  assert(!routeText('mail-output','May move mail to Support → Support'),'Workflow removal left a mail edge');
  for(let i=0;i<18;i++)saved.savePrompt({...base,id:'fan-'+i,title:'Fan-out '+i,trigger:'handoff',conditions:['handoff'],handoffName:'output-12'});
  await select('large-12');
+ await wait(()=>node('large-12')&&node('fan-17'));
  stage='graph mouse panning and zoom';
  const viewport=graph().querySelector('.automation-graph-scroll');
  const canvas=viewport.querySelector('.automation-graph-stage');
  const board=viewport.querySelector('.automation-graph-board');
  const bounds=viewport.getBoundingClientRect();
  const x=bounds.left+bounds.width/2, y=bounds.top+bounds.height/2;
- const oldTransform=board.style.transform;
  const sampleNode=node('large-12');
  const graphScale=()=>new DOMMatrix(getComputedStyle(board).transform).a;
  const labelSize=()=>parseFloat(getComputedStyle(sampleNode.querySelector('strong')).fontSize)*graphScale();
- sampleNode.focus();
+ sampleNode.focus({preventScroll:true});
  await wait(()=>sampleNode.classList.contains('automation-node-highlight'));
  const highlightWidth=()=>parseFloat(getComputedStyle(sampleNode).outlineWidth)*graphScale();
  const stroke=()=>graph().querySelector('.automation-graph-strokes path');
@@ -492,6 +507,7 @@ script = r"""
    return drawing.left>=frame.left-2&&drawing.top>=frame.top-2&&drawing.right<=frame.right+2&&drawing.bottom<=frame.bottom+2;
  };
  await wait(fits);
+ const oldTransform=board.style.transform;
  assert(!graph().querySelector('.automation-graph-node details'),'Output dropdowns should be removed');
  const pointUnderCursor=()=>{
    const rect=board.getBoundingClientRect();
@@ -547,6 +563,19 @@ script = r"""
    document.body.dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));
    await wait(()=>!document.querySelector('[role=listbox]'));
  }
+ stage='hydrate a fresh busy session';
+ const buildsBeforeReopen=graphRequests.length;
+ root.render(h(Workspace,{key:'fresh',open:true,busy:true,initialProject:'p1',initialSelection:'producer'}));
+ await wait(()=>node('producer'));
+ assert(graphRequests.length===buildsBeforeReopen,'A busy session built topology when opening the graph');
+ const type=node('producer');
+ assert(type.dataset.automationType==='script','The cached graph lost the node type');
+ const contour=getComputedStyle(type).borderColor;
+ type.focus();
+ await wait(()=>type.classList.contains('automation-node-highlight'));
+ assert(getComputedStyle(type).borderColor===contour&&getComputedStyle(type).outlineColor!==contour,'Highlight hid the type contour');
+ assert(graph().querySelector('[aria-label="Automation type legend"]').textContent.includes('AgentScriptNotification'),'Type legend missing');
+ Worker.prototype.postMessage=workerPostMessage;
  root.unmount();mount.remove();original.style.display='';
  window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, focused chains and route endpoints, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});

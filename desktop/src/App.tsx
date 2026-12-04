@@ -1,3 +1,4 @@
+import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
 import {FeedbackPanel} from './components/FeedbackPanel';
 import { initializeAgentChats, useAgentsRunning } from './lib/agentChats';
@@ -282,6 +283,10 @@ export function App() {
   const [controlNavigation,setControlNavigation]=useState({repositoryId:'',sequence:0});
   function selectKeyboardControl(id:string,index=actionIndex,focus=true){setControlNavigation(previous=>({repositoryId:id,sequence:previous.sequence+1}));selectControl(id,index,focus);}
   const sharedProjectId=selection.repositoryId||selectedRepository?.id;
+  const graphAccounts=useMemo<GraphAccounts>(()=>[chatgptAccounts.profiles,chatgptAccounts.settings,externalAccounts,identities],
+    [chatgptAccounts.profiles,chatgptAccounts.settings,externalAccounts,identities]);
+  const graphCache=useAutomationGraphPreload(repositories,graphAccounts,
+    !!busy||agentsRunning||liveAutomationRuns.length>0||syncingGithub,sharedProjectId);
   function selectPageProject(id:string){setSelection({repositoryId:id,controlIndex:0});if(!visible.some(repo=>repo.id===id)){setQuery('');setListFilters(defaultRepositoryFilters);}}
   useEffect(()=>{const open=(event:Event)=>{const {projectId,page}=(event as CustomEvent<{projectId:string;page:string}>).detail;selectPageProject(projectId);setShowIssues(page==='feedback');setShowFeedback(page==='email');setShowAgents(false);setShowAutomation(false);setShowIdentities(false);};window.addEventListener('open-project-page',open);return()=>window.removeEventListener('open-project-page',open);},[visible]);
   function selectControl(repositoryId: string, controlIndex = actionIndex, focus = false, list = visible) {
@@ -552,7 +557,7 @@ export function App() {
       <AgentsPanel identities={identities} onSetup={setProviderSetup} visible={showAgents} />
       {(emailVisited||showFeedback)&&<div className="email-page-cache" hidden={!showFeedback} style={{display:showFeedback?'contents':'none'}}><FeedbackPanel repositories={repositories} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject} active={showFeedback}/></div>}
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
-      {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
+      {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
       {showIdentities && <IdentitiesPanel identities={identities} inferredOwner={identityPrompt?.owner} pendingRepositoryId={identityPrompt?.repositoryId} startGithubLogin={startGithubLogin} startExternalLogin={startExternalLogin} onClose={() => { setShowIdentities(false); setIdentityPrompt(undefined); setStartGithubLogin(false); setStartExternalLogin(undefined); }} onChanged={reload} />}
       {menu && <RepositoryContextMenu repository={menu.repository} x={menu.x} y={menu.y} busy={busy === menu.repository.id} onAction={(name) => void contextAction(menu.repository, name)} onClose={() => setMenu(undefined)} />}
       {configRepo && <RepositoryConfigDialog repository={configRepo} identities={identities} catalog={githubReady ? githubRepositories : undefined} onClose={() => setConfigRepo(undefined)} onSave={saveConfig} onRemove={() => removeRepo(configRepo)} />}

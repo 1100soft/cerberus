@@ -1,3 +1,4 @@
+import type {AutomationGraphCache} from '../lib/useAutomationGraph';
 import type {GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import { AutomationOutputs, type OutputRow } from './AutomationOutputs';
 import { AutomationTopology } from './AutomationTopology';
@@ -38,7 +39,7 @@ import type { AgentProfile } from '../lib/agentChats';
 import type { Provider } from '../lib/conversationCache';
 import type { Identity, Repository } from '../types';
 
-type Props={selectedAutomation:string;setSelectedAutomation:(selection:string|((current:string)=>string))=>void;onProjectChange:(id:string)=>void;initialRepositoryId?:string;repositories:Repository[];profiles:AgentProfile[];chatgptSettings:AccountSettings;external:{identities:ExternalIdentity[];settings:Settings};identities:Identity[];draft?:AutomationDraft};
+type Props={graphCache:AutomationGraphCache;selectedAutomation:string;setSelectedAutomation:(selection:string|((current:string)=>string))=>void;onProjectChange:(id:string)=>void;initialRepositoryId?:string;repositories:Repository[];profiles:AgentProfile[];chatgptSettings:AccountSettings;external:{identities:ExternalIdentity[];settings:Settings};identities:Identity[];draft?:AutomationDraft};
 const providers:Provider[]=['codex','cursor','copilot','claude'];
 const conditionChoices:{value:Trigger;label:string}[]=[{value:'feedback',label:'On email'},{value:'manual',label:'Manual'},{value:'interval',label:'Every interval'},{value:'fileChange',label:'On file change'},{value:'changeCount',label:'After changed lines'},{value:'commit',label:'On commit'},{value:'ciPass',label:'When CI passes'},{value:'ciFail',label:'When CI fails'},{value:'push',label:'On push'},{value:'pullRequest',label:'On pull request'},{value:'handoff',label:'Handoff'},{value:'idleTime',label:'Idle time'}];
 const AutomationLogDialog=lazy(()=>import('./AutomationLogDialog').then(module=>({default:module.AutomationLogDialog})));
@@ -54,7 +55,7 @@ function legacyGitScript(job:SavedPrompt){
     default:return job.prompt;
   }
 }
-export function SavedPromptsPanel({repositories,profiles,chatgptSettings,external,identities,draft,initialRepositoryId,onProjectChange,selectedAutomation,setSelectedAutomation}:Props){
+export function SavedPromptsPanel({graphCache,repositories,profiles,chatgptSettings,external,identities,draft,initialRepositoryId,onProjectChange,selectedAutomation,setSelectedAutomation}:Props){
   const [revision,setRevision]=useState(0);
   const [retentionOpen,setRetentionOpen]=useState(false);
   const [configurationOpen,setConfigurationOpen]=useState(false);
@@ -208,7 +209,6 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
       !manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
   const savedPairWarnings=useMemo(()=>handoffPairWarnings(jobs,localRepositories),[jobs,localRepositories]);
   const conflictingJobs=useMemo(()=>new Set(jobs.filter(job=>triggerConflict(job,jobs)).map(job=>job.id)),[jobs]);
-  const graphAccounts=useMemo(()=>[profiles,chatgptSettings,external,identities] as [typeof profiles,typeof chatgptSettings,typeof external,typeof identities],[profiles,chatgptSettings,external,identities]);
   const graphProject=repositories.find(project=>project.id===initialRepositoryId);
   const reorderCards=useCardReorder(jobs.map(job=>job.id),ids=>{try{reorderSavedPrompts(ids);setNotice('');}catch(error){setNotice(`Could not reorder automations: ${String(error)}`);}});
   const trySave=(job:SavedPrompt,priorities?:Record<string,number>)=>{try{savePrompt(job,priorities);setNotice('');return true;}catch(error){setNotice(`Automation was not saved: ${String(error)}`);return false;}};
@@ -395,8 +395,8 @@ export function SavedPromptsPanel({repositories,profiles,chatgptSettings,externa
     <section className="automation-graph-pane" aria-label="Automation topology">
       <header><h3>Project graph</h3>{repositories.length>0&&<Select label="Graph project" triggerContent={graphProject?undefined:<span>Select a project</span>} value={graphProject?.id||''}
         options={repositories.map(project=>({value:project.id,label:project.displayName}))} onChange={onProjectChange}/>}</header>
-      <AutomationTopology key={initialRepositoryId||''} jobs={jobs} repositories={repositories}
-        project={graphProject} selectedId={selectedId} accounts={graphAccounts}
+      <AutomationTopology key={initialRepositoryId||''} jobs={jobs}
+        project={graphProject} selectedId={selectedId} cachedProject={graphProject?graphCache.get(graphProject.id):undefined}
         edit={openGraphEditor}/>
     </section>
     </div>

@@ -88,14 +88,22 @@ two nodes leave by separate output ports and merge at the input. Compare
 arrangements and routing orders by how many routes fit, then by crossings,
 turns, and length. Try wider spacing when it helps clarify the routes.
 
-The graph worker derives topology, ranks nodes, and routes the arrows.
-The UI caches connected chains for the current project data and cancels
-obsolete work when the selection or project inputs change.
+The app warms graph previews independently of the Automations page.
+When the app is idle, a worker derives topology, ranks nodes, and routes
+the arrows. Each project keeps its connected chains in a versioned
+IndexedDB cache across sessions. The worker reuses a chain whose nodes
+and routes have the same visual data. Definition edits, changed
+eligibility, and changed routes refresh affected chains. Editing a
+prompt body or updating run history leaves the cached geometry intact.
+Opening the graph reads the cache. A cold or invalidated chain shows a
+pending preview until the background worker finishes.
 
 Automation nodes have a 2:1 aspect ratio. Center the name and wrap it to
 two lines when there is room, with an ellipsis when it still overflows.
 Graph zoom changes the available label space. Labels and highlights
-use app zoom for their size.
+use app zoom for their size. Contour colors identify agents, scripts,
+and notifications in the legend. The highlight draws a separate outer
+ring so the contour remains visible.
 Event nodes use the same text treatment in an ellipse. Each independently
 triggerable condition set gets an event node with its filters, where
 applicable. Clicking the event opens that condition in the editor.

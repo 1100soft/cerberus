@@ -80,6 +80,9 @@ script = r"""
   const dom=await import('/node_modules/.vite/deps/react-dom_client.js');
   const createRoot=dom.createRoot||dom.default.createRoot;
   const {SavedPromptsPanel}=await import('/src/components/SavedPromptsPanel.tsx');
+  const {useAutomationGraphPreload}=await import('/src/lib/useAutomationGraph.ts');
+  const graphRepositories=[fixture.project];
+  const graphAccounts=[[],{repositories:{},defaultAccount:null},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[]];
   const {useZoomTooltips}=await import('/src/components/ZoomTooltips.tsx');
   const mount=document.createElement('div');
   document.body.replaceChildren(mount);
@@ -87,8 +90,9 @@ script = r"""
   function Workspace(){
     useZoomTooltips();
     const [selectedAutomation,setSelectedAutomation]=React.useState(fixture.selection);
+    const graphCache=useAutomationGraphPreload(graphRepositories,graphAccounts,false,fixture.project.id);
     return h('div',{className:'shell'},h('main',null,h('section',{className:'automation-page'},
-      h(SavedPromptsPanel,{selectedAutomation,setSelectedAutomation,initialRepositoryId:fixture.project.id,onProjectChange:()=>{},repositories:[fixture.project],
+      h(SavedPromptsPanel,{graphCache,selectedAutomation,setSelectedAutomation,initialRepositoryId:fixture.project.id,onProjectChange:()=>{},repositories:graphRepositories,
         profiles:[],chatgptSettings:{repositories:{},defaultAccount:null},
         external:{identities:[],settings:{defaultAccounts:{},repositories:{}}},identities:[]}))));
   }

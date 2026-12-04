@@ -1,61 +1,22 @@
 import {graphArrowHead, graphArrowWidth, graphStrokePath} from '../lib/automationGraphStrokes';
 import {Maximize} from 'lucide-react';
 import {displayRoutes, emptyAutomationChain, type RoutedChain} from '../lib/automationGraph';
-import {useAutomationGraph} from '../lib/useAutomationGraph';
+import {automationGraphJobKey, type CachedProject} from '../lib/automationGraphCache';
 import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
-import {feedback} from '../lib/feedback';
-import { memo, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
-import { inTopologyProject, type MailboxAvailability, type ManualEligibility, type TopologyEdge, type TopologyFolders } from '../lib/automationTopology';
-import { automationRequiresMailbox } from '../lib/automationDefinition';
-import { resolveAutomationRunAccount } from '../lib/automationAccounts';
+import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
+import { type MailboxAvailability, type TopologyEdge } from '../lib/automationTopology';
 import { type SavedPrompt } from '../lib/savedPrompts';
 import type { Repository } from '../types';
 
-type AccountInputs = Parameters<typeof resolveAutomationRunAccount> extends [unknown, unknown, unknown, ...infer Inputs] ? Inputs : never;
 type Props = {
   jobs: SavedPrompt[];
-  repositories: Repository[];
   project?: Repository;
-  accounts: AccountInputs;
+  cachedProject?: CachedProject;
   selectedId: string;
   edit: (id: string, target?: GraphEditorTarget, origin?: HTMLElement | SVGElement) => void;
 };
 
-function useProjectMailbox(projectId: string | undefined, relevant: boolean, needsFolders: boolean): {status: MailboxAvailability; folders?: TopologyFolders} {
-  const [version, setVersion] = useState(0);
-  const [mailbox, setMailbox] = useState<{projectId: string; version: number; status: MailboxAvailability; folders?: TopologyFolders}>();
-  useEffect(() => {
-    const changed = (event: Event) => {
-      const affected = (event as CustomEvent<string>).detail;
-      if (!affected || affected === projectId) setVersion(value => value + 1);
-    };
-    window.addEventListener('feedback-config-changed', changed);
-    return () => window.removeEventListener('feedback-config-changed', changed);
-  }, [projectId]);
-  useEffect(() => {
-    if (!projectId || !relevant) return;
-    let live = true;
-    const publish = (status: MailboxAvailability, folders?: TopologyFolders) => {
-      if (live) setMailbox({projectId, version, status, folders});
-    };
-    void feedback.config(projectId).then(async config => {
-      if (!live) return;
-      if (!config?.enabled) { publish('unavailable'); return; }
-      publish('available');
-      if (needsFolders) {
-        try {
-          const nodes = await feedback.setup(projectId, config);
-          publish('available', {config, nodes});
-        } catch {
-          // Keep the enabled mailbox fact. Folder compatibility remains unresolved.
-        }
-      }
-    }, () => publish('failed'));
-    return () => { live = false; };
-  }, [projectId, version, relevant, needsFolders]);
-  return mailbox && mailbox.projectId === projectId && mailbox.version === version ?
-    mailbox : {status: 'checking' as const};
-}
+const automationTypeLabels = {agent:'Agent',script:'Script',notification:'Notification'} as const;
 
 const mailboxLabel: Record<Exclude<MailboxAvailability, 'available'>, string> = {
   checking: 'Checking mailbox eligibility…',
@@ -181,22 +142,11 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
 }
 
 export const AutomationTopology = memo(function AutomationTopology(props: Props) {
-  const {jobs, repositories, project, edit, selectedId} = props;
-  const {facts,needsFolders,needsMailbox,factKey}=useMemo(()=>{
-    const facts = new Map<string, ManualEligibility>();
-    if (project) for (const job of jobs) {
-      if (job.trigger !== 'manual') continue;
-      const agent = !job.kind || job.kind === 'prompt';
-      const account = !agent || (job.target === 'new' &&
-        resolveAutomationRunAccount(job, project.id, project, ...props.accounts));
-      facts.set(job.id, job.handoffOnly || !account ? 'ineligible' : 'eligible');
-    }
-    const scoped = project ? jobs.filter(job => facts.get(job.id) !== 'ineligible' && inTopologyProject(job, project)) : [];
-    const needsFolders = scoped.some(job => job.declaredOutputs?.some(output => output.kind === 'mail-move'));
-    return {facts,needsFolders,needsMailbox:needsFolders || scoped.some(automationRequiresMailbox),factKey:JSON.stringify([...facts])};
-  },[jobs,project,props.accounts]);
-  const {status: mailbox, folders}=useProjectMailbox(project?.id,needsMailbox,needsFolders);
-  const {chain, error, pending} = useAutomationGraph({jobs,repositories,projectId:project?.id,selectedId,facts,factKey,mailbox,folders});
+  const {jobs,project,cachedProject,edit,selectedId}=props;
+  const entry=cachedProject?.chains.find(item=>item.chain.layout.positions.has(selectedId));
+  const keys=useMemo(()=>new Map(jobs.map(job=>[job.id,automationGraphJobKey(job)])),[jobs]);
+  const invalid=!!entry&&Object.entries(entry.jobKeys).some(([id,key])=>keys.get(id)!==key);
+  const chain=invalid?undefined:entry?.chain;
   const {layout,routes,strokes,unrouted} = chain || emptyAutomationChain;
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
@@ -283,13 +233,17 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
   const names = useMemo(()=>new Map(layout.nodes.map(node=>[node.id,node.title])),[layout.nodes]);
   if (!project) return <p className="panel-copy">Select a project to view its automation graph.</p>;
   if (!selectedId) return <p className="panel-copy">Select an automation to view its chain.</p>;
-  if (error) return <p className="panel-copy" role="status">Could not lay out the automation graph.</p>;
-  if (!chain) return <p className="panel-copy" role="status" aria-busy="true">Laying out the automation graph…</p>;
+  if (!cachedProject||invalid) return <p className="panel-copy" role="status" aria-busy="true">Graph preview pending background refresh.</p>;
   if (!hasGraph) return <p className="panel-copy">{jobs.find(job=>job.id===selectedId)?.title || 'This automation'} is outside the selected project.</p>;
   return <>
     {layout.loops.size>0&&<p className="automation-loop-warning" role="status">Unconditional loop in this project</p>}
     {unrouted>0&&<p className="automation-loop-warning" role="status">{unrouted} {unrouted===1?'route could':'routes could'} not fit on the grid.</p>}
     <div className="automation-graph-controls">
+      <div className="automation-graph-legend" role="group" aria-label="Automation type legend">
+        {Object.entries(automationTypeLabels).map(([type,label])=><span key={type} data-automation-type={type}>
+          <i aria-hidden="true"/>{label}
+        </span>)}
+      </div>
       <div className="automation-graph-legend" role="group" aria-label="Arrow legend">
         {[false,true].map(conditional=><span key={String(conditional)}>
           <svg width="32" height={graphArrowHead} viewBox="0 0 32 12" aria-hidden="true" opacity={conditional?0.5:1}>
@@ -302,7 +256,7 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
       <button type="button" title="Fit graph to viewport" aria-label="Fit graph to viewport" onClick={fitGraph}><Maximize size={15}/></button>
     </div>
     <div className={`automation-graph-scroll ${panning ? 'automation-graph-panning' : ''}`} ref={scroll} tabIndex={0}
-      aria-label="Project automation graph" aria-busy={pending}
+      aria-label="Project automation graph"
       onPointerDown={event => {
         dragged.current = false;
         if (event.button !== 0 || event.pointerType !== 'mouse' ||
@@ -356,8 +310,8 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
           const status = [!node.enabled && 'Disabled', node.eligibility==='pending' && 'Checking run eligibility…',
             node.mailbox && node.mailbox !== 'available' && mailboxLabel[node.mailbox]].filter(Boolean).join(' · ');
           return <div className="automation-graph-node" key={node.id} style={{left:point.x-graphNodeWidth/2,top:point.y-graphNodeHeight/2}}>
-            <button type="button" data-graph-node={node.id} aria-label={`Edit ${node.title} from graph`}
-              title={status ? `${node.title} · ${status}` : node.title} aria-description={status || undefined}
+            <button type="button" data-graph-node={node.id} data-automation-type={node.automationType} aria-label={`Edit ${node.title} from graph`}
+              title={status ? `${node.title} · ${status}` : node.title} aria-description={[automationTypeLabels[node.automationType],status].filter(Boolean).join(' · ')}
               onMouseEnter={()=>setHighlight({nodeId:node.id})} onMouseLeave={()=>setHighlight(undefined)}
               onFocus={()=>setHighlight({nodeId:node.id})} onBlur={()=>setHighlight(undefined)}
               onClick={event=>edit(node.id,undefined,event.currentTarget)}
