@@ -1,4 +1,3 @@
-import { CerberusAgentPanel } from './CerberusAgentPanel';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { type Provider } from './ProviderSetup';
@@ -43,7 +42,6 @@ export function AgentsPanel({ visible, identities, onSetup }: { visible: boolean
   return <section className="agents-panel" hidden={!visible} aria-label="Agent workspace">
     <header><h1>Agents</h1><p>Install each CLI, then connect the account it uses. Chat from a project’s conversation pane.</p></header>
     <p className="agent-page-status">{inTauri() ? `${ready} of ${agents.length} CLIs ready.` : 'Agent detection, execution, and credential storage require the desktop app.'} Setup installs the CLI. Identities connects the account. Conversations stay off until you enable that provider.</p>
-    {visible && inTauri() && <CerberusAgentPanel profiles={profiles} identities={identities}/>}
     <div className="agent-cards">{agents.map(agent => {
       const github = identities.filter(identity => identity.connected !== false);
       const accounts = agent.id === 'copilot'

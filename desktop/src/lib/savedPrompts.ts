@@ -326,7 +326,7 @@ function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
  if(!live||log.retry?.cerberusCorrection||!['prompt','shell'].includes(failed.kind||'prompt'))return;
  const revision=automationConfigurationRevision([failed]);
  if(automationConfigurationRevision([live])!==revision)return;
- queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt');
+ queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',proposal=>applyCerberusCorrection(proposal,true));
 }
 
 export async function applyCerberusCorrection(correction:AutomationCorrection,retry:boolean){
@@ -464,6 +464,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
   executions.set(executionKey,execution);publishExecutions();
   let incomingStarted=false,executionFailed=false;
   let currentLog:AutomationLog|undefined;
+  const correctionCandidates:AutomationLog[]=[];
   let inputValues:AutomationInputValues={};
   try{
     inputValues=(retry?.manual??manual)?resolveInputValues(job.manualInputs||[],retry?.inputValues||manualInputValues||{}):{};
@@ -653,7 +654,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         const finalLog:AutomationLog={...log,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':'agent',status:failure?'error':'completed',command:job.prompt,stdout,stderr:failure?[stderr,failure].filter(Boolean).join('\n'):stderr,response,activity,retry:failure?retryContext:undefined};
         if(failure){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);if(agentChatId)updateAgentChat(agentChatId,{automationRetry:true});}
         await finishAutomationLog(finalLog);
-        if(failure&&!retry?.cerberusCorrection)diagnoseFailedAutomation(finalLog,job);
+        if(failure&&!retry?.cerberusCorrection)correctionCandidates.push(finalLog);
         if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext)await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
       }catch(error){failure=[failure,`Log could not be saved: ${String(error)}`].filter(Boolean).join(' · ');if(!failure.includes(' · '))failures++;}
       currentLog=undefined;
@@ -675,11 +676,12 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     const latest=currentAutomationLogs(id).find(item=>item.repositoryId===failedLog.repositoryId&&item.runId===failedLog.runId)||failedLog;
     const blockedLog:AutomationLog={...latest,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
     blockedGeneration++;blockedRuns.set(retryKey(blockedLog),blockedLog);
-    try{await finishAutomationLog(blockedLog);if(!retry?.cerberusCorrection)diagnoseFailedAutomation(blockedLog,job);}catch(logError){console.warn('Could not save failed automation log:',logError);}
+    try{await finishAutomationLog(blockedLog);if(!retry?.cerberusCorrection)correctionCandidates.push(blockedLog);}catch(logError){console.warn('Could not save failed automation log:',logError);}
     addAutomationNotice({automationId:id,repositoryId:failedLog.repositoryId,runId:failedLog.runId,title:`${job.title} failed`,message:String(error),status:'failed'});
     try{change(id,{state:'error',lastResult:String(error),lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});}catch{window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}
   }
   finally{if(incoming)try{if(incomingStarted||incoming.retained||executionFailed)await api.finishHandoff(incoming.repositoryId,incoming.name,incoming.id);else await api.releaseHandoff(incoming.repositoryId,incoming.name,incoming.id);}catch(error){console.warn('Could not finish handoff:',error);}executions.delete(executionKey);publishExecutions();for(const [repositoryId,active] of workingRepositories)if(active.has(execution.id))setRepositoryWorking(repositoryId,execution.id,false);if(!isJobRunning(id))try{change(id,{state:executionFailures.has(id)?'error':'completed'},false);}catch(error){window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}if(job.kind==='shell')endAutomationOutput(execution.id);}
+  for(const log of correctionCandidates)diagnoseFailedAutomation(log,job);
 }
 
 const handoffWakeups=new Map<string,Set<string>>();

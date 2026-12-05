@@ -61,6 +61,7 @@ function ConversationLink({ children, href }: { children?: React.ReactNode; href
   const [error, setError] = useState('');
   if (!href || /^[#?\\]/.test(href)) return <span>{children}</span>;
   if (!isFileLink(href)) return <a href={href} target="_blank" rel="noopener noreferrer">{children}</a>;
+  if (!repositoryId) return <span>{children}</span>;
   return <><button type="button" className="conversation-file-link" title="Open in editor" onClick={() => {
     setError('');
     void Promise.resolve().then(() => api.openEditor(repositoryId, editorLocation(href))).catch(reason => setError(String(reason)));

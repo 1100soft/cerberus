@@ -1,3 +1,4 @@
+import { CerberusAgentPanel } from './components/CerberusAgentPanel';
 import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
 import {FeedbackPanel} from './components/FeedbackPanel';
@@ -555,6 +556,7 @@ export function App() {
       <ChatgptLoginDialog onSetup={()=>setProviderSetup('codex')}/>
       {providerSetup && <ProviderSetup provider={providerSetup} onClose={() => setProviderSetup(undefined)} />}
       <AgentsPanel identities={identities} onSetup={setProviderSetup} visible={showAgents} />
+      <CerberusAgentPanel identities={identities}/>
       {(emailVisited||showFeedback)&&<div className="email-page-cache" hidden={!showFeedback} style={{display:showFeedback?'contents':'none'}}><FeedbackPanel repositories={repositories} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject} active={showFeedback}/></div>}
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
       {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}

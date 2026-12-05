@@ -20,7 +20,6 @@ import { CheckpointPromptDialog } from './CheckpointPromptDialog';
 import { EditReview } from './EditReview';
 import { completeMessages, textMatches, type ConversationHit } from '../lib/conversationSearch';
 import { matchesShortcut, shortcuts, type ShortcutCommand } from '../lib/shortcuts';
-import { AgentActivity } from './AgentActivity';
 import { authoredPromptText, checkpointMessages, conversationMessages, foldIntermediateMessages } from '../lib/conversationDisplay';
 import { ConversationContextMenu } from './ConversationContextMenu';
 import { matchingHistoryThread } from '../lib/conversationIdentity';
@@ -28,10 +27,9 @@ import { api } from '../lib/api';
 import { conversationFromLog } from '../lib/conversationRecovery';
 import { loadSavedAgentConversation, restoreAgentConversation, useAgentChats, renameAgentChat, archiveAgentChat, isInteractiveArchitect, type AgentChat } from '../lib/agentChats';
 import { lazy, Suspense, memo, useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ConversationMarkdown } from "./ConversationMarkdown";
-import { cursorDisplayText } from "../lib/conversationText";
+import { ConversationMessage } from "./ConversationMessage";
 import { loadOlderMessages, loadOlderThreads, peekList, peekMessages, refreshMessages, refreshThreadList, retainThreadList, subscribe, warmRepository, listKey, messageKey, providerName, updatedMillis, type Thread } from "../lib/conversationCache";
-import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, ChevronsLeft, ChevronsRight, LoaderCircle, BookmarkPlus } from "lucide-react";
+import { Bot, SquarePen, SquareTerminal, RefreshCw, Pencil, Settings2, ArrowUpToLine, ArrowDownToLine, ChevronUp, ChevronDown, ChevronsLeft, ChevronsRight, LoaderCircle, Landmark } from "lucide-react";
 import { useProviderPreferences } from "../lib/providerPreferences";
 import type { CodexMessage, FileEdit, Repository } from "../types";
 
@@ -564,15 +562,10 @@ ${entry.thread.name || entry.thread.preview}`}>{entry.thread.name || entry.threa
         </>}
       </div></div><div className="conversation-navigation" aria-label="Conversation navigation">{([['message.first',ArrowUpToLine],['message.previous',ChevronUp],['message.next',ChevronDown],['message.last',ArrowDownToLine]] as const).map(([command,Icon])=><button key={command} disabled={navigationBusy} aria-label={shortcuts[command].description} title={`${shortcuts[command].description} · ${shortcuts[command].label}`} onClick={()=>void navigate(command)}><Icon size={16}/><kbd>{shortcuts[command].label}</kbd></button>)}</div></div></>}{active&&architectOpen&&<ArchitectComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={architectChat?.id} context={architectChat?.messages||[]} initialInstruction={architect.role} onSetup={onSetup} onSelect={selectSentArchitect}/>}
       {showComposer&&<AgentComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={appChat?.id} conversationKey={selectedKey} context={appChat?.messages||messages} contextReady={!reading&&!readError} imported={!appChat&&!!selectedThread} onSelect={selectSentConversation} onSetup={onSetup} onViewArchitect={()=>onArchitectOpen(true)}/>}</div>
-      {active&&!architectOpen&&<button ref={architectToggle} className="architect-toggle architect-edge-toggle" type="button" aria-expanded={false} aria-controls="agent-conversation-reader" aria-label="Talk to architect" title="Talk to architect" onClick={()=>switchReader(true)}><ChevronsLeft size={19}/></button>}
+      {active&&!architectOpen&&<button ref={architectToggle} className="architect-toggle architect-edge-toggle" type="button" aria-expanded={false} aria-controls="agent-conversation-reader" aria-label="Talk to architect" title="Talk to architect" onClick={()=>switchReader(true)}><ChevronsLeft size={19}/><Landmark size={16}/></button>}
     </div>
     {contextMenu && <ConversationContextMenu x={contextMenu.x} y={contextMenu.y} title={contextMenu.chat?.name||contextMenu.thread?.name||contextMenu.thread?.preview||"Untitled conversation"} archived={archived} canRetry={!!contextMenu.chat&&canRetryConversation(contextMenu.chat.id)} canManage={!contextMenu.thread || contextMenu.thread.provider === "codex" || contextMenu.thread.provider === "cursor"} getCopyText={copyConversationText} onAction={action=>{void menuAction(action);}} onClose={()=>setContextMenu(undefined)}/>}
     {relatedLog&&<Suspense fallback={null}><RelatedAutomationLogDialog job={relatedLog.job} repositories={[repository]} initialRun={relatedLog.run} onClose={()=>setRelatedLog(undefined)}/></Suspense>}
     {reviewEdits && <EditReview edits={reviewEdits} onClose={()=>setReviewEdits(undefined)} />}
   </>;
 }
-
-const ConversationMessage = memo(function ConversationMessage({ repositoryId,message, formatCursor,query,onReview,onSavePrompt,finished=true }: { repositoryId:string; message: CodexMessage; formatCursor: boolean;query:string;onReview:(edits:FileEdit[])=>void;onSavePrompt?:()=>void;finished?:boolean }) {
-  const text = formatCursor && message.role === "user" ? cursorDisplayText(message.text) : message.text;
-  return <article data-message-id={message.id} className={`codex-message ${message.role}`}><ActivityTime timestamp={message.createdAt}/>{message.role === 'assistant' && <AgentActivity steps={message.steps} finished={finished} />}{!!text && <ConversationMarkdown repositoryId={repositoryId} text={text} query={query} agent={message.role === "assistant"}/>}{message.role==='user'&&!!text&&<button type="button" className="save-prompt-edge" aria-label="Save this prompt" title="Save this prompt as an automation" onClick={onSavePrompt}><BookmarkPlus size={14}/></button>}{message.edits?.length ? <button className="turn-edits-button" onClick={()=>onReview(message.edits!)}>Review {new Set(message.edits.map(edit=>edit.path)).size} changed file{message.edits.length === 1 ? '' : 's'}</button> : null}</article>;
-});

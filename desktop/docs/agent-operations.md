@@ -60,7 +60,7 @@ it; Stop is available only in the conversation it controls.
 
 ## Cerberus agent
 
-Open **Agents → Cerberus agent** and choose a connected Codex, Cursor, Claude,
+Open **Talk to Cerberus** on the right edge of the app and choose a connected Codex, Cursor, Claude,
 or Copilot account. The agent answers app questions using the workflow inventory.
 Each request runs in a temporary workspace with the provider's analysis
 permissions, without a project checkout or project mail and issue tools.
@@ -72,12 +72,15 @@ for workflows whose action text and error details may be shared with that
 provider. Diagnoses are serialized and rate-limited. Pending proposals live
 in the current app session.
 
-The agent can propose a replacement prompt or script. Review both versions
+Workflow corrections require approval by default. Review both versions
 and choose **Discard**, **Apply**, or **Apply and retry**. A stale proposal
 cannot overwrite a workflow edited since diagnosis. Retry uses the original
 run context and the revised action. Check for side effects from the previous
-attempt before retrying. A failed corrected retry does not launch another
-diagnosis automatically.
+attempt before retrying. You can explicitly enable **Apply and retry unattended**
+for workflow action text. This lets a connected agent change what a workflow
+runs and retry with its existing permissions, which can repeat external side
+effects. Changing the chosen account returns the policy to required approval.
+A failed corrected retry does not launch another diagnosis automatically.
 
 ## Conversation storage
 
