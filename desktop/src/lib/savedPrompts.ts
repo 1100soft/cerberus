@@ -323,16 +323,19 @@ export function replaceAutomationConfiguration(next:SavedPrompt[],expected:strin
 }
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
  const live=jobs.find(job=>job.id===log.automationId);
- if(!live||log.retry?.cerberusCorrection||!['prompt','shell'].includes(failed.kind||'prompt'))return;
+ if(!live||!['prompt','shell'].includes(failed.kind||'prompt'))return;
  const revision=automationConfigurationRevision([failed]);
  if(automationConfigurationRevision([live])!==revision)return;
- queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',proposal=>applyCerberusCorrection(proposal,true));
+ queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',!!log.retry?.cerberusCorrection,proposal=>applyCerberusCorrection(proposal,true));
 }
 
 export async function applyCerberusCorrection(correction:AutomationCorrection,retry:boolean){
  const {log,revision,replacement}=correction;
  const current=jobs.find(job=>job.id===log.automationId);
- if(!current||automationConfigurationRevision([current])!==revision)throw Error('This automation changed since diagnosis. Discard the correction.');
+ if(!current||current.prompt!==correction.before||automationConfigurationRevision([current])!==revision)throw Error('This automation changed since diagnosis. Discard the correction.');
+ if(!['prompt','shell'].includes(current.kind||'prompt')||!replacement.trim()||new TextEncoder().encode(replacement).length>60_000){
+   throw Error('This replacement is not a supported workflow action.');
+ }
  const blocked=blockedRuns.get(retryKey(log));
  if(retry&&(!blocked?.retry||blocked.dismissed||expiredRuns.has(retryKey(log))||runDeletionProtected(blocked))){
    throw Error('The failed run is no longer available to retry. You can still apply the action text.');
@@ -654,7 +657,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         const finalLog:AutomationLog={...log,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':'agent',status:failure?'error':'completed',command:job.prompt,stdout,stderr:failure?[stderr,failure].filter(Boolean).join('\n'):stderr,response,activity,retry:failure?retryContext:undefined};
         if(failure){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);if(agentChatId)updateAgentChat(agentChatId,{automationRetry:true});}
         await finishAutomationLog(finalLog);
-        if(failure&&!retry?.cerberusCorrection)correctionCandidates.push(finalLog);
+        if(failure)correctionCandidates.push(finalLog);
         if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext)await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
       }catch(error){failure=[failure,`Log could not be saved: ${String(error)}`].filter(Boolean).join(' · ');if(!failure.includes(' · '))failures++;}
       currentLog=undefined;
@@ -676,7 +679,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     const latest=currentAutomationLogs(id).find(item=>item.repositoryId===failedLog.repositoryId&&item.runId===failedLog.runId)||failedLog;
     const blockedLog:AutomationLog={...latest,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
     blockedGeneration++;blockedRuns.set(retryKey(blockedLog),blockedLog);
-    try{await finishAutomationLog(blockedLog);if(!retry?.cerberusCorrection)correctionCandidates.push(blockedLog);}catch(logError){console.warn('Could not save failed automation log:',logError);}
+    try{await finishAutomationLog(blockedLog);correctionCandidates.push(blockedLog);}catch(logError){console.warn('Could not save failed automation log:',logError);}
     addAutomationNotice({automationId:id,repositoryId:failedLog.repositoryId,runId:failedLog.runId,title:`${job.title} failed`,message:String(error),status:'failed'});
     try{change(id,{state:'error',lastResult:String(error),lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});}catch{window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}
   }

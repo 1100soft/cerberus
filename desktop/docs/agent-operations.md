@@ -60,27 +60,25 @@ it; Stop is available only in the conversation it controls.
 
 ## Cerberus agent
 
-Open **Talk to Cerberus** on the right edge of the app and choose a connected Codex, Cursor, Claude,
-or Copilot account. The agent answers app questions using the workflow inventory.
-Each request runs in a temporary workspace with the provider's analysis
-permissions, without a project checkout or project mail and issue tools.
+Open **Talk to Cerberus** on the right edge and choose a connected Codex,
+Cursor, Claude, or Copilot account in the composer. The panel stays open while
+switching pages. App configuration mode can propose edits to existing agent
+prompts and scripts. Review these edits in the conversation before applying.
+Each request uses the provider's analysis permissions in a temporary workspace
+without a project checkout or project mail and issue tools.
 
-Enable **Diagnose automation failures automatically** to ask the selected
-provider about new failures from agent and script automations. The request
-includes the failed action text and a short error excerpt. Only enable it
-for workflows whose action text and error details may be shared with that
-provider. Diagnoses are serialized and rate-limited. Pending proposals live
-in the current app session.
+Under **Automation → App**, edit **Correct failed automation**. Its trigger is
+**Automation failed**. The editable prompt directs how it diagnoses failures,
+when it proposes corrections, and when it reports an issue outside workflow
+configuration. The provider receives the failed action and a short error excerpt.
 
-Workflow corrections require approval by default. Review both versions
-and choose **Discard**, **Apply**, or **Apply and retry**. A stale proposal
-cannot overwrite a workflow edited since diagnosis. Retry uses the original
-run context and the revised action. Check for side effects from the previous
-attempt before retrying. You can explicitly enable **Apply and retry unattended**
-for workflow action text. This lets a connected agent change what a workflow
-runs and retry with its existing permissions, which can repeat external side
-effects. Changing the chosen account returns the policy to required approval.
-A failed corrected retry does not launch another diagnosis automatically.
+Approval is required by default. **Apply and retry unattended** lets the agent
+replace the failed workflow's action and retry with the original context and
+existing permissions. This can repeat external side effects. Changing the agent
+account restores required approval. A failed retry can be diagnosed again with
+its new error. The agent stops proposing changes when the prompt directs it to
+report an out-of-scope failure or it returns no replacement. Stale proposals
+cannot overwrite newer edits.
 
 ## Conversation storage
 

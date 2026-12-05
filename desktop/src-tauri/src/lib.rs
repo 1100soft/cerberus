@@ -438,6 +438,8 @@ async fn run_cerberus_agent(
     account_id: String,
     account_kind: String,
     prompt: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
     output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
@@ -461,7 +463,7 @@ async fn run_cerberus_agent(
                     return Err("Connect the selected agent account first.".into());
                 }
                 agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
-                    &prompt, "analyze", None, None, None, &codex, output)?;
+                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output)?;
                 Ok(String::new())
             }
             ("cursor" | "claude", "connected") => {

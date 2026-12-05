@@ -1,3 +1,4 @@
+import { AppAutomationEditor } from './components/AppAutomationEditor';
 import { CerberusAgentPanel } from './components/CerberusAgentPanel';
 import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
@@ -151,11 +152,12 @@ export function App() {
   const [showIssues,setShowIssues]=useState(false);
   const [emailVisited,setEmailVisited]=useState(false);
   useEffect(()=>{if(showFeedback)setEmailVisited(true);},[showFeedback]);
+  const [automationScope, setAutomationScope] = useState<'project' | 'app'>('project');
   const [showAgents, setShowAgents] = useState(false);
   const [selectedAutomation,setSelectedAutomation]=useState('');
   const [showAutomation, setShowAutomation] = useState(false);
   const [automationDraft,setAutomationDraft]=useState<AutomationDraft>();
-  useEffect(()=>{const open=(event:Event)=>{setShowIssues(false);setShowFeedback(false);setAutomationDraft((event as CustomEvent<AutomationDraft>).detail);setShowAutomation(true);setShowAgents(false);setShowIdentities(false);};window.addEventListener('new-automation-from-prompt',open);return()=>window.removeEventListener('new-automation-from-prompt',open);},[]);
+  useEffect(()=>{const open=(event:Event)=>{setShowIssues(false);setShowFeedback(false);setAutomationDraft((event as CustomEvent<AutomationDraft>).detail);setShowAutomation(true);setAutomationScope('project');setShowAgents(false);setShowIdentities(false);};window.addEventListener('new-automation-from-prompt',open);return()=>window.removeEventListener('new-automation-from-prompt',open);},[]);
   const [showIdentities, setShowIdentities] = useState(false);
   const [startGithubLogin, setStartGithubLogin] = useState(false);
   const [startExternalLogin, setStartExternalLogin] = useState<'cursor'|'claude'>();
@@ -556,16 +558,19 @@ export function App() {
       <ChatgptLoginDialog onSetup={()=>setProviderSetup('codex')}/>
       {providerSetup && <ProviderSetup provider={providerSetup} onClose={() => setProviderSetup(undefined)} />}
       <AgentsPanel identities={identities} onSetup={setProviderSetup} visible={showAgents} />
-      <CerberusAgentPanel identities={identities}/>
       {(emailVisited||showFeedback)&&<div className="email-page-cache" hidden={!showFeedback} style={{display:showFeedback?'contents':'none'}}><FeedbackPanel repositories={repositories} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject} active={showFeedback}/></div>}
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
-      {showAutomation && <section className="automation-page" aria-label="Automation"><SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
+      {showAutomation && <section className="automation-page" aria-label="Automation"><div className="automation-scope-controls" aria-label="Automation scope">
+        <button type="button" aria-pressed={automationScope === 'project'} onClick={() => setAutomationScope('project')}>Project</button>
+        <button type="button" aria-pressed={automationScope === 'app'} onClick={() => setAutomationScope('app')}>App</button>
+      </div>{automationScope === 'app' ? <AppAutomationEditor/> : <SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/>}</section>}
       {showIdentities && <IdentitiesPanel identities={identities} inferredOwner={identityPrompt?.owner} pendingRepositoryId={identityPrompt?.repositoryId} startGithubLogin={startGithubLogin} startExternalLogin={startExternalLogin} onClose={() => { setShowIdentities(false); setIdentityPrompt(undefined); setStartGithubLogin(false); setStartExternalLogin(undefined); }} onChanged={reload} />}
       {menu && <RepositoryContextMenu repository={menu.repository} x={menu.x} y={menu.y} busy={busy === menu.repository.id} onAction={(name) => void contextAction(menu.repository, name)} onClose={() => setMenu(undefined)} />}
       {configRepo && <RepositoryConfigDialog repository={configRepo} identities={identities} catalog={githubReady ? githubRepositories : undefined} onClose={() => setConfigRepo(undefined)} onSave={saveConfig} onRemove={() => removeRepo(configRepo)} />}
       {addRepo === "choose" && <AddRepositoryChooser onClose={() => setAddRepo(undefined)} onImport={importRepo} onCreate={() => setAddRepo("create")} />}
       {addRepo === "create" && <RepositoryConfigDialog identities={identities} catalog={githubReady ? githubRepositories : undefined} onClose={() => setAddRepo(undefined)} onSave={createRepo} />}
     </main>
+    <CerberusAgentPanel identities={identities}/>
   </div>;
 }
 

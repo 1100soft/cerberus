@@ -730,20 +730,14 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, .repo-row:foc
 .automation-repository-choices { margin-top: 9px; border-top: 1px solid var(--border-control); }
 .automation-repository-choices > div { max-height: 180px; overflow-y: auto; }
 .automation-editor-grid { display: grid; grid-template-columns: minmax(0,1fr) minmax(0,1fr); gap: 12px; min-width: 0; }
-.automation-output, .automation-draft { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
-.automation-draft .automation-field-heading .app-select { min-width: 120px; max-width: 175px; }
+.automation-output { display: flex; flex-direction: column; gap: 7px; min-width: 0; }
 .automation-output .automation-field-heading .app-select { min-width: 120px; max-width: 175px; margin-left: auto; }
-.automation-draft > .app-select { align-self: stretch; }
 .automation-field-heading { display: flex; justify-content: space-between; align-items: center; }
 .automation-field-heading span { display: flex; gap: 5px; }
-.automation-field-heading button, .automation-draft-actions button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-control); border-radius: 6px; padding: 5px 7px; background: var(--surface-control); color: var(--text-primary); }
-.automation-output textarea, .automation-draft textarea { width: 100%; box-sizing: border-box; flex: 1; min-height: 130px; }
-.automation-draft { border: 0; padding-top: 0; }
-.automation-draft-actions { display: flex; justify-content: flex-end; gap: 6px; }
-.automation-draft-history { max-height: 110px; overflow: auto; color: var(--text-secondary); }
-.automation-draft-history p { margin: 5px 0; white-space: pre-wrap; }
+.automation-field-heading button { display: inline-flex; align-items: center; gap: 6px; border: 1px solid var(--border-control); border-radius: 6px; padding: 5px 7px; background: var(--surface-control); color: var(--text-primary); }
+.automation-output textarea { width: 100%; box-sizing: border-box; flex: 1; min-height: 130px; }
 .automation-runtime-dialog { width: min(440px,100%); }
-@media (max-width: 680px) { .automation-editor-grid { grid-template-columns: minmax(0,1fr); } .automation-output textarea, .automation-draft textarea { min-height: 100px; } }
+@media (max-width: 680px) { .automation-editor-grid { grid-template-columns: minmax(0,1fr); } .automation-output textarea { min-height: 100px; } }
 .automation-script { font-family: ui-monospace, SFMono-Regular, Consolas, monospace !important; }
 .automation-page .saved-prompt-options > .app-select { min-width: 150px; flex: 1 1 180px; }
 .automation-page .saved-prompt-list article { padding: 12px; }
@@ -962,7 +956,7 @@ input[type="number"] { text-align: right; }
 .automation-validation-hint, .automation-pair-warnings { padding: 7px 9px; border: 1px solid var(--status-warning); border-radius: 6px; background: color-mix(in srgb, var(--status-warning) 13%, var(--surface-control)); color: var(--status-warning); font-size: inherit; font-weight: 600; }
 .automation-pair-warnings { display: grid; gap: 4px; margin: 8px 0; }
 .automation-dialog > footer button.automation-primary-action:disabled { opacity: .45; background: var(--surface-control); border-color: var(--border-control); color: var(--text-secondary); cursor: not-allowed; }
-.automation-dialog .automation-output textarea, .automation-dialog .automation-draft textarea, .automation-dialog .shell-editor, .automation-dialog .shell-editor .shell-editor-highlight, .automation-dialog .shell-editor textarea { min-height: 120px; }
+.automation-dialog .automation-output textarea, .automation-dialog .shell-editor, .automation-dialog .shell-editor .shell-editor-highlight, .automation-dialog .shell-editor textarea { min-height: 120px; }
 .automation-validation-hint { padding: 3px 8px; }
 .automation-dialog > footer { min-width: 0; }
 .automation-dialog > footer .automation-validation-hint { flex: 1; min-width: 0; margin: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; padding: 0; border: 0; background: transparent; font-size: inherit; }
@@ -977,7 +971,7 @@ input[type="number"] { text-align: right; }
 .checkpoint-prompt-dialog > footer .automation-validation-hint { margin-right: auto; }
 .automation-branch input[role="combobox"] { width: 100%; min-width: 0; box-sizing: border-box; }
 .automation-branch .handoff-name-suggestions { max-height: min(180px, 30dvh); }
-.automation-dialog .automation-output textarea, .automation-dialog .automation-draft textarea, .automation-dialog .shell-editor, .automation-dialog .shell-editor .shell-editor-highlight, .automation-dialog .shell-editor textarea { min-height: 60px; }
+.automation-dialog .automation-output textarea, .automation-dialog .shell-editor, .automation-dialog .shell-editor .shell-editor-highlight, .automation-dialog .shell-editor textarea { min-height: 60px; }
 .automation-dialog > header { gap: 10px; }
 .automation-dialog > header h2 { flex: none; }
 .automation-header-name { flex: 1; min-width: 0; max-width: 420px; box-sizing: border-box; padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: var(--text-primary); font: inherit; }
@@ -1018,10 +1012,6 @@ input[type="number"] { text-align: right; }
 .automation-editor-grid.automation-editor-solo { grid-template-columns: minmax(0,1fr); }
 
 .automation-rule-options { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 14px; }
-.automation-ai-feature { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 12px; }
-.automation-ai-feature > button { display: inline-flex; align-items: center; gap: 6px; padding: 6px 10px; border: 1px solid var(--border-control); border-radius: 7px; background: var(--surface-control); color: var(--text-primary); }
-.automation-ai-feature > button[aria-pressed="true"] { border-color: var(--accent-codex-border); color: var(--accent-codex); }
-.automation-ai-feature > small { color: var(--text-secondary); }
 .automation-output .automation-field-heading { justify-content: flex-start; flex-wrap: wrap; gap: 6px; }
 .automation-output .automation-field-heading > span:last-child { margin-left: auto; }
 .automation-output .automation-field-heading .app-select { min-width: 0; max-width: 190px; margin-left: 0; }
@@ -1411,7 +1401,6 @@ input[type="number"] { text-align: right; }
 .chat-composer.provider-claude { --composer-provider: var(--provider-claude); }
 
 .codex-panel .codex-conversations { position: relative; --architect-accent: #68d5bc; }
-.codex-panel .codex-conversations:has(.architect-edge-toggle) { padding-inline-end: 38px; }
 .architect-reader {
   border: 1px solid var(--architect-accent);
   border-radius: 8px;
@@ -1434,16 +1423,12 @@ input[type="number"] { text-align: right; }
   color: var(--architect-accent);
   background: color-mix(in srgb, var(--architect-accent) 12%, var(--surface-control));
 }
-.codex-panel .architect-edge-toggle {
-  position: absolute;
-  z-index: 2;
-  inset-inline-end: 0;
-  top: 42%;
-  width: 34px;
-  min-height: 36px;
-  padding: 6px;
-  border-radius: 8px 0 0 8px;
+.architect-edge-toggle {
+  color: var(--architect-accent, #68d5bc);
+  border-color: currentColor;
+  top: calc(36% + 46px);
 }
+
 
 .conversation-usage {
   color: var(--text-secondary);
@@ -1532,42 +1517,50 @@ input[type="number"] { text-align: right; }
 .automation-graph-legend i { width: 14px; height: 10px; border: 1.5px solid var(--automation-contour); border-radius: 3px; }
 
 
-.cerberus-edge-toggle {
-  position: absolute;
-  z-index: 7;
+.cerberus-edge-toggle, .architect-edge-toggle {
+  position: fixed;
+  z-index: 12;
   inset-inline-end: 0;
-  top: 27%;
   display: grid;
   place-items: center;
+  row-gap: 2px;
   width: 34px;
-  padding: 4px;
-  border: 1px solid var(--accent-codex-border);
+  min-height: 42px;
+  padding: 3px;
+  border: 1px solid currentColor;
   border-radius: 8px 0 0 8px;
   background: var(--surface-control);
-  color: var(--color-c5b9ff);
+  cursor: pointer;
 }
-.cerberus-agent-panel:not([hidden]) {
-  position: absolute;
-  z-index: 7;
-  inset-block: 0;
-  inset-inline-end: 0;
-  width: min(38rem, 100%);
+.cerberus-edge-toggle { top: 36%; color: var(--color-c5b9ff); }
+.shell:has(> .cerberus-agent-panel) { grid-template-columns: minmax(0, 1fr) clamp(290px, 33%, 38rem); }
+.shell.sidebar-open:has(> .cerberus-agent-panel) { grid-template-columns: var(--sidebar-width) minmax(0, 1fr) clamp(290px, 33%, 38rem); }
+.shell > .cerberus-agent-panel {
+  grid-area: 1 / -2 / 2 / -1;
   display: flex;
   flex-direction: column;
+  min-width: 0;
   min-height: 0;
+  overflow: hidden;
   margin: 0;
+  padding: 52px 10px 10px;
   border-radius: 0;
-  box-shadow: -8px 0 24px color-mix(in srgb, black 40%, transparent);
 }
-.cerberus-panel-content { min-height: 0; overflow: auto; padding: .3rem; }
+.cerberus-agent-panel > header { flex: none; }
+.cerberus-panel-content { min-height: 0; overflow: auto; flex: 1; padding: .3rem; }
 .cerberus-chat-transcript .codex-message { margin-block: .5rem; }
-.codex-panel .architect-edge-toggle { row-gap: 2px; }
+.cerberus-agent-panel .chat-composer { flex: none; max-height: none; }
 .cerberus-agent-controls { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
 .cerberus-agent-controls input[type="checkbox"] { width: auto; margin-inline-end: .45rem; }
-.cerberus-agent-panel form { display: grid; gap: .5rem; }
-.cerberus-agent-panel form button { justify-self: end; }
 .cerberus-agent-response { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cerberus-correction { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: .75rem; }
 .cerberus-correction > div { min-width: 0; }
 .cerberus-correction pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
 .cerberus-correction .agent-actions { grid-column: 1 / -1; }
+
+
+.automation-page:has(> .automation-scope-controls) { grid-template-rows: auto minmax(0, 1fr); }
+.automation-scope-controls { display: flex; gap: .35rem; margin-bottom: .5rem; }
+.automation-scope-controls button[aria-pressed="true"] { border-color: var(--accent-codex-border); }
+.app-automation-list { min-height: 0; min-width: 0; overflow: auto; }
+.cerberus-agent-panel .chat-composer textarea { min-height: 48px; height: auto; }

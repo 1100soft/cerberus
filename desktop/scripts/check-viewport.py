@@ -76,7 +76,31 @@ for (const zoom of [0.75, 1, 1.4, 1.5]) {
  }
 }
 main.innerHTML = original;
-JSON.stringify({viewportChecks,sidebarChecks,architectChecks});
+const shell = document.querySelector('.shell');
+const cerberusChecks = [];
+for (const zoom of [1, 1.4, 1.5]) {
+ document.documentElement.style.setProperty('--ui-zoom', zoom);
+ for (const sidebar of [false, true]) {
+  shell.classList.toggle('sidebar-open', sidebar);
+  shell.querySelector('aside').hidden = !sidebar;
+  shell.insertAdjacentHTML('beforeend', '<button class="cerberus-edge-toggle">Cerberus</button>');
+  document.body.insertAdjacentHTML('beforeend', '<button class="architect-edge-toggle">Architect</button>');
+  const cerberus = shell.querySelector('.cerberus-edge-toggle'), architect = document.querySelector('.architect-edge-toggle');
+  const edge1 = cerberus.getBoundingClientRect(), edge2 = architect.getBoundingClientRect();
+  const closed = main.getBoundingClientRect();
+  cerberus.remove();
+  shell.insertAdjacentHTML('beforeend', '<section class="agent-card cerberus-agent-panel"><header>Hide Cerberus</header><div class="cerberus-panel-content">Conversation</div></section>');
+  const panel = shell.querySelector('.cerberus-agent-panel');
+  const open = main.getBoundingClientRect(), bounds = panel.getBoundingClientRect();
+  const headerTop = panel.querySelector('header').getBoundingClientRect().top;
+  cerberusChecks.push({zoom, sidebar, edgesAligned:Math.abs(edge1.right-edge2.right)<2 && edge2.top>=edge1.bottom,
+    closedFills:Math.abs(closed.right-innerWidth)<2, reserved:open.width<closed.width && Math.abs(open.right-bounds.left)<2,
+    panelFills:Math.abs(bounds.right-innerWidth)<2 && Math.abs(bounds.bottom-innerHeight)<2, headerTop});
+  panel.remove();
+  architect.remove();
+ }
+}
+JSON.stringify({viewportChecks,sidebarChecks,architectChecks,cerberusChecks});
 """
 window = Gtk.OffscreenWindow()
 view = WebKit2.WebView()
@@ -92,6 +116,9 @@ def finished(webview, result):
         rows = checks["viewportChecks"]
         for architect in checks["architectChecks"]:
             assert architect["controlsFit"] and architect["formOverflow"] <= 2 and architect["paneOverflow"] <= 2, architect
+        for row in checks["cerberusChecks"]:
+            assert all(row[key] for key in ["edgesAligned", "closedFills", "reserved", "panelFills"]), row
+            assert row["headerTop"] >= 49, row
         reference = {}
         for sidebar in checks["sidebarChecks"]:
             expected = reference.setdefault(sidebar["zoom"], sidebar)
