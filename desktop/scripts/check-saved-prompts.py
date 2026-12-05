@@ -572,6 +572,10 @@ script = r"""
  [...document.querySelectorAll('aside nav button')].find(button=>button.textContent.includes('Automation')).click();
  (await wait(()=>scopeButton('App'))).click();await pause();
  assert(!document.querySelector('.automation-definition-row'),'App filter shows project cards');
+ const failedRule={...jobs[0],id:'app-trigger-fixture',title:'Failed project fixture',enabled:false};
+ savedModule.savePrompt(failedRule);
+ await api.writeAutomationLog({automationId:failedRule.id,repositoryId:'1',runId:'failed-fixture',createdAt:Date.now(),
+   title:failedRule.title,kind:'shell',status:'error',command:'broken',stdout:'',stderr:'fixture failure',response:'',activity:''});
  document.querySelector('.automation-list-header button').click();await wait(()=>document.querySelector('[aria-label="New automation"]'));
  await choose('Condition','automationFailed');
  assert(!document.querySelector('.automation-repositories,.automation-branch'),'App editor contains project targeting');
@@ -583,7 +587,30 @@ script = r"""
  assert(appJob.scope==='app'&&appJob.trigger==='automationFailed'&&appJob.repositoryIds.length===0,'App workflow was not saved to the shared definitions');
  document.querySelector('[aria-label="Edit Fixture app correction"]').click();await wait(()=>document.querySelector('[aria-label="Edit automation"]'));
  assert(document.querySelector('[aria-label="Correction approval"]').textContent.includes('Require approval'),'App approval did not default to required');
- document.querySelector('[aria-label="Close edit automation"]').click();
+ assert(document.querySelector('.automation-io')&&!document.querySelector('.automation-io').hidden,'App editor hides outputs');
+ document.querySelector('.automation-type button:nth-child(2)').click();await pause();
+ assert(document.querySelector('[aria-label="Script content"]'),'App script editor is unavailable');
+ document.querySelector('.automation-type button:nth-child(3)').click();await pause();
+ enterText(document.querySelector('[aria-label="Notification message"]'),'Saved failure was selected');await pause();
+ document.querySelector('.automation-dialog footer button:last-child').click();await wait(()=>!document.querySelector('[aria-label="Edit automation"]'));
+ assert(savedPrompts().find(job=>job.id===appJob.id).kind==='notification','App notification type did not persist');
+ document.querySelector('[aria-label="Run Fixture app correction now"]').click();
+ await wait(()=>document.querySelector('[aria-label="Failed automation run"]')?.textContent.includes('Failed project fixture'));
+ document.querySelector('.automation-runtime-dialog footer button').click();
+ await wait(()=>document.querySelector('.automation-detail-pane .automation-log-lines')?.textContent.includes('Saved failure was selected'));
+ document.querySelector('[aria-label="Close automation details"]').click();
+ const originalShell=api.runAutomationShell, originalOutputPath=api.handoffOutputPath, originalPublish=api.publishHandoff;
+ let scriptContext, publishedHandoff;
+ api.handoffOutputPath=async()=>'/tmp/mock-handoff';
+ api.publishHandoff=async(project,name,run)=>{publishedHandoff={project,name,run};return true;};
+ api.runAutomationShell=async(project,script,onOutput,input,outputs,context)=>{
+   scriptContext={project,script,outputs,context};return {result:'ok',stdout:'ok',stderr:''};
+ };
+ savedModule.savePrompt({...savedPrompts().find(job=>job.id===appJob.id),kind:'shell',prompt:'script fixture',emitsHandoffs:['fixture-ready']});
+ await savedModule.runAppAutomationOnFailure(appJob.id,{automationId:failedRule.id,repositoryId:'1',runId:'failed-fixture'});
+ assert(scriptContext.project===null&&JSON.parse(scriptContext.context.CERBERUS_FAILED_LOG).stderr==='fixture failure','App script did not use isolated workspace dispatch and selected failure context');
+ assert(scriptContext.outputs['fixture-ready']==='/tmp/mock-handoff'&&publishedHandoff.project==='1'&&publishedHandoff.name==='fixture-ready','App script handoff did not route through the project output mechanism');
+ api.runAutomationShell=originalShell;api.handoffOutputPath=originalOutputPath;api.publishHandoff=originalPublish;
  scopeButton('Project').click();await pause();
  assert(!document.querySelector('[aria-label="Edit Fixture app correction"]'),'Project filter shows app cards');
  window.__savedPromptCheck={passed:true,shellCalls,calls,selectedCount};

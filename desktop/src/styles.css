@@ -1563,5 +1563,4 @@ input[type="number"] { text-align: right; }
 .automation-scope-controls { display: flex; gap: .35rem; margin-bottom: .5rem; }
 .automation-scope-controls button[aria-pressed="true"] { border-color: var(--accent-codex-border); }
 .automation-panes.app-automation-panes { grid-template-columns: minmax(0, 1fr); }
-.saved-prompts :is(.automation-type button, .automation-io)[hidden] { display: none; }
 .cerberus-agent-panel .chat-composer textarea { min-height: 48px; height: auto; }

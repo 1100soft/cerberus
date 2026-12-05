@@ -73,6 +73,14 @@ rule in the same list and editor used for project workflows. Its trigger is
 when it proposes corrections, and when it reports an issue outside workflow
 configuration. The provider receives the failed action and a short error excerpt.
 
+App rules share automation types, run logs, manual inputs, and output settings
+with Project rules. Use **Run** to select a saved failed run. App scripts run
+outside project checkouts and receive failure details in `CERBERUS_FAILED_LOG`.
+Configured handoffs route to the failed run's linked project. For an App agent,
+return conditional handoffs as named payloads in the response's `handoffs`
+object. Scripts use the standard handoff output paths. Notifications emit
+unconditional handoffs.
+
 App rules share workflow storage and run logs with project rules. Approval is required by default. **Apply and retry unattended** lets the agent
 replace the failed workflow's action and retry with the original context and
 existing permissions. This can repeat external side effects. Changing the agent

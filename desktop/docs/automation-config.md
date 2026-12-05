@@ -9,7 +9,8 @@ in Cerberus separately; this feature does not install an AI service.
 
 The **Project** and **App** filters use the same workflow definitions. Omitted
 `scope` means Project. App correction rules use `scope: "app"`, an empty
-`repositoryIds` array, an agent prompt, and the `automationFailed` condition.
+`repositoryIds` array and the `automationFailed` condition. Agent, Script,
+and Notification actions are supported.
 `approval` defaults to `required`. Enable unattended corrections in the editor
 after reviewing the risks.
 

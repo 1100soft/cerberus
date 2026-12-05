@@ -126,7 +126,7 @@ export const api = {
   async saveScriptRuntime(config:ScriptRuntime){if(inTauri())await invoke('save_script_runtime',{config});else localStorage.setItem('gitcerberus.scriptRuntime',JSON.stringify(config));},
   async scriptRuntimeCandidates(repositoryId?:string):Promise<RuntimeStatus[]>{return inTauri()?invoke('script_runtime_candidates',{repositoryId:repositoryId||null}):[];},
   async checkScriptRuntime(config:ScriptRuntime,repositoryId?:string,script=''):Promise<RuntimeStatus>{if(config.preset==='auto')config=resolveScriptRuntime(script,config,await api.scriptRuntimeSettings());return inTauri()?invoke('check_script_runtime',{config,repositoryId:repositoryId||null}):{preset:config.preset,executable:config.executable||config.preset,version:'Demo runtime'};},
-  async runAutomationShell(repositoryId:string,script:string,onOutput?:(chunk:{stream:string;text:string})=>void,handoffInputPath?:string,handoffOutputPaths:Record<string,string>={},context:Record<string,string>={},runtime?:ScriptRuntime):Promise<{result:string;stdout:string;stderr:string}>{
+  async runAutomationShell(repositoryId:string|null,script:string,onOutput?:(chunk:{stream:string;text:string})=>void,handoffInputPath?:string,handoffOutputPaths:Record<string,string>={},context:Record<string,string>={},runtime?:ScriptRuntime):Promise<{result:string;stdout:string;stderr:string}>{
     if (!inTauri()) throw new Error('Script automations require the desktop app.');
     const output=new Channel<{stream:string;text:string}>();
     output.onmessage=onOutput||(()=>{});

@@ -71,7 +71,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(row.scope!==undefined&&row.scope!=='project'&&!app)fail('unsupported scope.');
  if(row.approval!==undefined&&(!app||!['required','unattended'].includes(String(row.approval))))fail('invalid app approval policy.');
  if(row.approval==='unattended'&&!unchanged('approval'))fail('enable unattended mode in the automation editor.');
- if(app&&(row.kind!=='prompt'||row.includeFutureRepositories||row.runtimeTarget))fail('app correction workflows require an agent action and no project targets.');
+ if(app&&(row.kind==='git'||row.includeFutureRepositories||row.runtimeTarget))fail('app workflows require a supported action and no project targets.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
  for(const key of ['architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['architectureProjectIds','repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);

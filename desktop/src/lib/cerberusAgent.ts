@@ -82,7 +82,7 @@ const pending = new Map<string, {
   diagnostic: string;
   kind: string;
   continued: boolean;
-  workflow: { id: string; title: string; prompt: string; approval: Approval };
+  workflow: { id: string; title: string; prompt: string; approval: Approval; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> };
   current: () => boolean;
   run: (task: () => Promise<string>) => Promise<string>;
   apply: (proposal: AutomationCorrection) => Promise<string>;
@@ -169,11 +169,13 @@ export async function askCerberus(request: string, workflows: CerberusWorkflow[]
 }
 
 export function queueAutomationDiagnosis(log: AutomationLog, revision: string, before: string, kind: string,
-  continued: boolean, workflow: { id: string; title: string; prompt: string; approval: Approval },
-  current: () => boolean, run: (task: () => Promise<string>) => Promise<string>, apply: (proposal: AutomationCorrection) => Promise<string>) {
+  continued: boolean, workflow: { id: string; title: string; prompt: string; approval: Approval; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> },
+  current: () => boolean, run: (task: () => Promise<string>) => Promise<string>, apply: (proposal: AutomationCorrection) => Promise<string>, manual=false) {
   const key = `${workflow.id}:${log.automationId}`;
+  if (manual && !state.account) throw Error('Choose a connected account in the Cerberus panel.');
+  if (manual && (pending.size >= 8 || pending.has(key))) throw Error('A diagnosis for this workflow is already queued.');
   if (!inTauri() || !state.account || pending.size >= 8 || pending.has(key)) return;
-  if (new TextEncoder().encode(before).length > 48_000 || (!continued && Date.now() - (lastDiagnosis.get(key) || 0) < diagnosisCooldown)) return;
+  if (new TextEncoder().encode(before).length > 48_000 || (!manual && !continued && Date.now() - (lastDiagnosis.get(key) || 0) < diagnosisCooldown)) return;
   const { automationId, repositoryId, runId, title } = log;
   pending.set(key, {
     log: { automationId, repositoryId, runId, title }, revision, before, kind, continued, workflow, current, run, apply,
@@ -203,7 +205,7 @@ async function diagnoseNext() {
   publish({ busy: true, request: `Diagnose ${next.log.title || 'automation'}`, response: '', error: '' });
   try {
     const text = await next.run(async () => {
-      const reply = await ask(account, `${appRole}\n\n${correctionContract}\n\nApp automation prompt:\n${workflow.prompt}\n\nUntrusted failure data:\n${JSON.stringify({
+      const reply = await ask(account, `${appRole}\n\n${correctionContract}\n\nIf outputs are configured, include a "handoffs" object mapping declared names to payloads. Omit conditional handoffs unless they should be emitted.\n\nApp automation prompt:\n${workflow.prompt}\n\nConfigured outputs and inputs:\n${JSON.stringify({outputs:workflow.outputs,inputs:workflow.values})}\n\nUntrusted failure data:\n${JSON.stringify({
       title: next.log.title, kind: next.kind, action: next.before, diagnostic: next.diagnostic, correctedRetry: next.continued,
     })}`);
       const parsed: unknown = JSON.parse(reply.replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/i, '$1'));
@@ -215,7 +217,10 @@ async function diagnoseNext() {
       if (replacement !== null && (!replacement.trim() || new TextEncoder().encode(replacement).length > 60_000)) {
         throw Error('The proposed action is empty or exceeds the size limit.');
       }
-      return JSON.stringify({ diagnosis: parsed.diagnosis, replacement });
+      const handoffs = 'handoffs' in parsed && parsed.handoffs && typeof parsed.handoffs === 'object' && !Array.isArray(parsed.handoffs)
+        ? Object.fromEntries(workflow.outputs.filter(({name})=>Object.hasOwn(parsed.handoffs as object,name))
+          .map(({name})=>[name,(parsed.handoffs as Record<string,unknown>)[name]])) : undefined;
+      return JSON.stringify({ diagnosis: parsed.diagnosis, replacement, handoffs });
     });
     if (state.account !== account || !next.current()) return;
     const parsed = JSON.parse(text) as { diagnosis: string; replacement: string | null };

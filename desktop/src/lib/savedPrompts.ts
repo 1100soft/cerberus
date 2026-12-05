@@ -307,9 +307,9 @@ export function disableAutomation(id:string){
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
  if(job.scope==='app'){
    const conditions=automationConditionSets(job);
-   if(job.kind!=='prompt'||conditions.length!==1||conditions[0].length!==1||conditions[0][0]!=='automationFailed'||
+   if(job.kind==='git'||conditions.length!==1||conditions[0].length!==1||conditions[0][0]!=='automationFailed'||
      job.repositoryId||job.repositoryIds?.length||job.includeFutureRepositories||job.runtimeTarget){
-     throw Error('App correction workflows require an agent action and the Automation failed trigger.');
+     throw Error('App automations require the Automation failed trigger and no project targets.');
    }
  }else if(automationConditions(job).includes('automationFailed'))throw Error('Automation failed is an app trigger.');
  if(job.declaredOutputs!==undefined&&!validDeclaredOutputs(job.declaredOutputs))throw Error('Use one commit declaration and distinct mailbox-wide mail destinations.');
@@ -345,27 +345,28 @@ function migrateFailureAutomation() {
   localStorage.setItem(failureMigrationKey, 'true');
 }
 
-async function executeAppAutomation(job: SavedPrompt, task: () => Promise<string>) {
+async function executeAppAutomation(job: SavedPrompt, task: (log:AutomationLog) => Promise<string>) {
   const runId = crypto.randomUUID();
   const createdAt = Date.now();
   const log: AutomationLog = {
     automationId: job.id, repositoryId: appAutomationRepository, runId, createdAt,
-    title: job.title, kind: 'agent', status: 'running', command: job.prompt,
+    title: job.title, kind: job.kind==='shell'?'shell':job.kind==='notification'?'notification':'agent', status: 'running', command: job.prompt, emittedHandoffs:[],
     stdout: '', stderr: '', response: '', activity: '',
   };
   const key = contextKey(job.id, appAutomationRepository);
+  if(executions.has(key))throw Error('This App automation is already running.');
   executions.set(key, { id: runId, automationId: job.id, repositoryId: appAutomationRepository, startedAt: createdAt, status: 'running' });
   publishExecutions();
   let failed = false;
   try {
     await beginAutomationLog(log);
     change(job.id, {state:'running'});
-    const response = await task();
+    const response = await task(log);
     await finishAutomationLog({...log, status:'completed', response});
     return response;
   } catch (reason) {
     failed = true;
-    await finishAutomationLog({...log, status:'error', stderr:String(reason)});
+    await finishAutomationLog({...log, status:'error', stderr:[log.stderr,String(reason)].filter(Boolean).join('\n')});
     throw reason;
   } finally {
     executions.delete(key);
@@ -374,17 +375,81 @@ async function executeAppAutomation(job: SavedPrompt, task: () => Promise<string
   }
 }
 
+async function emitAppHandoffs(job:SavedPrompt, target:string, log:AutomationLog, payload:(name:string,conditional:boolean)=>string|undefined|null){
+ for(const {name,conditional} of (job.emitsHandoffs||[]).map(emittedHandoff)){
+   const text=payload(name,conditional);
+   if(text===null)continue;
+   if(!target||target===appAutomationRepository)throw Error('This handoff needs a failed run from a linked project.');
+   if(await api.publishHandoff(target,name,log.runId,text)){
+     log.emittedHandoffs!.push(name);
+     wakeHandoff(target,name);
+   }
+ }
+}
+
+export async function runAppAutomationOnFailure(workflowId:string, failed:Pick<AutomationLog,'automationId'|'repositoryId'|'runId'>, values:AutomationInputValues={}){
+ const log=await api.readAutomationLog(failed.automationId,failed.repositoryId,failed.runId);
+ const workflow=jobs.find(job=>job.id===workflowId&&job.scope==='app');
+ if(!workflow||log.status!=='error')throw Error('The selected failure or App automation is no longer available.');
+ await startAppFailureWorkflow(workflow,log,values,true);
+}
+
+async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationLog, values:AutomationInputValues, manual=false){
+ const {repositoryId:target}=failure;
+ const inputValues=manual?resolveInputValues(workflow.manualInputs||[],values):{};
+ const captured={automationId:failure.automationId,runId:failure.runId,repositoryId:target,title:failure.title,
+   command:failure.command.slice(0,16000),stderr:failure.stderr.slice(-6000),branch:failure.branch,commitSha:failure.commitSha};
+ if(workflow.kind==='notification'||workflow.kind==='shell'){
+   await executeAppAutomation(workflow,async log=>{
+     if(workflow.kind==='notification'){
+       addAutomationNotice({automationId:workflow.id,repositoryId:log.repositoryId,runId:log.runId,title:workflow.title,message:workflow.prompt,status:'message'});
+       await emitAppHandoffs(workflow,target,log,(_name,conditional)=>conditional?null:workflow.prompt);
+       return workflow.prompt;
+     }
+     const outgoing:Record<string,string>={};
+     for(const {name} of (workflow.emitsHandoffs||[]).map(emittedHandoff)){
+       outgoing[name]=await api.handoffOutputPath(target,name,log.runId);
+     }
+     const shell=await api.runAutomationShell(null,workflow.prompt,chunk=>{
+       if(chunk.stream==='stdout')log.stdout=(log.stdout+chunk.text).slice(-100000);
+       else if(chunk.stream==='stderr')log.stderr=(log.stderr+chunk.text).slice(-100000);
+       updateAutomationLog(log,{stdout:log.stdout,stderr:log.stderr});
+     },undefined,outgoing,{
+       CERBERUS_AUTOMATION_ID:workflow.id,CERBERUS_AUTOMATION_NAME:workflow.title,CERBERUS_RUN_ID:log.runId,
+       CERBERUS_CONDITIONS:'automationFailed',CERBERUS_FAILED_AUTOMATION_ID:failure.automationId,
+       CERBERUS_FAILED_RUN_ID:failure.runId,CERBERUS_FAILED_PROJECT_ID:target,CERBERUS_FAILED_LOG:JSON.stringify(captured),
+       ...inputEnvironment(inputValues),
+     },workflow.scriptRuntime);
+     log.stdout=shell.stdout;log.stderr=shell.stderr;
+     await emitAppHandoffs(workflow,target,log,()=>undefined);
+     return '';
+   });
+   return;
+ }
+ const failed=jobs.find(job=>job.id===failure.automationId);
+ const action=failed?.prompt===failure.command ? failed.prompt : failure.command;
+ const revision=failed?.prompt===action?automationConfigurationRevision([failed]):'';
+ const ruleRevision=automationConfigurationRevision([workflow]);
+ const outputs=(workflow.emitsHandoffs||[]).map(emittedHandoff);
+ queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
+   {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',outputs,values:inputValues},
+   ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
+   task=>executeAppAutomation(workflow,async log=>{
+     const response=await task();
+     const result=JSON.parse(response) as {diagnosis:string;handoffs?:Record<string,unknown>};
+     await emitAppHandoffs(workflow,target,log,(name,conditional)=>{
+       const payload=result.handoffs?.[name];
+       if(payload!==undefined)return typeof payload==='string'?payload:JSON.stringify(payload);
+       return conditional?null:result.diagnosis;
+     });
+     return response;
+   }),proposal=>applyCerberusCorrection(proposal,true),manual);
+}
+
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
- const live=jobs.find(job=>job.id===log.automationId);
- if(!live||failed.scope==='app'||!['prompt','shell'].includes(failed.kind||'prompt'))return;
- const revision=automationConfigurationRevision([failed]);
- if(automationConfigurationRevision([live])!==revision)return;
- for(const workflow of jobs.filter(job=>job.scope==='app'&&job.enabled&&job.trigger==='automationFailed'&&job.kind==='prompt')){
-   const ruleRevision=automationConfigurationRevision([workflow]);
-   queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',!!log.retry?.cerberusCorrection,
-     {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required'},
-     ()=>jobs.some(job=>job.id===workflow.id&&job.enabled&&automationConfigurationRevision([job])===ruleRevision),
-     task=>executeAppAutomation(workflow,task),proposal=>applyCerberusCorrection(proposal,true));
+ if(failed.scope==='app')return;
+ for(const workflow of jobs.filter(job=>job.scope==='app'&&job.enabled&&job.trigger==='automationFailed')){
+   void startAppFailureWorkflow(workflow,log,{}).catch(error=>console.warn('App automation failed:',error));
  }
 }
 
@@ -576,7 +641,9 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} · ${repositoryLabel}`,message:job.prompt,status:'message'});
         const emissionId=runId;let emissionError='';
         for(const {name,conditional} of (job.emitsHandoffs||[]).map(emittedHandoff)){if(conditional)continue;try{if(await api.publishHandoff(repositoryId,name,emissionId,job.prompt)){log.emittedHandoffs!.push(name);wakeHandoff(repositoryId,name);}}catch(error){failures++;emissionError+=` Could not emit ${name}: ${String(error)}`;}}
-        await finishAutomationLog({...log,retry:undefined,status:emissionError?'error':'completed',response:job.prompt,stderr:emissionError});
+        const finalLog:AutomationLog={...log,retry:undefined,status:emissionError?'error':'completed',response:job.prompt,stderr:emissionError};
+        await finishAutomationLog(finalLog);
+        if(emissionError)correctionCandidates.push(finalLog);
         currentLog=undefined;
         if(emissionError)addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} failed`,message:`${repositoryLabel} · ${emissionError}`,status:'failed'});
         results.push(`${repositoryLabel}: Notification sent.${emissionError}`);change(id,{lastResult:results.join('\n')});
@@ -1148,7 +1215,7 @@ async function syncFileWatchers(){
   if(Date.now()-lastHandoffCleanupAt>30*60_000){lastHandoffCleanupAt=Date.now();void startAutomationMaintenance(()=>api.cleanupStaleHandoffs(ids).then(()=>refreshBlockedAutomations()),cleanupRetainedAutomationCheckouts,error=>console.warn('Handoff/checkout cleanup:',error));}
 }
 export async function recoverNotificationAutomations(){
-  for(const job of jobs.filter(item=>item.kind==='notification'))try{
+  for(const job of jobs.filter(item=>item.scope!=='app'&&item.kind==='notification'))try{
     const summaries=await api.listAutomationLogs(job.id);
     let interruptedRun=false;
     for(const summary of summaries.filter(item=>item.kind==='notification'&&item.status==='running')){
@@ -1167,9 +1234,9 @@ export async function recoverNotificationAutomations(){
 }
 export async function recoverAutomationConversations(){
   await initializeAgentChats();
-  for(const job of jobs.filter(job=>job.kind==='prompt'||!job.kind))try{
+  for(const job of jobs.filter(job=>job.scope==='app'||job.kind==='prompt'||!job.kind))try{
     const summaries=await api.listAutomationLogs(job.id);
-    for(const summary of summaries.filter(item=>item.kind==='agent')){
+    for(const summary of summaries.filter(item=>job.scope==='app'||item.kind==='agent')){
       const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
       if(job.scope==='app'){
         if(log.status==='running'&&!currentAutomationRuns().some(run=>run.id===log.runId)){

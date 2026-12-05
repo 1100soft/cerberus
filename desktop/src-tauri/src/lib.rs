@@ -512,7 +512,7 @@ async fn check_script_runtime(repository_id:Option<String>,config:script_runtime
 }
 #[tauri::command]
 async fn run_automation_shell(
-    repository_id: String,
+    repository_id: Option<String>,
     script: String,
     runtime: Option<script_runtime::Runtime>,
     output: tauri::ipc::Channel<shell_automation::ShellChunk>,
@@ -524,9 +524,14 @@ async fn run_automation_shell(
     let root = state.data_dir.clone();
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _project_activity=repository_activity::job(&repository_id)?;
+        let _project_activity = repository_id.as_deref().map(repository_activity::job).transpose()?;
         let _awake = awake::acquire();
-        let repository = db.repository_path(&repository_id)?;
+        let workspace = if repository_id.is_none() { Some(tempfile::tempdir().map_err(|error| error.to_string())?) } else { None };
+        let repository = match (&repository_id, &workspace) {
+            (Some(id), _) => db.repository_path(id)?,
+            (_, Some(workspace)) => workspace.path().to_owned(),
+            _ => return Err("Automation workspace unavailable.".into()),
+        };
         let runtime = match runtime {
             Some(config) if config.preset == "default" => script_runtime::settings(&root)?,
             Some(config) => config,
@@ -536,15 +541,15 @@ async fn run_automation_shell(
             },
         };
         let mut context = context.unwrap_or_default();
-        if let Some(id) = context.get("CERBERUS_RUN_ID").cloned() {
+        if let (Some(repository_id), Some(id)) = (repository_id.as_deref(), context.get("CERBERUS_RUN_ID").cloned()) {
             context.extend(commit_provenance::environment(
                 &root,
                 &repository,
-                &repository_id,
+                repository_id,
                 &id,
             )?);
-            context.extend(feedback::environment(&root, &repository_id, false)?);
-            context.extend(issue_feedback::environment(&root, &repository_id, false)?);
+            context.extend(feedback::environment(&root, repository_id, false)?);
+            context.extend(issue_feedback::environment(&root, repository_id, false)?);
         }
         shell_automation::run_stream_with_runtime(
             &repository,
