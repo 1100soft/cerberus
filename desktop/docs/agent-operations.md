@@ -67,12 +67,13 @@ prompts and scripts. Review these edits in the conversation before applying.
 Each request uses the provider's analysis permissions in a temporary workspace
 without a project checkout or project mail and issue tools.
 
-Under **Automation → App**, edit **Correct failed automation**. Its trigger is
+Under **Automation → App**, edit **Correct failed automation** or create another
+rule in the same list and editor used for project workflows. Its trigger is
 **Automation failed**. The editable prompt directs how it diagnoses failures,
 when it proposes corrections, and when it reports an issue outside workflow
 configuration. The provider receives the failed action and a short error excerpt.
 
-Approval is required by default. **Apply and retry unattended** lets the agent
+App rules share workflow storage and run logs with project rules. Approval is required by default. **Apply and retry unattended** lets the agent
 replace the failed workflow's action and retry with the original context and
 existing permissions. This can repeat external side effects. Changing the agent
 account restores required approval. A failed retry can be diagnosed again with

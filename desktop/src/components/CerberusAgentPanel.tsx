@@ -9,7 +9,7 @@ import {
   type CerberusAccount,
 } from '../lib/cerberusAgent';
 import { automationConfigurationRevision } from '../lib/automationConfig';
-import { applyCerberusCorrection, savedPrompts } from '../lib/savedPrompts';
+import { applyCerberusCorrection, resetAppAutomationApproval, savedPrompts } from '../lib/savedPrompts';
 import { useExternalIdentities } from '../lib/externalIdentities';
 import type { AgentProfile } from '../lib/agentChats';
 import type { Identity } from '../types';
@@ -60,9 +60,9 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
   function selectAccount(key: string) {
     if (state.account && key === accountKey(state.account)) return;
     try {
+      resetAppAutomationApproval();
       configureCerberusAgent({
         account: accounts.find(item => accountKey(item) === key),
-        failureAutomation: { ...state.failureAutomation, approval: 'required' },
       });
       setResult('');
     } catch (error) {

@@ -52,7 +52,7 @@ function externalConditionSets(job: SavedPrompt) {
 }
 
 function topologyEvents(job: SavedPrompt, sets: ReturnType<typeof externalConditionSets>): TopologyEvent[] {
-  const labels: Record<Trigger, string> = {
+  const labels: Record<Trigger, string> = { automationFailed:'Automation failed',
     feedback: 'Email', manual: 'Manual', interval: 'Interval', afterIdle: 'After work completes',
     fileChange: 'File change', changeCount: 'Changed lines', commit: 'Commit',
     ciPass: 'CI passes', ciFail: 'CI fails', handoff: 'Handoff', idleTime: 'Idle time',

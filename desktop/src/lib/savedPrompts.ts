@@ -1,4 +1,4 @@
-import { queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
+import { legacyFailureAutomation, queueAutomationDiagnosis, type Approval, type AutomationCorrection } from './cerberusAgent';
 import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, type DeclaredOutput } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
@@ -30,10 +30,10 @@ import { repositoryHistoryWorking } from './conversationCache';
 import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
 import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 
-export type Trigger = 'feedback' | 'manual' | 'interval' | 'afterIdle' | 'fileChange' | 'changeCount' | 'commit' | 'ciPass' | 'ciFail' | 'handoff' | 'idleTime' | 'push' | 'pullRequest';
+export type Trigger = 'automationFailed' | 'feedback' | 'manual' | 'interval' | 'afterIdle' | 'fileChange' | 'changeCount' | 'commit' | 'ciPass' | 'ciFail' | 'handoff' | 'idleTime' | 'push' | 'pullRequest';
 export type GitAction = 'fetch'|'pull'|'push'|'stage'|'unstage'|'commit';
 export type AutomationDraft = {repositoryId:string;provider?:Provider;threadId?:string;prompt:string;title?:string};
-export type SavedPrompt = {resumeInterrupted?:boolean;reuseSession?:boolean;sessionGroup?:string;architectureRole?:'maintain'|'review'|'repair';architectureReview?:boolean;architectureProjectIds?:string[];architectureProducerId?:string;architecturePaths?:string[];commitContent?:'ordinary'|'architecture'|'architectureInvalid';emailRecipient?:string;emailPriority?:number;inboxBatch?:boolean;requiresMailbox?:boolean;feedbackPath?:string[];feedbackFolder?:string;feedbackSince?:number;scriptRuntime?:ScriptRuntime;manualInputs?:AutomationInput[];id:string;repositoryId:string;repositoryIds?:string[];repositoryLabels?:Record<string,string>;includeFutureRepositories?:boolean;runtimeTarget?:boolean;accountsByRepository?:Record<string,{profile:AgentProfile;route:'profile'|'identity'}>;provider:Provider;threadId:string;title:string;prompt:string;trigger:Trigger;conditions?:Trigger[];conditionSets?:Trigger[][];model?:string;reasoningEffort?:string;minutes:number;debounceSeconds?:number;changeThreshold?:number;commitBranch?:string;commitAllExcept?:boolean;ciSince?:number;handoffName?:string;handoffVariables?:string[];emitsHandoffs?:string[];declaredOutputs?:DeclaredOutput[];enabled:boolean;nextAt:number;editor:'cursor'|'vscode';kind?:'prompt'|'git'|'shell'|'notification';gitAction?:GitAction;target?:'existing'|'new';profile?:AgentProfile;route?:'profile'|'identity';mode?:'analyze'|'edit';handoffOnly?:boolean;lastAt?:number;lastResult?:string;errorUnread?:boolean;state?:'running'|'accepted'|'completed'|'error';sawWorking?:boolean};
+export type SavedPrompt = {scope?:'app'|'project';approval?:Approval;resumeInterrupted?:boolean;reuseSession?:boolean;sessionGroup?:string;architectureRole?:'maintain'|'review'|'repair';architectureReview?:boolean;architectureProjectIds?:string[];architectureProducerId?:string;architecturePaths?:string[];commitContent?:'ordinary'|'architecture'|'architectureInvalid';emailRecipient?:string;emailPriority?:number;inboxBatch?:boolean;requiresMailbox?:boolean;feedbackPath?:string[];feedbackFolder?:string;feedbackSince?:number;scriptRuntime?:ScriptRuntime;manualInputs?:AutomationInput[];id:string;repositoryId:string;repositoryIds?:string[];repositoryLabels?:Record<string,string>;includeFutureRepositories?:boolean;runtimeTarget?:boolean;accountsByRepository?:Record<string,{profile:AgentProfile;route:'profile'|'identity'}>;provider:Provider;threadId:string;title:string;prompt:string;trigger:Trigger;conditions?:Trigger[];conditionSets?:Trigger[][];model?:string;reasoningEffort?:string;minutes:number;debounceSeconds?:number;changeThreshold?:number;commitBranch?:string;commitAllExcept?:boolean;ciSince?:number;handoffName?:string;handoffVariables?:string[];emitsHandoffs?:string[];declaredOutputs?:DeclaredOutput[];enabled:boolean;nextAt:number;editor:'cursor'|'vscode';kind?:'prompt'|'git'|'shell'|'notification';gitAction?:GitAction;target?:'existing'|'new';profile?:AgentProfile;route?:'profile'|'identity';mode?:'analyze'|'edit';handoffOnly?:boolean;lastAt?:number;lastResult?:string;errorUnread?:boolean;state?:'running'|'accepted'|'completed'|'error';sawWorking?:boolean};
 export type AutomationRetry={cerberusCorrection?:boolean;interrupted?:boolean;autoResumeAttempted?:boolean;feedback?:MailRef;inputValues?:AutomationInputValues;job:SavedPrompt;manual?:boolean;incoming?:HandoffClaim;ciRun?:GithubCiRun;eventBranch?:string;eventSha?:string;matchedConditions?:Trigger[];chatId?:string};
 const blockedRuns=new Map<string,AutomationLog>();
 const retryingRuns=new Set<string>();
@@ -305,6 +305,13 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
+ if(job.scope==='app'){
+   const conditions=automationConditionSets(job);
+   if(job.kind!=='prompt'||conditions.length!==1||conditions[0].length!==1||conditions[0][0]!=='automationFailed'||
+     job.repositoryId||job.repositoryIds?.length||job.includeFutureRepositories||job.runtimeTarget){
+     throw Error('App correction workflows require an agent action and the Automation failed trigger.');
+   }
+ }else if(automationConditions(job).includes('automationFailed'))throw Error('Automation failed is an app trigger.');
  if(job.declaredOutputs!==undefined&&!validDeclaredOutputs(job.declaredOutputs))throw Error('Use one commit declaration and distinct mailbox-wide mail destinations.');
  const next=(jobs.some(item=>item.id===job.id)?jobs.map(item=>item.id===job.id?job:item):[...jobs,job])
    .map(item=>Object.hasOwn(priorities,item.id)?{...item,emailPriority:priorities[item.id]}:item);
@@ -321,13 +328,71 @@ export function replaceAutomationConfiguration(next:SavedPrompt[],expected:strin
  const changed=new Set([...diff.changed,...diff.removed].map(job=>job.id));
  publishDefinitions(mergeValidatedAutomationRuntime(next,jobs),changed,diff.removed);
 }
+const appAutomationRepository = 'app';
+const failureMigrationKey = 'gitcerberus.failureAutomationMigrated.v1';
+
+function migrateFailureAutomation() {
+  if (!inTauri() || localStorage.getItem(failureMigrationKey)) return;
+  const id = 'correct-failed-automation';
+  if (!jobs.some(job => job.id === id)) {
+    const legacy = legacyFailureAutomation();
+    savePrompt({
+      ...legacy, id, scope: 'app', provider: 'codex', kind: 'prompt', target: 'new',
+      repositoryId: '', repositoryIds: [], threadId: '', editor: 'vscode',
+      trigger: 'automationFailed', conditions: ['automationFailed'], minutes: 60, nextAt: 0,
+    });
+  }
+  localStorage.setItem(failureMigrationKey, 'true');
+}
+
+async function executeAppAutomation(job: SavedPrompt, task: () => Promise<string>) {
+  const runId = crypto.randomUUID();
+  const createdAt = Date.now();
+  const log: AutomationLog = {
+    automationId: job.id, repositoryId: appAutomationRepository, runId, createdAt,
+    title: job.title, kind: 'agent', status: 'running', command: job.prompt,
+    stdout: '', stderr: '', response: '', activity: '',
+  };
+  const key = contextKey(job.id, appAutomationRepository);
+  executions.set(key, { id: runId, automationId: job.id, repositoryId: appAutomationRepository, startedAt: createdAt, status: 'running' });
+  publishExecutions();
+  let failed = false;
+  try {
+    await beginAutomationLog(log);
+    change(job.id, {state:'running'});
+    const response = await task();
+    await finishAutomationLog({...log, status:'completed', response});
+    return response;
+  } catch (reason) {
+    failed = true;
+    await finishAutomationLog({...log, status:'error', stderr:String(reason)});
+    throw reason;
+  } finally {
+    executions.delete(key);
+    publishExecutions();
+    change(job.id,{state:failed?'error':'completed',lastAt:Date.now()});
+  }
+}
+
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
  const live=jobs.find(job=>job.id===log.automationId);
- if(!live||!['prompt','shell'].includes(failed.kind||'prompt'))return;
+ if(!live||failed.scope==='app'||!['prompt','shell'].includes(failed.kind||'prompt'))return;
  const revision=automationConfigurationRevision([failed]);
  if(automationConfigurationRevision([live])!==revision)return;
- queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',!!log.retry?.cerberusCorrection,proposal=>applyCerberusCorrection(proposal,true));
+ for(const workflow of jobs.filter(job=>job.scope==='app'&&job.enabled&&job.trigger==='automationFailed'&&job.kind==='prompt')){
+   const ruleRevision=automationConfigurationRevision([workflow]);
+   queueAutomationDiagnosis(log,revision,failed.prompt,failed.kind||'prompt',!!log.retry?.cerberusCorrection,
+     {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required'},
+     ()=>jobs.some(job=>job.id===workflow.id&&job.enabled&&automationConfigurationRevision([job])===ruleRevision),
+     task=>executeAppAutomation(workflow,task),proposal=>applyCerberusCorrection(proposal,true));
+ }
 }
+
+export function resetAppAutomationApproval(){
+ const changed=jobs.filter(job=>job.scope==='app'&&job.approval==='unattended');
+ if(changed.length)publishDefinitions(jobs.map(job=>changed.includes(job)?{...job,approval:'required'}:job),new Set(changed.map(job=>job.id)));
+}
+
 
 export async function applyCerberusCorrection(correction:AutomationCorrection,retry:boolean){
  const {log,revision,replacement}=correction;
@@ -426,7 +491,7 @@ export function installInboxTriage(){
 export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?:string,incoming?:HandoffClaim,ciRun?:GithubCiRun,eventBranch?:string,eventSha?:string,matchedConditions?:Trigger[],retry?:AutomationRetry,manualInputValues?:AutomationInputValues,feedbackInput?:MailRef):Promise<void>{
   const originalMail=retry?.feedback||feedbackInput;
   const mail=originalMail?mailReference(originalMail):undefined;
-  const job=retry?.job||jobs.find(item=>item.id===id);if(!job||job.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
+  const job=retry?.job||jobs.find(item=>item.id===id);if(!job||job.scope==='app'||job.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
   if(!manual&&(!job.enabled||triggerConflict(job,jobs))){if(incoming)await releaseIncomingHandoff(incoming);return;}
   if(!runtimeRepositoryId&&!manual){
     const targets=job.includeFutureRepositories?projectTargets(job,await api.repositories()):explicitProjectIds(job);
@@ -1106,6 +1171,14 @@ export async function recoverAutomationConversations(){
     const summaries=await api.listAutomationLogs(job.id);
     for(const summary of summaries.filter(item=>item.kind==='agent')){
       const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
+      if(job.scope==='app'){
+        if(log.status==='running'&&!currentAutomationRuns().some(run=>run.id===log.runId)){
+          const message='App automation was interrupted. Future triggers remain enabled.';
+          await finishAutomationLog({...log,status:'error',stderr:message});
+          if(!isJobRunning(job.id))change(job.id,{state:'error',lastResult:message});
+        }
+        continue;
+      }
       const profile=log.conversation?.profile||log.retry?.job?.accountsByRepository?.[log.repositoryId]?.profile||job.accountsByRepository?.[log.repositoryId]?.profile||job.profile;
       if(!profile)continue;
       const existing=currentAgentChats().find(chat=>chat.id===log.conversation?.id||chat.id===log.retry?.chatId||chat.automationContext?.runId===log.runId||!!log.conversation?.session&&chat.session?.sessionId===log.conversation.session.sessionId);
@@ -1312,6 +1385,7 @@ async function processHistoryCommands(){
 }
 
 export function startSavedPromptScheduler(){
+  try{migrateFailureAutomation();}catch(error){console.warn('App automation migration:',error);}
   installInboxTriage();
   void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
   // The dashboard remains mounted when the Tauri window is hidden. A crash or

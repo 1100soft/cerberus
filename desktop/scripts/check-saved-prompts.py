@@ -567,6 +567,25 @@ script = r"""
  releaseNewCatalog({repositories:[],warnings:[],failedIdentityIds:[]});await pause();
  staleWarningObserver.disconnect();assert(!window.__staleCredentialWarning,'Stale catalog warnings appeared after reconnect');
  Date.now=originalNow;api.githubRepositories=originalCatalog;api.identities=originalIdentities;api.githubAuthStatus=originalAuthStatus;api.beginGithubOAuth=originalBegin;api.completeGithubOAuth=originalComplete;api.openExternalUrl=originalOpenUrl;
+ window.__automationStage='shared App automation editor';
+ const scopeButton=label=>[...document.querySelectorAll('.automation-scope-controls button')].find(button=>button.textContent===label);
+ [...document.querySelectorAll('aside nav button')].find(button=>button.textContent.includes('Automation')).click();
+ (await wait(()=>scopeButton('App'))).click();await pause();
+ assert(!document.querySelector('.automation-definition-row'),'App filter shows project cards');
+ document.querySelector('.automation-list-header button').click();await wait(()=>document.querySelector('[aria-label="New automation"]'));
+ await choose('Condition','automationFailed');
+ assert(!document.querySelector('.automation-repositories,.automation-branch'),'App editor contains project targeting');
+ const appName=document.querySelector('.automation-dialog [aria-label="Automation name"]');
+ Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(appName,'Fixture app correction');appName.dispatchEvent(new Event('input',{bubbles:true}));
+ enterText(document.querySelector('[aria-label="Prompt to save"]'),'Diagnose the failed action.');await pause();
+ document.querySelector('.automation-dialog footer button:last-child').click();await wait(()=>document.querySelector('[aria-label="Edit Fixture app correction"]'));
+ const appJob=savedPrompts().find(job=>job.title==='Fixture app correction');
+ assert(appJob.scope==='app'&&appJob.trigger==='automationFailed'&&appJob.repositoryIds.length===0,'App workflow was not saved to the shared definitions');
+ document.querySelector('[aria-label="Edit Fixture app correction"]').click();await wait(()=>document.querySelector('[aria-label="Edit automation"]'));
+ assert(document.querySelector('[aria-label="Correction approval"]').textContent.includes('Require approval'),'App approval did not default to required');
+ document.querySelector('[aria-label="Close edit automation"]').click();
+ scopeButton('Project').click();await pause();
+ assert(!document.querySelector('[aria-label="Edit Fixture app correction"]'),'Project filter shows app cards');
  window.__savedPromptCheck={passed:true,shellCalls,calls,selectedCount};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error),stage:window.__automationStage});
 """

@@ -28,6 +28,14 @@ try{
  assert.equal(run([...rows,added])[1].enabled,false);
  const bad=change=>{const a=structuredClone(rows);change(a);assert.throws(()=>run(a));};
  bad(a=>a.push(a[0]));bad(a=>a[0].kind='unknown');bad(a=>a[0].enabled='false');bad(a=>a[0].repositoryIds=['unknown']);bad(a=>a[0].conditions=['manual','commit']);bad(a=>a[0].conditionSets=[['commit','ciFail']]);bad(a=>a[0].conditionSets=[['manual'],['commit']]);bad(a=>a[0].conditions=[]);bad(a=>a[0].minutes=0);bad(a=>a[0].accountsByRepository={});bad(a=>a[0].accountId='unknown');bad(a=>a[0].scriptRuntime={preset:'custom'});bad(a=>a[0].manualInputs=[{name:'x',type:'choice',options:['a','a']}]);bad(a=>a[0].handoffName='../escape');bad(a=>a[0].emitsHandoffs=['../escape']);bad(a=>a[0].commitBranch='bad..branch');
+ const app={...added,id:'app-correction',kind:'prompt',scope:'app',approval:'required',
+   repositoryIds:[],conditions:['automationFailed'],scriptRuntime:undefined};
+ const [savedApp]=run([app]);
+ assert.equal(savedApp.scope,'app');assert.equal(savedApp.trigger,'automationFailed');
+ assert.deepEqual(exported([savedApp])[0].repositoryIds,[]);
+ assert.throws(()=>run([{...app,repositoryIds:['p1']}]),/app workflows do not select projects/);
+ assert.throws(()=>run([{...app,approval:'unattended'}]),/enable unattended mode in the automation editor/);
+ assert.throws(()=>run([{...app,scope:'project',approval:undefined,repositoryIds:['p1']}]),/trigger for the workflow scope/);
  const legacyOutputJob={...job,kind:'shell',emitsHandoffs:['(Review)']};
  const legacyOutputDoc={...current,automations:exported([legacyOutputJob])};
  const declared={kind:'commit'};

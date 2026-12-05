@@ -1,4 +1,3 @@
-import { AppAutomationEditor } from './components/AppAutomationEditor';
 import { CerberusAgentPanel } from './components/CerberusAgentPanel';
 import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
@@ -563,7 +562,7 @@ export function App() {
       {showAutomation && <section className="automation-page" aria-label="Automation"><div className="automation-scope-controls" aria-label="Automation scope">
         <button type="button" aria-pressed={automationScope === 'project'} onClick={() => setAutomationScope('project')}>Project</button>
         <button type="button" aria-pressed={automationScope === 'app'} onClick={() => setAutomationScope('app')}>App</button>
-      </div>{automationScope === 'app' ? <AppAutomationEditor/> : <SavedPromptsPanel graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/>}</section>}
+      </div><SavedPromptsPanel key={automationScope} scope={automationScope} graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
       {showIdentities && <IdentitiesPanel identities={identities} inferredOwner={identityPrompt?.owner} pendingRepositoryId={identityPrompt?.repositoryId} startGithubLogin={startGithubLogin} startExternalLogin={startExternalLogin} onClose={() => { setShowIdentities(false); setIdentityPrompt(undefined); setStartGithubLogin(false); setStartExternalLogin(undefined); }} onChanged={reload} />}
       {menu && <RepositoryContextMenu repository={menu.repository} x={menu.x} y={menu.y} busy={busy === menu.repository.id} onAction={(name) => void contextAction(menu.repository, name)} onClose={() => setMenu(undefined)} />}
       {configRepo && <RepositoryConfigDialog repository={configRepo} identities={identities} catalog={githubReady ? githubRepositories : undefined} onClose={() => setConfigRepo(undefined)} onSave={saveConfig} onRemove={() => removeRepo(configRepo)} />}

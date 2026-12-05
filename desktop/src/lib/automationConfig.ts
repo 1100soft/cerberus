@@ -6,7 +6,7 @@ import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1|2|3;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
-const fields=['architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
+const fields=['scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
@@ -67,14 +67,21 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(typeof row.title!=='string'||!row.title.trim()||typeof row.prompt!=='string'||!row.prompt.trim())fail('title and prompt are required.');
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
  if(!['codex','cursor','copilot','claude'].includes(String(row.provider)))fail('unsupported provider.');
+ const app = row.scope === 'app';
+ if(row.scope!==undefined&&row.scope!=='project'&&!app)fail('unsupported scope.');
+ if(row.approval!==undefined&&(!app||!['required','unattended'].includes(String(row.approval))))fail('invalid app approval policy.');
+ if(row.approval==='unattended'&&!unchanged('approval'))fail('enable unattended mode in the automation editor.');
+ if(app&&(row.kind!=='prompt'||row.includeFutureRepositories||row.runtimeTarget))fail('app correction workflows require an agent action and no project targets.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
  for(const key of ['architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['architectureProjectIds','repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if(!unchanged('repositoryIds')&&(row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
- if(!(row.repositoryIds as string[]).length&&!row.includeFutureRepositories)fail('select projects or include future projects.');
+ if(app&&(row.repositoryIds as string[]).length)fail('app workflows do not select projects.');
+ if(!app&&!(row.repositoryIds as string[]).length&&!row.includeFutureRepositories)fail('select projects or include future projects.');
  const conditionSets=row.conditionSets===undefined?[row.conditions]:row.conditionSets;
  const sets=validConditionSets(conditionSets,unchanged('conditionSets')&&unchanged('conditions'))?conditionSets:fail('invalid condition sets; use AND inside each set and OR between sets. Manual must stand alone.');
+ if(app ? sets.length!==1||sets[0].length!==1||sets[0][0]!=='automationFailed' : sets.flat().includes('automationFailed'))fail('choose a trigger for the workflow scope.');
  for(const key of ['minutes','debounceSeconds','changeThreshold'])if(row[key]!==undefined&&(typeof row[key]!=='number'||!Number.isFinite(row[key])||(row[key] as number)<(key==='minutes'?1:0)))fail(`${key} must be a valid positive number (zero allowed for debounce/threshold).`);
  for(const key of ['architectureProducerId','sessionGroup','commitBranch','handoffName','model','reasoningEffort','feedbackFolder'])if(row[key]!==undefined&&typeof row[key]!=='string')fail(`${key} must be text.`);
  if(row.emailRecipient!==undefined&&(typeof row.emailRecipient!=='string'||!validEmailRecipient(row.emailRecipient)))fail('invalid emailRecipient.');
