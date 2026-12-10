@@ -1,5 +1,5 @@
 import {PageSnapshots} from '../lib/pageSnapshots';
-import { useAutomationRuns } from '../lib/savedPrompts';
+import { useAutomationRuns } from '../lib/automationRuns';
 import { requestTimeout } from '../lib/requestTimeout';
 import { matchesShortcut } from '../lib/shortcuts';
 import { useEffect, useId, useRef, useState } from "react";

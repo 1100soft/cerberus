@@ -1,6 +1,8 @@
 import { memo, useState } from 'react';
 import { FileText, LoaderCircle, RefreshCw, X, Trash2 } from 'lucide-react';
-import { blockedAutomationRuns, canResumeInterruptedAutomation, dismissBlockedAutomation, retryBlockedAutomation, useAutomationRuns, type SavedPrompt } from '../lib/savedPrompts';
+import { blockedAutomationRuns, canResumeInterruptedAutomation, dismissBlockedAutomation, retryBlockedAutomation } from '../lib/savedPrompts';
+import { useAutomationRuns } from '../lib/automationRuns';
+import type { SavedPrompt } from '../lib/automationTypes';
 import { DeleteAutomationRunDialog } from './DeleteAutomationRunDialog';
 import type { AutomationLog } from '../lib/api';
 import type { Repository } from '../types';

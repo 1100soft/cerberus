@@ -1,16 +1,10 @@
 """Exercise workflow configuration validation, applying and zoomed layout in WebKitGTK.
 Requires the existing Vite server on 127.0.0.1:3000.
 """
-import json
 import sys
-import urllib.request
-import gi
+from webkit_fixture import run_fixture
 
-gi.require_version('Gtk', '3.0')
-gi.require_version('WebKit2', '4.1')
-from gi.repository import Gtk, WebKit2, GLib
 
-urllib.request.urlopen('http://127.0.0.1:3000', timeout=5).close()
 script = r"""
 (async()=>{
  const assert=(ok,message)=>{if(!ok)throw Error(message);};
@@ -580,55 +574,5 @@ script = r"""
  window.__savedPromptCheck={passed:true,checks:'Configuration dialog worker validation, Apply during a live run, stale edit rejection, project topology, mailbox availability and stale reads, scoped route evidence, GUI/workflow commit and mail declaration parity and reload, focused chains and route endpoints, internal scrolling, zoom and dropdowns'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
-window=Gtk.OffscreenWindow()
-# Clipboard behavior is mocked before React mounts; never touch the host clipboard.
-manager=WebKit2.UserContentManager()
-manager.add_script(WebKit2.UserScript.new("let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
-view=WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral(), user_content_manager=manager)
-view.set_size_request(*(map(int,sys.argv[1:3]) if len(sys.argv)>2 else (900,620)))
-window.add(view)
-window.show_all()
-exit_code=1
-started=False
-finished=False
 
-def checked(webview,result):
-    global exit_code, finished
-    try:
-        raw=webview.evaluate_javascript_finish(result).to_string()
-        if raw in ('undefined','null'):return
-        value=json.loads(raw)
-        if value is None:return
-        print(json.dumps(value))
-        exit_code=0 if value['passed'] else 1
-        finished=True
-        # Unload React and its timers before tearing down WebKit's JS context.
-        view.load_html('<!doctype html><html></html>',None)
-        GLib.timeout_add(400,lambda:(Gtk.main_quit(),False)[1])
-    except Exception as error:
-        print(str(error),file=sys.stderr)
-        Gtk.main_quit()
-
-def poll():
-    if finished:return False
-    view.evaluate_javascript('JSON.stringify(window.__savedPromptCheck || null)',-1,None,None,None,checked)
-    return True
-
-def loaded(webview,event):
-    global started
-    if event==WebKit2.LoadEvent.FINISHED and not started:
-        started=True
-        view.evaluate_javascript(script+'\nvoid 0;',-1,None,None,None,None)
-        GLib.timeout_add(300,poll)
-
-view.connect('load-changed',loaded)
-view.load_uri('http://127.0.0.1:3000')
-def timeout():
-    def report(webview,result):
-        print('Automation configuration fixture timed out at '+webview.evaluate_javascript_finish(result).to_string(),file=sys.stderr)
-        Gtk.main_quit()
-    view.evaluate_javascript('window.__automationConfigStage || "startup"',-1,None,None,None,report)
-    return False
-GLib.timeout_add_seconds(55,timeout)
-Gtk.main()
-sys.exit(exit_code)
+sys.exit(run_fixture(script, timeout=55, ephemeral=True, timeout_stage='window.__automationConfigStage || "startup"'))

@@ -1,16 +1,23 @@
-import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type Approval, type AutomationCorrection } from './cerberusAgent';
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, type DeclaredOutput } from './automationDefinition';
+import { contextKey, currentAutomationRuns, hasAutomationRun, isAutomationContextRunning, isJobRunning, removeAutomationRun, setAutomationRun } from './automationRuns';
+export { currentAutomationRuns, isAutomationContextRunning, useAutomationRuns } from './automationRuns';
+import { pollAutomationCi as readAutomationCi, pollGithubEvents as readGithubEvents } from './automationHostedPolling';
+import { commitRefs, observeAutomationCommit, seedAutomationCommitHeads, type CommitSnapshot } from './automationCommitIntake';
+import { interruptedMessage, recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail } from './automationCheckpointRecovery';
+import { processHistoryCommands } from './automationHistoryRequests';
+import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
+import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
+export { savedPrompts, subscribeSavedPrompts } from './automationStore';
+import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
+import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
 import {resolveFeedbackFolder,mailboxScopeKey} from './feedbackFolders';
 import {feedback,mailKey,mailReference,type MailRef} from './feedback';
-import { resolveScriptRuntime } from './scriptRuntime';
-import type { ScriptRuntime } from './scriptRuntime';
+import { resolveScriptRuntime, type ScriptRuntime } from './scriptRuntime';
 import { createsLocalCommit } from './commitEvents';
-import { ciAccessNotice } from './ciAccessNotice';
 import { startAutomationMaintenance } from './automationMaintenance';
-import { resolveInputValues, inputEnvironment, type AutomationInput, type AutomationInputValues } from './automationInputs';
+import { resolveInputValues, inputEnvironment, type AutomationInputValues } from './automationInputs';
 import { conversationFromLog } from './conversationRecovery';
 import { beginAutomationLog, updateAutomationLog, checkpointAutomationLog, finishAutomationLog, currentAutomationLogs, deleteSavedAutomationLog, saveDismissedAutomationLog, notifyAutomationLogViews } from './automationLogs';
 import { api, inTauri, type GithubCiRun, type GithubRepositoryEvent, type AutomationLog } from './api';
@@ -19,22 +26,17 @@ import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 import { addAutomationNotice, currentAutomationNotices } from './automationNotifications';
 import type { Provider } from './conversationCache';
-import { getAgentChat, currentAgentChats, initializeAgentChats, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, type AgentProfile } from './agentChats';
-import { automationConfigurationRevision, exportAutomationDefinitions, mergeValidatedAutomationRuntime, prepareSubmittedWorkflowUpdate, workflowDiff } from './automationConfig';
-import {validateWorkflowProposal} from './automationConfigValidation';
+import { getAgentChat, currentAgentChats, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat } from './agentChats';
+import { automationConfigurationRevision, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
 import {architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { resolveAutomationRunAccount } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
-import { supportsHostedAutomation } from './repositories';
 import { repositoryHistoryWorking } from './conversationCache';
 import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
 import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 
-export type Trigger = 'automationFailed' | 'feedback' | 'manual' | 'interval' | 'afterIdle' | 'fileChange' | 'changeCount' | 'commit' | 'ciPass' | 'ciFail' | 'handoff' | 'idleTime' | 'push' | 'pullRequest';
-export type GitAction = 'fetch'|'pull'|'push'|'stage'|'unstage'|'commit';
-export type AutomationDraft = {repositoryId:string;provider?:Provider;threadId?:string;prompt:string;title?:string};
-export type SavedPrompt = {scope?:'app'|'project';approval?:Approval;resumeInterrupted?:boolean;reuseSession?:boolean;sessionGroup?:string;architectureRole?:'maintain'|'review'|'repair';architectureReview?:boolean;architectureProjectIds?:string[];architectureProducerId?:string;architecturePaths?:string[];commitContent?:'ordinary'|'architecture'|'architectureInvalid';emailRecipient?:string;emailPriority?:number;inboxBatch?:boolean;requiresMailbox?:boolean;feedbackPath?:string[];feedbackFolder?:string;feedbackSince?:number;scriptRuntime?:ScriptRuntime;manualInputs?:AutomationInput[];id:string;repositoryId:string;repositoryIds?:string[];repositoryLabels?:Record<string,string>;includeFutureRepositories?:boolean;runtimeTarget?:boolean;accountsByRepository?:Record<string,{profile:AgentProfile;route:'profile'|'identity'}>;provider:Provider;threadId:string;title:string;prompt:string;trigger:Trigger;conditions?:Trigger[];conditionSets?:Trigger[][];model?:string;reasoningEffort?:string;minutes:number;debounceSeconds?:number;changeThreshold?:number;commitBranch?:string;commitAllExcept?:boolean;ciSince?:number;handoffName?:string;handoffVariables?:string[];emitsHandoffs?:string[];declaredOutputs?:DeclaredOutput[];enabled:boolean;nextAt:number;editor:'cursor'|'vscode';kind?:'prompt'|'git'|'shell'|'notification';gitAction?:GitAction;target?:'existing'|'new';profile?:AgentProfile;route?:'profile'|'identity';mode?:'analyze'|'edit';handoffOnly?:boolean;lastAt?:number;lastResult?:string;errorUnread?:boolean;state?:'running'|'accepted'|'completed'|'error';sawWorking?:boolean};
-export type AutomationRetry={cerberusCorrection?:boolean;interrupted?:boolean;autoResumeAttempted?:boolean;feedback?:MailRef;inputValues?:AutomationInputValues;job:SavedPrompt;manual?:boolean;incoming?:HandoffClaim;ciRun?:GithubCiRun;eventBranch?:string;eventSha?:string;matchedConditions?:Trigger[];chatId?:string};
+import type { Trigger, SavedPrompt, AutomationRetry, HandoffClaim, AutomationRunContext } from './automationTypes';
+export type { Trigger, GitAction, AutomationDraft, SavedPrompt, AutomationRetry, HandoffClaim, AutomationRunContext } from './automationTypes';
 const blockedRuns=new Map<string,AutomationLog>();
 const retryingRuns=new Set<string>();
 const expiredRuns=new Set<string>();
@@ -44,14 +46,14 @@ export function blockedAutomationRuns(id:string){return [...blockedRuns.values()
 export async function dismissBlockedAutomation(log:AutomationLog){
   if(currentAutomationRuns().some(run=>run.id===log.runId)||retryingRuns.has(retryKey(log)))throw new Error('Wait for this run to finish.');
   const dismissed={...log,dismissed:true};blockedGeneration++;
-  await saveDismissedAutomationLog(dismissed);blockedRuns.set(retryKey(log),dismissed);for(const listener of listeners)listener();
+  await saveDismissedAutomationLog(dismissed);blockedRuns.set(retryKey(log),dismissed);notifyAutomationSubscribers();
 }
 function runDeletionProtected(log:AutomationLog){return log.status==='running'||currentAutomationRuns().some(run=>run.id===log.runId)||retryingRuns.has(retryKey(log))||currentAgentChats().some(chat=>chat.running&&(chat.id===log.retry?.chatId||chat.automationContext?.runId===log.runId));}
 export async function deleteAutomationRun(log:AutomationLog,cleanup=true,notify=true){
   if(runDeletionProtected(log))throw new Error('Wait for this run to finish.');
   blockedGeneration++;await deleteSavedAutomationLog(log,notify);blockedRuns.delete(retryKey(log));expiredRuns.delete(retryKey(log));
   const chatId=log.retry?.chatId||log.conversation?.id;if(chatId&&getAgentChat(chatId))updateAgentChat(chatId,{automationRetry:false,retryable:false});
-  if(notify)for(const listener of listeners)listener();
+  if(notify)notifyAutomationSubscribers();
   if(cleanup)await cleanupRetainedAutomationCheckouts().catch(error=>console.warn('Retained checkout cleanup:',error));
 }
 export async function deleteAllAutomationRuns(automationId:string){
@@ -64,7 +66,7 @@ export async function deleteAllAutomationRuns(automationId:string){
       await deleteAutomationRun(log,false,false);deleted++;
     }catch(error){errors.push(`${summary.runId}: ${String(error)}`);}
   }
-  notifyAutomationLogViews(automationId);for(const listener of listeners)listener();
+  notifyAutomationLogViews(automationId);notifyAutomationSubscribers();
   await cleanupRetainedAutomationCheckouts().catch(error=>console.warn('Retained checkout cleanup:',error));
   if(errors.length)throw new Error(`Deleted ${deleted} saved runs; kept ${kept} active runs. Some logs could not be deleted: ${errors.join('; ')}`);
   return {deleted,kept};
@@ -108,9 +110,8 @@ export async function refreshBlockedAutomations(){
       if(log.retry&&generation===blockedGeneration&&!retryingRuns.has(retryKey(log))){if(!log.retry.job)log.retry.job={...job,prompt:log.command};blockedRuns.set(retryKey(log),log);}
     }
   }catch(error){console.warn('Could not load blocked automation runs:',error);}}
-  for(const listener of listeners)listener();
+  notifyAutomationSubscribers();
 }
-const interruptedMessage='Interrupted before completion was recorded. Retry this run to resume its saved conversation and input.';
 export function isInterruptedAutomation(log: Pick<AutomationLog,'retry'|'stderr'>){
   return !!log.retry?.interrupted||log.stderr===interruptedMessage;
 }
@@ -150,43 +151,13 @@ export async function retryBlockedAutomation(log:AutomationLog,automatic=false,c
     }
     await api.writeAutomationLog({...log,retry:undefined});
     blockedRuns.delete(key);
-    for(const listener of listeners)listener();
+    notifyAutomationSubscribers();
   }finally{retryingRuns.delete(key);}
 }
-const key='gitcerberus.savedPrompts.v1';
-const executionKeyFor=(id:string)=>`gitcerberus.savedPromptExecution.v1:${id}`;
-const executionFields=['nextAt','lastAt','lastResult','state','errorUnread','sawWorking','feedbackSince','ciSince'] as const;
-type ExecutionUpdate=Partial<Pick<SavedPrompt, typeof executionFields[number]>>;
-let definitionWrite:string|undefined;
-const listeners=new Set<()=>void>();
-export type AutomationRunContext={feedback?:MailRef;id:string;automationId:string;repositoryId:string;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;startedAt:number;status:'preparing'|'running'};
-const executions=new Map<string,AutomationRunContext>();
-let executionSnapshot:AutomationRunContext[]=[];
-const executionListeners=new Set<()=>void>();
 const executionFailures=new Set<string>();
-const contextKey=(id:string,repositoryId:string,branch?:string,sha?:string,handoff?:HandoffClaim,mail?:MailRef)=>JSON.stringify([id,repositoryId,branch||'',sha||'',handoff?.name||'',handoff?.id||'',mail?mailKey(mail):'']);
-export function currentAutomationRuns(){return executionSnapshot;}
-export function useAutomationRuns(){return useSyncExternalStore(listener=>{executionListeners.add(listener);return()=>{executionListeners.delete(listener);};},currentAutomationRuns);}
-function publishExecutions(){executionSnapshot=[...executions.values()];for(const listener of executionListeners)listener();}
-function isJobRunning(id:string){return executionSnapshot.some(run=>run.automationId===id);}
-export function isAutomationContextRunning(id:string,repositoryId:string,branch?:string,sha?:string,handoff?:HandoffClaim,mail?:MailRef){return executions.has(contextKey(id,repositoryId,branch,sha,handoff,mail));}
 const pendingChanges=new Map<string,{changedAt:number}>();
 const debounceTimers=new Map<string,number>();
 const lastTriggeredCounts=new Map<string,{head:string;count:number}>();
-const commitHeads=new Map<string,Map<string,string>>();
-const commitCheckpointKey=(repositoryId:string)=>`gitcerberus.commitCheckpoint.v1:${repositoryId}`;
-function savedCommitHeads(repositoryId:string){
-  try{
-    const entries=JSON.parse(localStorage.getItem(commitCheckpointKey(repositoryId))||'null');
-    if(Array.isArray(entries)&&entries.every(entry=>Array.isArray(entry)&&entry.length===2&&entry.every(value=>typeof value==='string')))return new Map<string,string>(entries);
-  }catch(error){console.warn('Could not read commit checkpoint:',error);}
-}
-function rememberCommitHeads(repositoryId:string,heads:Map<string,string>){
-  commitHeads.set(repositoryId,heads);
-  try{localStorage.setItem(commitCheckpointKey(repositoryId),JSON.stringify([...heads]));}
-  catch(error){console.warn('Could not save commit checkpoint:',error);}
-}
-const commitChecks=new Map<string,Promise<void>>();
 const pendingCommits=new Map<string,{branch:string;sha:string}[]>();
 const pendingCi=new Map<string,{jobId:string;repositoryId:string;run:GithubCiRun}>();
 type ConditionEvent={commitChange?:ReviewedCommitChange;feedback?:MailRef;at:number;branch?:string;sha?:string;ciRun?:GithubCiRun};
@@ -194,7 +165,6 @@ type PendingConditions={jobId:string;repositoryId:string;setIndex:number;events:
 const pendingConditionEvents=new Map<string,PendingConditions>();
 const githubEventKey='gitcerberus.automationGithubEvents.v1';
 const githubEventSeen:Record<string,string[]>=(()=>{try{return JSON.parse(localStorage.getItem(githubEventKey)||'{}');}catch{return {};}})();
-let checkingGithubEvents=false;
 function composite(job:SavedPrompt){const conditions=automationConditions(job);return !!job.reuseSession||!!job.commitContent||conditions.includes('feedback')||conditions.includes('handoff')||triggerCompetitors(job,jobs).length>0||!!job.conditionSets?.length||!!job.conditions?.length&&(conditions.length>1||conditions.some(condition=>condition==='fileChange'||condition==='changeCount'||condition==='idleTime'||condition==='push'||condition==='pullRequest'));}
 function scopedTo(job:SavedPrompt,repositoryId:string){return targetsProject(job,repositoryId,id=>watchedRepositoryIds.has(id)||!inTauri());}
 function commitContentMatches(job:SavedPrompt,change?:ReviewedCommitChange){
@@ -232,7 +202,6 @@ function queueConditionEvent(job:SavedPrompt,repositoryId:string,condition:Trigg
 const ciHandledKey='gitcerberus.automationCiHandled.v1';
 function readCiHandled():Record<string,string[]>{try{const value=JSON.parse(localStorage.getItem(ciHandledKey)||'{}');return value&&typeof value==='object'&&!Array.isArray(value)?Object.fromEntries(Object.entries(value).filter((entry):entry is [string,string[]]=>Array.isArray(entry[1])&&entry[1].every(item=>typeof item==='string'))):{};}catch{return {};}}
 const ciHandled=readCiHandled();
-let checkingCi=false;
 function ciRunKey(run:GithubCiRun){return `${run.id}:${run.runAttempt||1}`;}
 function matchesCiConclusion(trigger:Trigger,conclusion:string|null|undefined){return trigger==='ciPass'?conclusion==='success':trigger==='ciFail'&&(conclusion==='failure'||conclusion==='timed_out'||conclusion==='startup_failure');}
 function ciCompletedSince(run:GithubCiRun,since=0){const updated=Date.parse(run.updatedAt);return Number.isFinite(updated)&&updated>=Math.floor(since/1000)*1000;}
@@ -242,7 +211,6 @@ function markCiHandled(jobId:string,repositoryId:string,run:GithubCiRun){
   localStorage.setItem(ciHandledKey,JSON.stringify(next));
   Object.assign(ciHandled,next);
 }
-export type HandoffClaim={id:string;path:string;name:string;repositoryId:string;retained?:boolean};
 export function matchesCommitBranch(branch:string,patterns:string,allExcept=false){const matched=commitBranchPatterns(patterns).some(pattern=>new RegExp(`^${pattern.split('*').map(part=>part.replace(/[|\\{}()[\]\^$+?.]/g,'\\$&')).join('.*')}$`).test(branch));return allExcept?!matched:matched;}
 export function knownBranchSets(saved:SavedPrompt[],exceptId?:string){return [...new Set(saved.filter(job=>job.id!==exceptId).filter(job=>job.trigger!=='manual'&&!!job.commitBranch?.trim()&&validCommitBranchPatterns(job.commitBranch.trim())).map(job=>`${job.commitAllExcept?'All except: ':''}${job.commitBranch!.trim()}`))].sort((a,b)=>a.localeCompare(b));}
 export function automationPromptWithHandoffs(prompt:string,incoming?:HandoffClaim,outgoing:Record<string,string>={},conditionalNames:string[]=[],continuing=false){
@@ -262,52 +230,20 @@ function setRepositoryWorking(repositoryId:string,jobId:string,working:boolean){
 export function useAutomationWorking(repositoryId:string){return useSyncExternalStore(listener=>{workingListeners.add(listener);return()=>{workingListeners.delete(listener);};},()=>!!workingRepositories.get(repositoryId)?.size);}
 let watchedRepositoryIds=new Set<string>();
 let lastHandoffCleanupAt=0;
-let jobs:SavedPrompt[]=read();
 let checking=false;
 let recheck=false;
 
-function read():SavedPrompt[] {
-  try {
-    const data=JSON.parse(localStorage.getItem(key)||'[]');
-    if(!Array.isArray(data))return [];
-    const definitions=data.filter(item=>item&&typeof item.id==='string'&&typeof item.prompt==='string'&&typeof item.threadId==='string');
-    definitionWrite=definitions[0]?.definitionWrite;
-    return definitions.map(({definitionWrite: marker,...definition})=>{
-      let job=definition as SavedPrompt;
-      try {
-        const execution=JSON.parse(localStorage.getItem(executionKeyFor(job.id))||'null');
-        if(execution&&execution.definitionWrite===marker&&execution.fields){
-          job={...job,...Object.fromEntries(executionFields.filter(field=>Object.hasOwn(execution.fields,field)).map(field=>[field,execution.fields[field]]))};
-        }
-      }catch{/* Keep the last complete definition snapshot. */}
-      if(job.kind==='shell'&&!job.scriptRuntime)job={...job,scriptRuntime:{preset:'bash'}};
-      if(job.kind==='git'||job.kind==='shell'||job.kind==='notification'||job.target==='new')return job;
-      return {...job,state:'error',lastResult:'Existing-conversation delivery was retired. Create a new in-app automation from this prompt.'};
-    });
-  }catch{return [];}
-}
-function writeSavedState(storageKey:string,value:unknown){
-  const serialized=JSON.stringify(value);
-  localStorage.setItem(storageKey,serialized);
-  if(localStorage.getItem(storageKey)!==serialized)throw new Error('Automation could not be saved on this device.');
-}
 function publishDefinitions(next:SavedPrompt[],changed:ReadonlySet<string>=new Set(),removed:SavedPrompt[]=[]){
-  const marker=crypto.randomUUID();
-  writeSavedState(key,next.map(job=>({...job,definitionWrite:marker})));
-  definitionWrite=marker;
-  jobs=next;
-  invalidatePendingDefinitions(changed);
-  if(removed.length){
+  publishAutomationDefinitions(next,()=>{
+    invalidatePendingDefinitions(changed);
+    if(!removed.length)return;
     for(const job of removed){
       for(const handledKey of Object.keys(ciHandled))if(handledKey.startsWith(`${job.id}:`))delete ciHandled[handledKey];
-      try{localStorage.removeItem(executionKeyFor(job.id));}catch{/* Obsolete markers are ignored on reload. */}
+      forgetAutomationExecution(job.id);
     }
     try{localStorage.setItem(ciHandledKey,JSON.stringify(ciHandled));}catch{/* Removed workflows cannot run again. */}
-  }
-  for(const listener of listeners)listener();
+  });
 }
-export function subscribeSavedPrompts(listener:()=>void){listeners.add(listener);return()=>{listeners.delete(listener);};}
-export function savedPrompts(){return jobs;}
 export function disableAutomation(id:string){
  if(jobs.some(job=>job.id===id&&job.enabled))
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
@@ -479,13 +415,7 @@ function change(id:string,update:ExecutionUpdate,recordFailure=true){
  const failed=recordFailure&&update.state==='error';
  if(failed)update={...update,errorUnread:true};
  if(update.state&&update.state!=='running'&&isJobRunning(id))update={...update,state:'running'};
- const job={...jobs[index],...update};
- const fields=Object.fromEntries(executionFields.map(field=>[field,job[field]]));
- writeSavedState(executionKeyFor(id),{definitionWrite,fields});
- if(failed)executionFailures.add(id);
- jobs=jobs.slice();
- jobs[index]=job;
- for(const listener of listeners)listener();
+ updateAutomationExecution(id,update,()=>{if(failed)executionFailures.add(id);});
 }
 async function repositoryAgentBusy(repositoryId:string){
   if(latestAgentChat(repositoryId)?.running)return true;
@@ -577,10 +507,10 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     try{const messages=await collectInboxReferences(project);for(const message of messages){if(!jobs.some(item=>item.id===id&&(!job.enabled||item.enabled)))break;if(currentAutomationRuns().some(run=>run.repositoryId===project&&run.feedback&&mailKey(run.feedback)===mailKey(message)))continue;const started=Date.now();await runSavedPrompt(id,true,project,undefined,undefined,undefined,undefined,['manual'],undefined,manualInputValues,message);if(currentAutomationLogs(id).some(log=>log.repositoryId===project&&log.feedback&&mailKey(log.feedback)===mailKey(message)&&log.createdAt>=started&&log.status==='error'))throw Error('Inbox triage paused after a blocked message. Open its log and retry that message before rerunning the batch.');}if(!messages.length)addAutomationNotice({automationId:id,repositoryId:project,title:'Inbox is empty',message:'No emails to triage.',status:'message'});}finally{inboxBatches.delete(key);}return;
   }
   const executionKey=appContext?JSON.stringify([id,'automationFailed',appContext.failure.automationId,appContext.failure.repositoryId,appContext.failure.runId]):contextKey(id,runtimeRepositoryId||'',eventBranch||ciRun?.headBranch||undefined,eventSha||ciRun?.headSha,incoming,mail);
-  if(executions.has(executionKey)){if(appContext)throw Error('This failure is already being processed.');if(incoming)await releaseIncomingHandoff(incoming);return;}
+  if(hasAutomationRun(executionKey)){if(appContext)throw Error('This failure is already being processed.');if(incoming)await releaseIncomingHandoff(incoming);return;}
   if(!isJobRunning(id))executionFailures.delete(id);
   const execution:AutomationRunContext={feedback:mail,id:crypto.randomUUID(),automationId:id,repositoryId:appContext?appAutomationRepository:runtimeRepositoryId||job.repositoryId,branch:eventBranch||ciRun?.headBranch||undefined,commitSha:eventSha||ciRun?.headSha,handoffName:incoming?.name,handoffId:incoming?.id,startedAt:Date.now(),status:'preparing'};
-  executions.set(executionKey,execution);publishExecutions();
+  setAutomationRun(executionKey,execution);
   let incomingStarted=false,executionFailed=false;
   let appError='';
   let currentLog:AutomationLog|undefined;
@@ -613,7 +543,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       const repositoryLabel=appContext?'Cerberus':job.repositoryLabels?.[repositoryId]||repositories.find(item=>item.id===repositoryId)?.displayName||repositoryId;
       if(!appContext)setRepositoryWorking(repositoryId,execution.id,true);
       const runId=execution.id,createdAt=execution.startedAt;
-      executions.set(executionKey,{...execution,status:'running'});publishExecutions();
+      setAutomationRun(executionKey,{...execution,status:'running'});
       const log:AutomationLog={feedback:mail,commitTriggered:!!eventSha&&(matchedConditions||automationConditions(job)).includes('commit'),title:job.title,emittedHandoffs:[],inputValues,automationId:id,repositoryId,runId,createdAt,branch:execution.branch,commitSha:execution.commitSha,handoffName:execution.handoffName,handoffId:execution.handoffId,kind:job.kind==='shell'?'shell' as const:job.kind==='git'?'git' as const:job.kind==='notification'?'notification' as const:'agent' as const,status:'running' as const,command:job.prompt,stdout:'',stderr:'',response:'',activity:''};
       if(job.kind==='notification'&&(job.emitsHandoffs||[]).some(value=>!emittedHandoff(value).conditional))log.activity='Notification handoff emission pending.';
       currentLog=log;
@@ -822,7 +752,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     addAutomationNotice({automationId:id,repositoryId:failedLog.repositoryId,runId:failedLog.runId,title:`${job.title} failed`,message:String(error),status:'failed'});
     try{change(id,{state:'error',lastResult:String(error),lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});}catch{window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}
   }
-  finally{if(incoming)try{if(incomingStarted||incoming.retained||executionFailed)await api.finishHandoff(incoming.repositoryId,incoming.name,incoming.id);else await api.releaseHandoff(incoming.repositoryId,incoming.name,incoming.id);}catch(error){console.warn('Could not finish handoff:',error);}executions.delete(executionKey);publishExecutions();for(const [repositoryId,active] of workingRepositories)if(active.has(execution.id))setRepositoryWorking(repositoryId,execution.id,false);if(!isJobRunning(id))try{change(id,{state:executionFailures.has(id)?'error':'completed'},false);}catch(error){window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}if(job.kind==='shell')endAutomationOutput(execution.id);}
+  finally{if(incoming)try{if(incomingStarted||incoming.retained||executionFailed)await api.finishHandoff(incoming.repositoryId,incoming.name,incoming.id);else await api.releaseHandoff(incoming.repositoryId,incoming.name,incoming.id);}catch(error){console.warn('Could not finish handoff:',error);}removeAutomationRun(executionKey);for(const [repositoryId,active] of workingRepositories)if(active.has(execution.id))setRepositoryWorking(repositoryId,execution.id,false);if(!isJobRunning(id))try{change(id,{state:executionFailures.has(id)?'error':'completed'},false);}catch(error){window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}if(job.kind==='shell')endAutomationOutput(execution.id);}
   for(const log of correctionCandidates)diagnoseFailedAutomation(log,job);
   if(appError)throw Error(appError);
 }
@@ -1067,69 +997,8 @@ export function recordAutomationGithubEvents(repositoryId:string,events:GithubRe
   githubEventSeen[repositoryId]=[...seen].slice(-200);
   try{localStorage.setItem(githubEventKey,JSON.stringify(githubEventSeen));}catch(error){console.warn('Could not remember repository events:',error);}
 }
-async function pollGithubEvents(){
-  if(checkingGithubEvents||!jobs.some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')))return;
-  checkingGithubEvents=true;
-  try{
-    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo));
-    for(const repo of repositories){
-      if(!jobs.some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')&&scopedTo(job,repo.id)))continue;
-      try{recordAutomationGithubEvents(repo.id,await api.githubRepositoryEvents(repo.id));}
-      catch(error){console.warn(`Repository events for ${repo.displayName}:`,error);}
-    }
-  }catch(error){console.warn('Could not list projects for repository events:',error);}
-  finally{checkingGithubEvents=false;}
-}
-type CiPollFailure={kind:string;message:string;retryAfterSeconds?:number|null};
-type CiPollHealth={failures:number;retryAt:number;error:CiPollFailure;notified:boolean};
-const ciPollHealth=new Map<string,CiPollHealth>();
-let ciOutageNotified=false;
-function ciFailure(error:unknown):CiPollFailure{
-  if(error&&typeof error==='object'&&'kind' in error&&'message' in error)return error as CiPollFailure;
-  return {kind:'transport',message:String(error)};
-}
-function transientCiError(error:CiPollFailure){return !['authentication','access','configuration'].includes(error.kind);}
-export async function pollAutomationCi(now?:number){
-  const pollTime=()=>now??Date.now();
-  if(checkingCi)return;
-  const ciJobs=jobs.filter(job=>job.enabled&&automationConditions(job).some(condition=>condition==='ciPass'||condition==='ciFail'));
-  if(!ciJobs.length){ciPollHealth.clear();ciOutageNotified=false;return;}
-  checkingCi=true;
-  try{
-    const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo)&&ciJobs.some(job=>job.includeFutureRepositories||explicitProjectIds(job).includes(repo.id)));
-    const ids=new Set(repositories.map(repo=>repo.id));
-    for(const id of ciPollHealth.keys())if(!ids.has(id))ciPollHealth.delete(id);
-    // A slow or inaccessible repository must not block checks for every other repository.
-    let nextRepository=0;
-    await Promise.allSettled(Array.from({length:Math.min(4,repositories.length)},async()=>{
-      while(nextRepository<repositories.length){
-        const repo=repositories[nextRepository++];
-        const previous=ciPollHealth.get(repo.id);if(previous&&pollTime()<previous.retryAt)continue;
-        try{recordAutomationCiRuns(repo.id,await api.githubCiRuns(repo.id));ciPollHealth.delete(repo.id);}
-        catch(error){
-          const failure=ciFailure(error),failures=(previous?.failures||0)+1;
-          const backoff=Math.min(900,60*2**Math.min(failures-1,4));
-          const retryDelay=Math.max(backoff,Number.isFinite(failure.retryAfterSeconds)?Math.max(0,failure.retryAfterSeconds!):0);
-          ciPollHealth.set(repo.id,{failures,retryAt:pollTime()+retryDelay*1000,error:failure,notified:previous?.error.kind===failure.kind&&previous.notified||false});
-          console.warn(`CI checks for ${repo.displayName} will retry:`,failure.message);
-        }
-      }
-    }));
-    const outages=repositories.filter(repo=>{const health=ciPollHealth.get(repo.id);return health&&transientCiError(health.error);});
-    if(!outages.length)ciOutageNotified=false;
-    const persistent=outages.filter(repo=>ciPollHealth.get(repo.id)!.failures>=3);
-    if(persistent.length&&!ciOutageNotified){
-      ciOutageNotified=true;
-      addAutomationNotice({automationId:'ci-monitor',title:'CI checks delayed',message:`CI monitoring is delayed for ${persistent.map(repo=>repo.displayName).join(', ')}. This is a monitoring problem, not a failed workflow. Checks retry automatically. ${ciPollHealth.get(persistent[0].id)!.error.message}`,status:'message'});
-    }
-    const denied=repositories.filter(repo=>{const health=ciPollHealth.get(repo.id);return health&&!transientCiError(health.error)&&!health.notified;});
-    if(denied.length){
-      for(const repo of denied)ciPollHealth.get(repo.id)!.notified=true;
-      addAutomationNotice({automationId:'ci-monitor',...ciAccessNotice(denied.map(repo=>({repository:repo.displayName,provider:repo.identity?.azureOrganization?'Azure DevOps':'GitHub',message:ciPollHealth.get(repo.id)!.error.message}))),status:'message'});
-    }
-  }catch(error){console.warn('Could not list projects for CI monitoring:',error);}
-  finally{checkingCi=false;}
-}
+const pollGithubEvents=()=>readGithubEvents(scopedTo,recordAutomationGithubEvents);
+export const pollAutomationCi=(now?:number)=>readAutomationCi(recordAutomationCiRuns,now);
 function changeCountJobs(repositoryId:string){return jobs.filter(item=>item.enabled&&composite(item)&&automationConditions(item).includes('changeCount')&&scopedTo(item,repositoryId));}
 const changeCountReads=coalescedRefresh(repositoryId=>api.repositoryChangeSummary(repositoryId),(repositoryId,summary,at)=>{
   for(const job of changeCountJobs(repositoryId)){
@@ -1151,8 +1020,6 @@ export function recordAutomationFileChange(repositoryId:string,occurredAt=Date.n
     debounceTimers.set(key,window.setTimeout(()=>void tick(),Math.max(30,job.debounceSeconds||300)*1000));
   }
 }
-type CommitSnapshot=Awaited<ReturnType<typeof api.repositoryCommitState>>;
-function commitRefs(state:CommitSnapshot){return state.refs??[{key:'HEAD',...state}];}
 async function routeLocalCommit(repositoryId:string,ref:ReturnType<typeof commitRefs>[number]){
   const commitChange=jobs.some(job=>job.enabled&&job.commitContent&&scopedTo(job,repositoryId))
     ?await api.inspectAutomationCommit(repositoryId,ref.head).catch(error=>{console.warn('Commit classification:',error);return undefined;})
@@ -1181,99 +1048,30 @@ async function routeLocalCommit(repositoryId:string,ref:ReturnType<typeof commit
     pendingCommits.set(key,queue);
   }
 }
-export async function recordAutomationCommit(repositoryId:string,state?:CommitSnapshot){
-  const previousCheck=commitChecks.get(repositoryId)||Promise.resolve();
-  const check=previousCheck.catch(()=>{}).then(async()=>{
-    const current=state||await api.repositoryCommitState(repositoryId);
-    const refs=commitRefs(current),previous=commitHeads.get(repositoryId)||savedCommitHeads(repositoryId);
-    const heads=new Map(refs.map(ref=>[ref.key,ref.head]));
-    if(!previous){rememberCommitHeads(repositoryId,heads);return;}
-    if(heads.size===previous.size&&[...heads].every(([key,head])=>previous.get(key)===head)){
-      commitHeads.set(repositoryId,previous);
-      return;
-    }
-    for(const ref of refs){
-      if(previous.get(ref.key)===ref.head||!ref.head||!createsLocalCommit(ref.reflog))continue;
-      await routeLocalCommit(repositoryId,ref);
-    }
-    rememberCommitHeads(repositoryId,heads);
-    void tick();
-  });
-  commitChecks.set(repositoryId,check);
-  try{await check;}finally{if(commitChecks.get(repositoryId)===check)commitChecks.delete(repositoryId);}
+export function recordAutomationCommit(repositoryId:string,state?:CommitSnapshot){
+  return observeAutomationCommit(repositoryId,state,routeLocalCommit,()=>void tick());
 }
 async function syncFileWatchers(){
   if(!inTauri())return;
   const repositories=await api.repositories();
   const ids=repositories.filter(repo=>repo.localPresent!==false&&repo.localPath).map(repo=>repo.id);
   watchedRepositoryIds=new Set(ids);
-  const fresh=ids.filter(id=>!commitHeads.has(id));
-  if(fresh.length){
-    const recovering=fresh.filter(id=>savedCommitHeads(id));
-    const states=await api.repositoryCommitStatesBatch(fresh.filter(id=>!recovering.includes(id)));
-    await Promise.allSettled([
-      ...recovering.map(id=>recordAutomationCommit(id)),
-      ...Object.entries(states).filter(([id])=>!commitHeads.has(id)).map(([id,state])=>recordAutomationCommit(id,state)),
-    ]);
-  }
-  for(const id of commitHeads.keys())if(!watchedRepositoryIds.has(id))commitHeads.delete(id);
+  const fresh=await seedAutomationCommitHeads(ids,recordAutomationCommit,id=>watchedRepositoryIds.has(id));
   const errors=await api.watchAutomationRepositories(ids);
   await Promise.allSettled(ids.filter(id=>!fresh.includes(id)).map(id=>recordAutomationCommit(id)));
   if(errors.length)console.warn('Automation file watchers:',errors.join('; '));
   if(Date.now()-lastHandoffCleanupAt>30*60_000){lastHandoffCleanupAt=Date.now();void startAutomationMaintenance(()=>api.cleanupStaleHandoffs(ids).then(()=>refreshBlockedAutomations()),cleanupRetainedAutomationCheckouts,error=>console.warn('Handoff/checkout cleanup:',error));}
 }
-export async function recoverNotificationAutomations(){
-  for(const job of jobs.filter(item=>item.scope!=='app'&&item.kind==='notification'))try{
-    const summaries=await api.listAutomationLogs(job.id);
-    let interruptedRun=false;
-    for(const summary of summaries.filter(item=>item.kind==='notification'&&item.status==='running')){
-      if(currentAutomationRuns().some(run=>run.id===summary.runId))continue;
-      const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
-      // Recheck after the read: recovery must never finalize an active execution.
-      if(currentAutomationRuns().some(run=>run.id===log.runId)||log.status!=='running')continue;
-      const delivered=currentAutomationNotices().some(notice=>notice.automationId===job.id&&notice.repositoryId===log.repositoryId&&notice.runId===log.runId&&notice.status==='message');
-      const confirmed=delivered&&!log.activity;
-      const recovered:AutomationLog={...log,status:confirmed?'completed':'error',response:delivered?log.command:log.response,stderr:confirmed?log.stderr:'The app restarted before notification completion was recorded. Delivery or handoff emission could not be confirmed. Future triggers remain enabled; this run was not replayed.',retry:undefined};
-      await finishAutomationLog(recovered);
-      interruptedRun ||= !confirmed;
-    }
-    if(job.state==='running'&&!isJobRunning(job.id))change(job.id,{state:interruptedRun?'error':'completed',...(interruptedRun?{lastResult:'Notification interrupted by app restart. Future triggers remain enabled.'}:{} )});
-  }catch(error){console.warn('Could not recover notification automation:',error);}
-}
-export async function recoverAutomationConversations(){
-  await initializeAgentChats();
-  for(const job of jobs.filter(job=>job.scope==='app'||job.kind==='prompt'||!job.kind))try{
-    const summaries=await api.listAutomationLogs(job.id);
-    for(const summary of summaries.filter(item=>job.scope==='app'||item.kind==='agent')){
-      const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
-      if(job.scope==='app'){
-        if(log.status==='running'&&!currentAutomationRuns().some(run=>run.id===log.runId)){
-          const message='App automation was interrupted. Future triggers remain enabled.';
-          await finishAutomationLog({...log,status:'error',stderr:message});
-          if(!isJobRunning(job.id))change(job.id,{state:'error',lastResult:message});
-        }
-        continue;
-      }
-      const profile=log.conversation?.profile||log.retry?.job?.accountsByRepository?.[log.repositoryId]?.profile||job.accountsByRepository?.[log.repositoryId]?.profile||job.profile;
-      if(!profile)continue;
-      const existing=currentAgentChats().find(chat=>chat.id===log.conversation?.id||chat.id===log.retry?.chatId||chat.automationContext?.runId===log.runId||!!log.conversation?.session&&chat.session?.sessionId===log.conversation.session.sessionId);
-      if(existing?.running||log.status!=='running'&&existing&&existing.activity&&existing.messages.at(-1)?.text&&existing.updatedAt>log.createdAt)continue;
-      const recovered=conversationFromLog(log,profile,job.title,existing);
-      restoreAgentConversation(recovered);
-      if(log.status==='running'&&!currentAutomationRuns().some(run=>run.id===log.runId)){
-        if(recovered.status==='Completed')await api.writeAutomationLog({...log,status:'completed',response:recovered.messages.at(-1)?.text||log.response});
-        else{
-          const incoming=log.handoffName&&log.handoffId?{name:log.handoffName,id:log.handoffId,repositoryId:log.repositoryId,path:'',retained:true}:undefined;
-          const retry:AutomationRetry={...(log.retry||{inputValues:log.inputValues,job:{...job,prompt:log.command},incoming,eventBranch:log.branch,eventSha:log.commitSha}),chatId:recovered.id,interrupted:!recovered.stopRequested};
-          const interruptedLog:AutomationLog={...log,status:'error',stderr:log.stderr||(recovered.stopRequested?'Stopped by user.':interruptedMessage),retry,conversation:log.conversation||{id:recovered.id,profile:recovered.profile,name:recovered.name,session:recovered.session,automationContext:recovered.automationContext,mode:recovered.mode,model:recovered.model,reasoningEffort:recovered.reasoningEffort,prompt:recovered.messages[0]?.text||log.command}};
-          await api.writeAutomationLog(interruptedLog);blockedRuns.set(retryKey(interruptedLog),interruptedLog);blockedGeneration++;
-          updateAgentChat(recovered.id,{automationRetry:true});
-          if(job.state==='running'&&!isJobRunning(job.id))change(job.id,{state:'error',lastResult:interruptedLog.stderr});
-        }
-      }
-    }
-  }catch(error){console.warn('Could not recover automation conversation history:',error);}
-}
+const checkpointRuntime={
+  isRunActive:(id:string)=>currentAutomationRuns().some(run=>run.id===id),
+  isJobActive:isJobRunning,
+  change,
+  recordBlocked(log:AutomationLog){blockedRuns.set(retryKey(log),log);blockedGeneration++;},
+};
+export const recoverNotificationAutomations=()=>recoverNotifications(checkpointRuntime);
+export const recoverAutomationConversations=()=>recoverConversations(checkpointRuntime);
+export const recoverFeedbackRuns=()=>recoverMail(checkpointRuntime);
+
 async function resumeInterruptedAutomations(){
   const {retentionHours}=await api.handoffSettings();
   for(const log of blockedRuns.values()){
@@ -1285,18 +1083,6 @@ async function resumeInterruptedAutomations(){
     if(retry.chatId&&getAgentChat(retry.chatId)?.stopRequested)continue;
     void retryBlockedAutomation(log,true).catch(error=>console.warn('Could not resume interrupted automation:',error));
   }
-}
-export async function recoverFeedbackRuns(){
-  for(const job of jobs)try{
-    for(const summary of await api.listAutomationLogs(job.id)){
-      if(summary.status!=='running'||!summary.feedback||currentAutomationRuns().some(run=>run.id===summary.runId))continue;
-      const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
-      const retry=log.retry||{feedback:log.feedback,job:{...job,prompt:log.command},manual:false};
-      const interrupted:AutomationLog={...log,status:'error',stderr:log.stderr||'Email action interrupted. Inspect the mailbox and log before retrying the original message.',retry};
-      await api.writeAutomationLog(interrupted);blockedRuns.set(retryKey(interrupted),interrupted);blockedGeneration++;
-      change(job.id,{state:'error',lastResult:interrupted.stderr});
-    }
-  }catch(reason){console.warn('Could not recover email run:',reason);}
 }
 let feedbackPolling=false;
 const feedbackErrors=new Map<string,{count:number;next:number;notice:boolean}>();
@@ -1368,45 +1154,6 @@ export async function pollFeedback(){
     }
   }catch(reason){console.warn('Email polling:',reason);}finally{feedbackPolling=false;}
 }
-let workflowUpdateInProgress=false;
-let workflowUpdateUnsupported=false;
-async function applySubmittedWorkflowUpdate(){
-  if(!inTauri()||workflowUpdateInProgress||workflowUpdateUnsupported)return;
-  workflowUpdateInProgress=true;
-  try{
-    const submitted=await api.pendingWorkflowUpdate();
-    if(!submitted)return;
-    let error:string|undefined;
-    try{
-      const currentJobs=savedPrompts();
-      const expected=automationConfigurationRevision(currentJobs);
-      const {current,proposal}=prepareSubmittedWorkflowUpdate(submitted,currentJobs);
-      const repositories=await api.repositories();
-      const profiles=currentChatgptAccounts().profiles;
-      const validated=await validateWorkflowProposal(proposal,current,currentJobs,repositories.map(repo=>repo.id),profiles);
-      // A UI edit may race the worker. Re-read and compare the submitted patch
-      // on the next poll so unrelated edits can still be preserved.
-      if(automationConfigurationRevision(savedPrompts())!==expected)return;
-      replaceAutomationConfiguration(validated,expected);
-      try {
-        await api.workflowConfigSync(exportAutomationDefinitions(savedPrompts()),{
-          projects:repositories.map(repo=>({id:repo.id,name:repo.displayName,path:repo.localPath})),
-          accounts:profiles.map(profile=>({id:profile.id,label:profile.label,provider:profile.provider})),
-        });
-      } catch(snapshotError){console.warn('Workflows applied; could not refresh the configuration snapshot:',snapshotError);}
-    }catch(reason){error=String(reason);}
-    await api.acknowledgeWorkflowUpdate(submitted,error);
-    addAutomationNotice({automationId:'workflow-configuration',title:error?'Workflow update could not be applied':'Workflow configuration updated',
-      message:error||'Active runs keep their original settings. Future runs use the updated rules.',status:'message'});
-  }catch(error){
-    if(String(error).includes('workflow_config_pending_update')&&String(error).includes('not found'))workflowUpdateUnsupported=true;
-    else console.warn('Submitted workflow update:',error);
-  }finally{workflowUpdateInProgress=false;}
-}
-type HistoryCommand = {id:string;repositoryId:string} & (
-  | {action:'retry'|'delete';automationId:string;runId:string}
-  | {action:'recheckCommit';commitSha:string;branch:string}
-);
 async function recheckLocalCommit(repositoryId:string,branch:string,sha:string){
   const repositories=await api.repositories();
   if(!repositories.some(repo=>repo.id===repositoryId&&repo.localPresent!==false&&repo.localPath))throw Error('Project has no local checkout.');
@@ -1420,43 +1167,6 @@ async function recheckLocalCommit(repositoryId:string,branch:string,sha:string){
   }
   await routeLocalCommit(repositoryId,ref);
   await tick();
-}
-
-let processingHistoryCommand=false;
-async function processHistoryCommands(){
-  if(processingHistoryCommand)return;
-  processingHistoryCommand=true;
-  try {
-    let needsCleanup=false;
-    try {
-      for(let count=0;count<64;count++){
-        const request=await invoke<HistoryCommand|null>('automation_history_pending');
-        if(!request)break;
-        let error:string|null=null;
-        try {
-          if(request.action==='recheckCommit'){
-            await recheckLocalCommit(request.repositoryId,request.branch,request.commitSha);
-          }else{
-            const log=await api.readAutomationLog(request.automationId,request.repositoryId,request.runId);
-            if(log.status!=='error')throw new Error('Only failed runs can be managed through this command.');
-            if(request.action==='retry'){
-              if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
-              if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
-              await retryBlockedAutomation(log);
-            }else{
-              await deleteAutomationRun(log,false);
-              needsCleanup=true;
-              if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
-            }
-          }
-        }catch(reason){error=String(reason);}
-        await invoke('automation_history_finish',{id:request.id,error});
-      }
-    }finally{
-      if(needsCleanup)await cleanupRetainedAutomationCheckouts();
-    }
-  }catch(error){console.warn('Automation history command:',error);}
-  finally{processingHistoryCommand=false;}
 }
 
 export function startSavedPromptScheduler(){
@@ -1479,9 +1189,20 @@ export function startSavedPromptScheduler(){
   if(inTauri())void listen<{repositoryId:string;occurredAt:number}>('automation-file-change',event=>recordAutomationFileChange(event.payload.repositoryId,event.payload.occurredAt)).then(stop=>{if(stopped)stop();else unlisten=stop;});
   if(inTauri())void listen<{repositoryId:string}>('automation-git-change',event=>void recordAutomationCommit(event.payload.repositoryId).catch(error=>console.warn('Commit automation:',error))).then(stop=>{if(stopped)stop();else unlistenGit=stop;});
   void syncFileWatchers();
-  void applySubmittedWorkflowUpdate();
-  const historyCommandTimer=inTauri()?window.setInterval(()=>void processHistoryCommands(),2000):undefined;
-  const workflowUpdateTimer=window.setInterval(()=>void applySubmittedWorkflowUpdate(),3000);
+  const applyWorkflowUpdate=()=>applySubmittedWorkflowUpdate(replaceAutomationConfiguration);
+  void applyWorkflowUpdate();
+  const historyCommandTimer=inTauri()?window.setInterval(()=>void processHistoryCommands({
+    recheckCommit:recheckLocalCommit,
+    async retry(log){
+      if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
+      if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
+      await retryBlockedAutomation(log);
+    },
+    remove:log=>deleteAutomationRun(log,false),
+    cleanup:cleanupRetainedAutomationCheckouts,
+    acknowledgeError:acknowledgeAutomationError,
+  }),2000):undefined;
+  const workflowUpdateTimer=window.setInterval(()=>void applyWorkflowUpdate(),3000);
   const watcherDefinitionScope=()=>JSON.stringify(jobs.map(job=>[job.id,job.trigger,job.repositoryIds,job.repositoryId,job.includeFutureRepositories]));
   let watcherScope=watcherDefinitionScope();
   let watcherDefinitionWrite=definitionWrite;

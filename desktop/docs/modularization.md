@@ -19,15 +19,13 @@ extractions below are implementation guidance.
 
 ## Start here · Automation editing
 
-The current app/project tabs already mount the same
+The App and Project tabs mount the same
 [SavedPromptsPanel](../src/components/SavedPromptsPanel.tsx) and
-[AutomationEditDialog](../src/components/AutomationEditDialog.tsx). Preserve
-that convergence. The dialog currently imports the panel hook's inferred
-return type and receives its draft fields and setters. The panel still owns
-form initialization, validation, mutation, and the graph's requests to open a
-specific field. Moving JSX gave the dialog its own file while leaving it
-dependent on the list controller.
-
+[AutomationEditDialog](../src/components/AutomationEditDialog.tsx). The panel
+owns the list and graph entry points and passes a create or edit request.
+The editor owns its draft, validation, focus, and save-on-navigation.
+The [extraction handoff](automation-topology-handoff.md#editor-ownership-extraction)
+records the callers and verification.
 1. Inventory callers for creating, editing, pasting, graph endpoint editing,
    and workflow apply. Record the current save and dismiss behavior before
    extraction. Start with the shared dialog and panel as existing owners.
@@ -96,3 +94,77 @@ build, and run Rust tests when native behavior changes. For view changes use
 the supported viewport and zoom checks. Record any unrun checks and why.
 A batch is complete when its callers use the intended owner and the relevant
 contracts pass through their normal entry points.
+
+## Implementation handoff
+
+### Automation runtime
+
+`savedPrompts.ts` currently owns definition and execution snapshot writes for
+editor saves, workflow replacement, reconciliation, and run checkpoints.
+Move the snapshot lifecycle into the definition store. Keep the scheduler's
+pending-event and CI receipt invalidation at its current owner and invoke it
+after a successful definition write, before notifying subscribers. Keep the
+public scheduler facade for existing callers. The workflow request adapter
+continues to use the same validated replacement operation. Verify with the
+automation configuration, maintenance, saved-prompts and action fixtures.
+
+
+Commit intake owns worktree ref baselines, observation serialization, and
+reflog filtering. File watching and CLI rechecks use the same ref interpretation.
+The scheduler still owns condition matching and pending dispatch. Recovery
+scans belong with their persisted run checkpoints, while the scheduler owns
+active leases, blocked entries, and the published execution state. Workflow
+and history inbox adapters own request claiming and acknowledgements, then
+call the existing workflow replacement and exact-run operations.
+
+Hosted polling owns its request limits and provider backoff. The scheduler
+owns event eligibility, dispatch, and run finalization. Active execution
+contexts and their subscribers live in the run registry.
+
+### Dialog interactions
+
+The mailbox move, automation settings, run and delete dialogs each implement
+Escape dismissal. Move, settings, and delete also dismiss from the backdrop.
+Extract these event handlers without changing each caller's busy guard or
+keyboard propagation. Run keeps its existing Escape-only behavior. The nested
+delete dialog keeps its keyboard isolation from the log viewer. Verify keyboard,
+backdrop and zoom behavior in the automation and mailbox WebKit fixtures.
+
+### Mail operations
+
+`feedback.rs` owns the native command and CLI dispatch for mailbox operations.
+Move folder discovery, counts, and mutations, message reads and replies, and
+mail polling and receipts into mailbox submodules. The settings and connection
+modules own credential snapshots, TLS and connection pool state. Keep the
+shared request dispatcher. Preserve
+folder permissions, UID validity, sender validation, and receipt timing.
+Issue commands retain their existing shared dispatcher and project-label
+authorization. Verify against the Rust mailbox and issue fixtures, including
+the wire-level tests.
+
+### Conversations and provider accounts
+
+The raw `agent_profiles` read is duplicated in the project composer, Cerberus
+panel, provider setup, Agents page and ChatGPT account store. Share concurrent
+reads at the provider boundary. Each caller retains its own refresh timing,
+selection normalization, and error presentation. Share end-of-transcript
+geometry between Cerberus and the project reader while preserving their
+distinct follow thresholds and the project's pagination and scroll memory.
+
+### Native adapters and async reads
+
+The Tauri shell registers mail and issue commands that already delegate to
+domain dispatchers. Move those command bodies together, preserving their
+registered names, arguments, validation order, and blocking-worker handoff.
+The shell continues to register the commands. The account-profile read uses
+one in-flight request across callers. Page snapshots and event coalescing
+retain separate policies for cached reads versus arriving changes.
+
+### Verification tooling
+
+The automation, mailbox, and issue WebKit fixtures duplicated clipboard
+isolation, window setup, result polling, and shutdown. Share their harness.
+Each fixture keeps its assertions, viewport, and ephemeral-context setting.
+The saved-prompts and configuration fixtures report their last stage on
+timeout. The saved-prompts fixture allows 55 seconds for the longer editor
+flow. Each script remains runnable directly.

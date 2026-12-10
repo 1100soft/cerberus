@@ -1,5 +1,5 @@
 import { automationConditions, automationConditionSets, commitBranchPatterns, explicitProjectIds } from './automationDefinition';
-import type {SavedPrompt,Trigger} from './savedPrompts';
+import type { SavedPrompt, Trigger } from './automationTypes';
 
 export const validEmailRecipient = (value: string) => !value || /^[^\s<>,@]+@[^\s<>,@]+$/.test(value);
 export const watchesEmail = (job: SavedPrompt) =>

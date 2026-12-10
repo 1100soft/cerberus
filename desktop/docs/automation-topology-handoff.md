@@ -608,3 +608,25 @@ The current Review capture shows the fitted graph and type legend.
   to the automation or route under the pointer.
 - Link hover feedback between list rows and their graph nodes when
   both are visible.
+
+## Editor ownership extraction
+
+The Automation page owns list selection and order, graph selection, and the
+editor request. The New button and prompt-to-automation event supply create
+requests. List buttons, the context menu, and graph nodes and endpoints
+supply edit requests. The editor owns initialization, draft validation,
+save-on-navigation, cancellation, and control focus. Graph requests keep the
+originating control and use the selected list row as a fallback if it disappears.
+
+Editor saves and list mutations use `savePrompt`. Workflow Apply and the
+file inbox validate their proposals and use `replaceAutomationConfiguration`.
+Both operations reach `publishDefinitions`, which owns persistence and runtime
+invalidation. This batch keeps both operations and their concurrency checks
+in place, including legacy condition and output handling.
+
+The saved-prompts, configuration, and automation-actions WebKit fixtures passed.
+They exercised App and Project editing, imported drafts and cancellation, legacy
+Git initialization, graph endpoints and return focus, save failures, and retry
+behavior. The workflow configuration check covered file patches, legacy
+definitions, and stale revisions. The desktop production build passed. This
+batch changed no native code.

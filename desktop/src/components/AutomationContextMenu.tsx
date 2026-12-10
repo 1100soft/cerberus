@@ -1,6 +1,6 @@
 import { createPortal } from 'react-dom';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import type { SavedPrompt } from '../lib/savedPrompts';
+import type { SavedPrompt } from '../lib/automationTypes';
 type Action='edit'|'run'|'log'|'toggle'|'remove';
 export function AutomationContextMenu({x,y,job,onAction,onClose}:{x:number;y:number;job:SavedPrompt;onAction:(action:Action)=>void;onClose:()=>void}){
   const menu=useRef<HTMLDivElement>(null);

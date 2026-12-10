@@ -1,5 +1,5 @@
 import { architectureReviewEnabled, matchingConditionSets, emittedHandoff, isArchitectureApprovalOutput, projectTargets, validHandoffName } from './automationDefinition';
-import type { SavedPrompt } from './savedPrompts';
+import type { SavedPrompt } from './automationTypes';
 import type { Repository } from '../types';
 
 export type HandoffOutput = {
