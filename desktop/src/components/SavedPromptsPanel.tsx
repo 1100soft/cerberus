@@ -1,5 +1,5 @@
 import type { ReactNode } from 'react';
-import { AutomationEditDialog, automationEditorConditions, providers } from './AutomationEditDialog';
+import { AutomationEditDialog, automationEditorConditions } from './AutomationEditDialog';
 import { invoke } from '@tauri-apps/api/core';
 import { inTauri } from '../lib/api';
 import { resolveCerberusAutomationAccount, useCerberusAgent, type CerberusAccount } from '../lib/cerberusAgent';
@@ -16,16 +16,13 @@ import { runtimeError, detectScriptRuntime, type ScriptRuntime } from '../lib/sc
 import { inputDefinitionsError, unifyInput, type AutomationInput } from '../lib/automationInputs';
 import { refreshBlockedAutomations } from '../lib/savedPrompts';
 import { AutomationSettingsDialog } from './HandoffRetentionDialog';
-import { CopyButton } from './CopyButton';
 import { lazy, Suspense, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
-import { Play, Plus, Trash2, ScrollText, X, Pencil, Settings as SettingsIcon } from 'lucide-react';
+import { Play, Plus, Trash2, ScrollText, Pencil, Settings as SettingsIcon } from 'lucide-react';
 import { AutomationContextMenu } from './AutomationContextMenu';
 import { AutomationRunList } from './AutomationRunList';
 import { AutomationRunDialog } from './AutomationRunDialog';
-import { InfoPopover } from './InfoPopover';
 import { Select } from './Select';
 import { knownHandoffNames, handoffPairWarnings } from '../lib/handoffNames';
-import { ShellCode } from './ShellCode';
 import { currentAutomationRuns, useAutomationRuns, automationConditions, automationConditionSets, conditionsCompatible, knownBranchSets, removePrompt, reorderSavedPrompts, runSavedPrompt, runAppAutomationOnFailures, savePrompt, savedPrompts, subscribeSavedPrompts, validHandoffName, validCommitBranchPatterns, type AutomationDraft, type SavedPrompt, type Trigger } from '../lib/savedPrompts';
 import { useCardReorder } from '../lib/cardReorder';
 import type { AccountSettings } from '../lib/chatgptAccounts';

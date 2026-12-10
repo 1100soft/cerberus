@@ -14,7 +14,7 @@ import { compactPriorities } from '../lib/emailPrecedence';
 import type { Provider } from '../lib/conversationCache';
 import type { useSavedPromptsPanel } from './SavedPromptsPanel';
 
-export const providers:Provider[]=['codex','cursor','copilot','claude'];
+const providers:Provider[]=['codex','cursor','copilot','claude'];
 const projectConditionChoices:{value:Trigger;label:string}[]=[{value:'feedback',label:'On email'},{value:'manual',label:'Manual'},{value:'interval',label:'Every interval'},{value:'fileChange',label:'On file change'},{value:'changeCount',label:'After changed lines'},{value:'commit',label:'On commit'},{value:'ciPass',label:'When CI passes'},{value:'ciFail',label:'When CI fails'},{value:'push',label:'On push'},{value:'pullRequest',label:'On pull request'},{value:'handoff',label:'Handoff'},{value:'idleTime',label:'Idle time'}];
 
 const appConditionChoices:{value:Trigger;label:string}[]=[{value:'automationFailed',label:'Automation failed'}];
