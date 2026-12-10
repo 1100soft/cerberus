@@ -609,7 +609,7 @@ script = r"""
  document.querySelector('.automation-runtime-dialog footer button').click();
  await wait(()=>document.querySelector('.automation-detail-pane .automation-log-lines')?.textContent.includes('Saved failure was selected'));
  document.querySelector('[aria-label="Close automation details"]').click();
- const originalShell=api.runAutomationShell, originalOutputPath=api.handoffOutputPath, originalPublish=api.publishHandoff;
+ const originalShell=api.runAutomationShell, originalOutputPath=api.handoffOutputPath, originalAppPublish=api.publishHandoff;
  let scriptContext, publishedHandoff;
  api.handoffOutputPath=async()=>'/tmp/mock-handoff';
  api.publishHandoff=async(project,name,run)=>{publishedHandoff={project,name,run};return true;};
@@ -633,7 +633,7 @@ script = r"""
  assert(appScriptRuns.every(call=>call.project===null)&&appScriptRuns.some(call=>JSON.parse(call.context.CERBERUS_FAILED_LOG).stderr==='fixture failure'),'App batch did not run scripts against each selected failure');
  assert(scriptContext.outputs['fixture-ready']==='/tmp/mock-handoff'&&publishedHandoff.project==='1'&&publishedHandoff.name==='fixture-ready','App script handoff did not route through the project output mechanism');
  document.querySelector('[aria-label="Close automation details"]').click();
- api.runAutomationShell=originalShell;api.handoffOutputPath=originalOutputPath;api.publishHandoff=originalPublish;
+ api.runAutomationShell=originalShell;api.handoffOutputPath=originalOutputPath;api.publishHandoff=originalAppPublish;
  scopeButton('Project').click();await pause();
  assert(!document.querySelector('[aria-label="Edit Fixture app correction"]'),'Project filter shows app cards');
  window.__savedPromptCheck={passed:true,shellCalls,calls,selectedCount};
