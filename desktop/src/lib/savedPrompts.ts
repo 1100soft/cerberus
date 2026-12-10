@@ -118,7 +118,7 @@ export function canResumeInterruptedAutomation(log:Pick<AutomationLog,'retry'|'s
   const timedOut=/^Copilot timed out after 15 minutes of active execution\. The conversation is preserved\.$/m.test(log.stderr);
   return (isInterruptedAutomation(log)||timedOut)&&!!(log.conversation?.session||log.retry?.chatId&&getAgentChat(log.retry.chatId)?.session);
 }
-export async function retryBlockedAutomation(log:AutomationLog,automatic=false,correctedJob?:SavedPrompt){
+export async function retryBlockedAutomation(log:AutomationLog,automatic=false,correctedJob?:SavedPrompt,removeRecoveredFailure=false){
   const key=retryKey(log),savedRetry=blockedRuns.get(key)?.retry;
   if(!savedRetry||retryingRuns.has(key)||expiredRuns.has(key))throw new Error('This action is no longer available to retry.');
   const retry={...savedRetry,interrupted:!correctedJob&&canResumeInterruptedAutomation(log),autoResumeAttempted:automatic||savedRetry.autoResumeAttempted};
@@ -139,7 +139,15 @@ export async function retryBlockedAutomation(log:AutomationLog,automatic=false,c
     }
     if(automatic&&!await invoke<boolean>('claim_automation_resume',{automationId:log.automationId,repositoryId:log.repositoryId,runId:log.runId}))return;
     if(incoming)incoming={...incoming,...await api.retryHandoff(incoming.repositoryId,incoming.name,incoming.id)};
-    await runSavedPrompt(log.automationId,true,log.repositoryId,incoming,retry.ciRun,retry.eventBranch,retry.eventSha,retry.matchedConditions,retry);
+    const outcome={completed:false};
+    await runSavedPrompt(log.automationId,true,log.repositoryId,incoming,retry.ciRun,retry.eventBranch,retry.eventSha,retry.matchedConditions,retry,undefined,undefined,undefined,outcome);
+    if(removeRecoveredFailure){
+      if(!outcome.completed)throw Error('Recovery did not complete successfully. The failed entry was retained.');
+      retryingRuns.delete(key);
+      await deleteAutomationRun(log);
+      if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
+      return;
+    }
     await api.writeAutomationLog({...log,retry:undefined});
     blockedRuns.delete(key);
     for(const listener of listeners)listener();
@@ -386,10 +394,16 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
  const revision=failed?.prompt===action?automationConfigurationRevision([failed]):'';
  const ruleRevision=automationConfigurationRevision([workflow]);
  const outputs=(workflow.emitsHandoffs||[]).map(emittedHandoff);
+ const comparable=!!(failure.commitSha||failure.handoffId||failure.feedback);
+ const superseded=comparable&&(await api.listAutomationLogs(failure.automationId)).some(log=>
+   log.status==='completed'&&log.createdAt>failure.createdAt&&log.repositoryId===failure.repositoryId&&
+   log.commitSha===failure.commitSha&&log.handoffId===failure.handoffId&&log.branch===failure.branch&&
+   (log.feedback?mailKey(log.feedback):undefined)===(failure.feedback?mailKey(failure.feedback):undefined));
  await queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
    {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',provider:workflow.provider,model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
    ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
-   run,proposal=>applyCerberusCorrection(proposal,true),manual);
+   run,proposal=>applyCerberusCorrection(proposal,true),manual,
+   {canRetry:!!failure.retry&&!failure.dismissed,canResume:canResumeInterruptedAutomation(failure),emittedHandoffs:failure.emittedHandoffs||[],superseded});
 }
 
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
@@ -406,8 +420,22 @@ export function resetAppAutomationApproval(){
 
 
 export async function applyCerberusCorrection(correction:AutomationCorrection,retry:boolean){
- const {log,revision,replacement}=correction;
+ const {log,revision,replacement,resolution}=correction;
+ if(resolution==='delete'){
+   const entry=await api.readAutomationLog(log.automationId,log.repositoryId,log.runId);
+   if(entry.status!=='error')throw Error('Only the original failed run can be deleted.');
+   await deleteAutomationRun(entry);
+   if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))acknowledgeAutomationError(log.automationId);
+   return '';
+ }
  const current=jobs.find(job=>job.id===log.automationId);
+ if(resolution==='retry'&&replacement===correction.before){
+   const entry=await api.readAutomationLog(log.automationId,log.repositoryId,log.runId);
+   if(entry.status!=='error')throw Error('The saved run is no longer failed.');
+   if(!blockedRuns.has(retryKey(entry)))await refreshBlockedAutomations();
+   await retryBlockedAutomation(entry,false,undefined,true);
+   return '';
+ }
  if(!current||current.prompt!==correction.before||automationConfigurationRevision([current])!==revision)throw Error('This automation changed since diagnosis. Discard the correction.');
  if(!['prompt','shell'].includes(current.kind||'prompt')||!replacement.trim()||new TextEncoder().encode(replacement).length>60_000){
    throw Error('This replacement is not a supported workflow action.');
@@ -419,7 +447,7 @@ export async function applyCerberusCorrection(correction:AutomationCorrection,re
  const updated={...current,prompt:replacement};
  savePrompt(updated);
  if(retry&&blocked){
-   try{await retryBlockedAutomation(blocked,false,updated);}
+   try{await retryBlockedAutomation(blocked,false,updated,true);}
    catch(error){return `Action updated. Retry could not start: ${String(error)}`;}
  }
  return '';
@@ -511,7 +539,7 @@ function appFailureEnvironment(failure?:AutomationLog):Record<string,string>{
  };
 }
 
-export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?:string,incoming?:HandoffClaim,ciRun?:GithubCiRun,eventBranch?:string,eventSha?:string,matchedConditions?:Trigger[],retry?:AutomationRetry,manualInputValues?:AutomationInputValues,feedbackInput?:MailRef,appContext?:AppFailureContext):Promise<void>{
+export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?:string,incoming?:HandoffClaim,ciRun?:GithubCiRun,eventBranch?:string,eventSha?:string,matchedConditions?:Trigger[],retry?:AutomationRetry,manualInputValues?:AutomationInputValues,feedbackInput?:MailRef,appContext?:AppFailureContext,outcome?:{completed:boolean}):Promise<void>{
   const originalMail=retry?.feedback||feedbackInput;
   const mail=originalMail?mailReference(originalMail):undefined;
   const job=retry?.job||jobs.find(item=>item.id===id);if(!job||(job.scope==='app')!==!!appContext||job.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
@@ -778,6 +806,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     }
     if(job.kind==='shell')endAutomationOutput(execution.id);
     executionFailed=failures>0;
+    if(outcome)outcome.completed=!executionFailed&&results.length>0;
     change(id,{state:failures?'error':'completed',lastResult:results.join('\n'),lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});
   }catch(error){
     executionFailed=true;

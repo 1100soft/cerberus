@@ -85,9 +85,9 @@ return conditional handoffs as named payloads in the response's `handoffs`
 object. Scripts use the standard handoff output paths. Notifications emit
 unconditional handoffs.
 
-App rules share workflow storage and run logs with project rules. Approval is required by default. **Apply and retry unattended** lets the agent
+App rules share workflow storage and run logs with project rules. The correction agent can propose a retry, delete an obsolete failed entry, or leave it for investigation. Approval is required by default. **Apply and retry unattended** lets the agent
 replace the failed workflow's action and retry with the original context and
-existing permissions. This can repeat external side effects. Changing the agent
+existing permissions. This can repeat external side effects. An unchanged interrupted run can resume its saved session. The old failed entry is removed only after a successful recovery. Changing the agent
 account restores required approval. A failed retry can be diagnosed again with
 its new error. The agent stops proposing changes when the prompt directs it to
 report an out-of-scope failure or it returns no replacement. Stale proposals

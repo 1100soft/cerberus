@@ -90,7 +90,7 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
     try {
       const warning = await applyCerberusCorrection(state.correction, retry);
       dismissCerberusCorrection();
-      setResult(warning || (retry ? 'Action updated. See the automation log for the retry result.' : 'Action updated.'));
+      setResult(warning || (state.correction.resolution==='delete'?'Failed run deleted.':retry ? 'Action updated. See the automation log for the retry result.' : 'Action updated.'));
     } catch (error) {
       setResult(String(error));
     } finally {
@@ -115,12 +115,13 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
       {state.busy && <p role="status">Working…</p>}
       {state.response && <p className="cerberus-agent-response">{state.response}</p>}
       {state.correction && <div className="cerberus-correction">
-        <div><h3>Current action</h3><pre>{state.correction.before}</pre></div>
-        <div><h3>Proposed action</h3><pre>{state.correction.replacement}</pre></div>
+        {state.correction.replacement!==state.correction.before&&<><div><h3>Current action</h3><pre>{state.correction.before}</pre></div>
+        <div><h3>Proposed action</h3><pre>{state.correction.replacement}</pre></div></>}
         <div className="agent-actions">
           <button type="button" disabled={saving} onClick={dismissCerberusCorrection}>Discard</button>
-          <button type="button" disabled={saving} onClick={() => void apply(false)}>Apply</button>
-          {!!state.correction.log.runId && <button type="button" disabled={saving} onClick={() => void apply(true)}>Apply and retry</button>}
+          {state.correction.resolution==='delete'?<button type="button" disabled={saving} onClick={()=>void apply(false)}>Delete failed run</button>:
+            state.correction.replacement!==state.correction.before&&<button type="button" disabled={saving} onClick={() => void apply(false)}>Apply</button>}
+          {!!state.correction.log.runId && state.correction.resolution!=='delete' && <button type="button" disabled={saving} onClick={() => void apply(true)}>{state.correction.replacement===state.correction.before?'Retry failed run':'Apply and retry'}</button>}
         </div>
       </div>}
       {(state.error || accountError) && <p role="alert">{state.error || accountError}</p>}
