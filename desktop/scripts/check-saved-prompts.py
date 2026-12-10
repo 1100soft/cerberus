@@ -32,6 +32,11 @@ script = r"""
  const {automationAccount}=await import(accountPath);
  const githubAssignment=automationAccount({id:'fixture',displayName:'Fixture',localPath:'/tmp/fixture',identity:{id:'github-1',label:'GitHub user',connected:false}},'copilot',[],{defaultAccount:null,initialized:false,repositories:{}},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[]);
  assert(githubAssignment?.profile.id==='github-1'&&githubAssignment.route==='identity','Copilot ignored the project GitHub assignment when the identity list was stale');
+ const codexProfiles=['default-codex','project-codex'].map(id=>({id,label:id,provider:'codex',subscription:true}));
+ const codexSettings={defaultAccount:'default-codex',initialized:true,repositories:{fixture:'project-codex'}};
+ const noExternal={identities:[],settings:{defaultAccounts:{},repositories:{}}};
+ assert(automationAccount(undefined,'codex',codexProfiles,codexSettings,noExternal,[])?.profile.id==='default-codex','App route ignored the shared Codex default');
+ assert(automationAccount({id:'fixture'},'codex',codexProfiles,codexSettings,noExternal,[])?.profile.id==='project-codex','Project route ignored the project assignment');
  const inferredGithub=automationAccount({id:'fixture-2',displayName:'Inferred',localPath:'/tmp/inferred',accessibleIdentityIds:['github-1']},'copilot',[],{defaultAccount:null,initialized:false,repositories:{}},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[{id:'github-1',label:'GitHub user'}]);
  assert(!inferredGithub,'Catalog access was treated as an assignment before persistence');
  api.codexAccount=async()=>({account:{email:'fixture@example.test'}});

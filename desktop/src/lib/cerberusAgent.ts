@@ -1,9 +1,13 @@
-import { refreshExternalIdentities } from './externalIdentities';
+import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 import { addAutomationNotice } from './automationNotifications';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { useSyncExternalStore } from 'react';
 import type { CodexMessage } from '../types';
-import { inTauri, type AutomationLog } from './api';
+import { api, inTauri, type AutomationLog } from './api';
+
+import { automationAccount } from './automationAccounts';
+import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
+import type { Provider } from './conversationCache';
 
 export type CerberusAccount = {
   id: string;
@@ -68,7 +72,18 @@ export function currentCerberusAccount() { return state.account; }
 
 export async function resolveCerberusAutomationAccount(provider:string) {
   if (state.account?.provider===provider) return state.account;
-  return invoke<CerberusAccount>('app_automation_account',{provider});
+  const executionProvider=provider as Provider;
+  const [identities]=await Promise.all([
+    executionProvider==='copilot'?api.identities():Promise.resolve([]),
+    (executionProvider==='codex'||executionProvider==='cursor')?refreshChatgptAccounts():Promise.resolve(),
+    (executionProvider==='cursor'||executionProvider==='claude')?refreshExternalIdentities():Promise.resolve(),
+  ]);
+  const {profiles,settings}=currentChatgptAccounts();
+  const account=automationAccount(undefined,executionProvider,profiles,settings,currentExternalIdentities(),identities);
+  if(!account)throw Error(executionProvider==='codex'
+    ? 'No Codex account is assigned. Check the default ChatGPT account in Identities or select a Codex account in the Cerberus panel.'
+    : `No ${provider} account is assigned. Check Identities or select an account in the Cerberus panel.`);
+  return {...account.profile,kind:account.route==='profile'?'profile':'connected'} satisfies CerberusAccount;
 }
 
 export function configureCerberusAgent(settings: Settings) {

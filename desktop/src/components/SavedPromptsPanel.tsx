@@ -151,7 +151,7 @@ export function useSavedPromptsPanel({scope='project',graphCache,repositories,pr
     void resolveCerberusAutomationAccount(provider).then(account=>{if(live)setResolvedAppAccount(account);})
       .catch(()=>{if(live)setResolvedAppAccount(undefined);});
     return()=>{live=false;};
-  },[app,dialogOpen,kind,provider,appAccount]);
+  },[app,dialogOpen,kind,provider,appAccount,chatgptSettings.defaultAccount]);
   const boundAppAccount=appAccount?.provider===provider?appAccount:resolvedAppAccount?.provider===provider?resolvedAppAccount:undefined;
   const executionProfileIds=app
     ? boundAppAccount?.provider==='codex'&&boundAppAccount.kind==='profile'&&(boundAppAccount.subscription||profiles.some(item=>item.id===boundAppAccount.id&&item.subscription&&!item.disconnected))?[boundAppAccount.id]:(!boundAppAccount&&provider==='codex'?profiles.filter(item=>item.subscription&&!item.disconnected).map(item=>item.id):[])

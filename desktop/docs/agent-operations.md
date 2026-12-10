@@ -70,7 +70,9 @@ without a project checkout or project mail and issue tools.
 Under **Automation → App**, edit **Correct failed automation** or create another
 rule in the same list and editor used for project workflows. Choose the execution
 provider and model in that editor. App runs use the Cerberus account when it
-matches the provider, or that provider’s sole connected account. Its trigger is
+matches the provider. Otherwise, Codex uses the default ChatGPT account from
+Identities when configured. A provider with one connected account can use it
+without an explicit assignment. Its trigger is
 **Automation failed**. The editable prompt directs how it diagnoses failures,
 when it proposes corrections, and when it reports an issue outside workflow
 configuration. The provider receives the failed action and a short error excerpt.
