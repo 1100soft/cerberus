@@ -9,15 +9,16 @@ fn response_text(data:&Value)->Option<&str>{
 fn editing_permission(mode:&str)->Result<bool,String>{match mode{"analyze"=>Ok(false),"edit"|"full"=>Ok(true),_=>Err("Unsupported Copilot permission mode".into())}}
 fn draft_permission_allowed(request:&PermissionRequestData)->bool{matches!(request.kind,Some(PermissionRequestKind::Read))}
 
-pub async fn new_conversation(data_dir:&std::path::Path,identity_id:&str,repository:&std::path::Path,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>)->Result<Value,String>{
+pub async fn new_conversation(_data_dir:&std::path::Path,identity_id:&str,repository:&std::path::Path,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>)->Result<Value,String>{
     if prompt.trim().is_empty() || prompt.len()>100_000{return Err("Enter a prompt of at most 100,000 characters".into());}
     let editing=editing_permission(mode)?;
-    let client=start_tracked_client(data_dir,identity_id,tracking).await?;
+    let token=crate::oauth::github_token(identity_id)?;
+    let client=start_tracked_client(&token,tracking).await?;
     let result=async {
-        let config=SessionConfig::default().with_working_directory(repository);
+        let config=SessionConfig::default().with_working_directory(repository).with_github_token(token.clone());
         let config=if editing{config.approve_all_permissions()}else{config.with_available_tools(["view","read_file"]).approve_permissions_if(draft_permission_allowed)};
         let session=if let Some(id)=session_id{
-            let resume=ResumeSessionConfig::new(SessionId::new(id)).with_working_directory(repository);
+            let resume=ResumeSessionConfig::new(SessionId::new(id)).with_working_directory(repository).with_github_token(token.clone());
             let resume=if editing{resume.approve_all_permissions()}else{resume.with_available_tools(["view","read_file"]).approve_permissions_if(draft_permission_allowed)};
             client.resume_session(resume).await.map_err(|e|e.to_string())?
         }else{client.create_session(config).await.map_err(|e|e.to_string())?};
@@ -53,9 +54,9 @@ pub async fn new_conversation(data_dir:&std::path::Path,identity_id:&str,reposit
     result
 }
 
-async fn start_client(data_dir:&std::path::Path,identity_id:&str)->Result<Client,String>{start_tracked_client(data_dir,identity_id,None).await}
-async fn start_tracked_client(data_dir:&std::path::Path,identity_id:&str,tracking:Option<std::collections::HashMap<String,String>>)->Result<Client,String>{
-    let options=client_options(data_dir,identity_id)?;
+async fn start_tracked_client(token:&str,tracking:Option<std::collections::HashMap<String,String>>)->Result<Client,String>{
+    // Runtime login and per-session routing both use the assigned GitHub identity.
+    let options=ClientOptions::default().with_github_token(token).with_use_logged_in_user(false);
     let options=if let Some(env)=tracking{options.with_env(env)}else{options};
     Client::start(options).await.map_err(|error|{
         if matches!(error.kind(), github_copilot_sdk::ErrorKind::BinaryNotFound { .. }) {
@@ -66,20 +67,14 @@ async fn start_tracked_client(data_dir:&std::path::Path,identity_id:&str,trackin
     })
 }
 
-pub async fn repository_snapshot(data_dir:&std::path::Path,identity_id:&str, _repository:&str) -> Result<Value,String> {
-    let client=start_client(data_dir,identity_id).await?;
+pub async fn repository_snapshot(_data_dir:&std::path::Path,identity_id:&str, _repository:&str) -> Result<Value,String> {
+    let token=crate::oauth::github_token(identity_id)?;
+    let client=start_tracked_client(&token,None).await?;
     let quota=client.call("account.getQuota",Some(json!({}))).await;
     let _=client.stop().await;
     Ok(json!({"quota":quota.map_err(|e|e.to_string())?}))
 }
 
-fn client_options(_data_dir:&std::path::Path,identity_id:&str)->Result<ClientOptions,String>{
-    let token=crate::oauth::github_token(identity_id)?;
-    // The SDK starts its own protocol-matched runtime. A `copilot` binary from
-    // npm or PATH is a different program and exits under `--server`. The
-    // connected GitHub token is the account; there is no second sign-in.
-    Ok(ClientOptions::default().with_github_token(token).with_use_logged_in_user(false))
-}
 #[cfg(test)]
 fn event_messages(result:&Value)->Vec<crate::codex::Message>{
     result["events"].as_array().into_iter().flatten().filter_map(|event|{
@@ -120,6 +115,10 @@ fn event_messages(result:&Value)->Vec<crate::codex::Message>{
         let prompt=std::env::var("CERBERUS_COPILOT_TEST_PROMPT").unwrap_or_else(|_|"Reply with exactly READY.".into());
         let result=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze",&prompt,None,None,None,None));
         assert!(result.as_ref().ok().and_then(|reply|reply["text"].as_str()).is_some_and(|text|!text.trim().is_empty()),"{result:?}");
+        let result=result.unwrap();
+        let session=result["sessionId"].as_str().expect("Copilot session ID");
+        let resumed=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze","Reply with exactly RESUMED.",Some(session),None,None,None));
+        assert!(resumed.as_ref().ok().and_then(|reply|reply["text"].as_str()).is_some_and(|text|text.contains("RESUMED")),"{resumed:?}");
     }
     #[test]
     fn runtime_starts_with_the_connected_github_token() {

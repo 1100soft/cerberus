@@ -87,7 +87,7 @@ unconditional handoffs.
 
 App rules share workflow storage and run logs with project rules. The correction agent can propose a retry, delete an obsolete failed entry, or leave it for investigation. Approval is required by default. **Apply and retry unattended** lets the agent
 replace the failed workflow's action and retry with the original context and
-existing permissions. This can repeat external side effects. An unchanged interrupted run can resume its saved session. The old failed entry is removed only after a successful recovery. Changing the agent
+existing permissions. This can repeat external side effects. Automatic diagnosis backs off when the provider reports a quota, authentication, or transient service failure. Other providers can continue while it waits. An unchanged interrupted run can resume its saved session. The old failed entry is removed only after a successful recovery. Changing the agent
 account restores required approval. A failed retry can be diagnosed again with
 its new error. The agent stops proposing changes when the prompt directs it to
 report an out-of-scope failure or it returns no replacement. Stale proposals
