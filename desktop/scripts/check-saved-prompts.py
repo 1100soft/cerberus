@@ -606,10 +606,23 @@ script = r"""
  api.runAutomationShell=async(project,script,onOutput,input,outputs,context)=>{
    scriptContext={project,script,outputs,context};return {result:'ok',stdout:'ok',stderr:''};
  };
+ await api.writeAutomationLog({automationId:failedRule.id,repositoryId:'1',runId:'second-failed-fixture',createdAt:Date.now(),
+   title:failedRule.title,kind:'shell',status:'error',command:'broken',stdout:'',stderr:'second fixture failure',response:'',activity:''});
  savedModule.savePrompt({...savedPrompts().find(job=>job.id===appJob.id),kind:'shell',prompt:'script fixture',emitsHandoffs:['fixture-ready']});
- await savedModule.runAppAutomationOnFailure(appJob.id,{automationId:failedRule.id,repositoryId:'1',runId:'failed-fixture'});
- assert(scriptContext.project===null&&JSON.parse(scriptContext.context.CERBERUS_FAILED_LOG).stderr==='fixture failure','App script did not use isolated workspace dispatch and selected failure context');
+ await pause();
+ const appScriptRuns=[];
+ const appScriptRunner=api.runAutomationShell;
+ api.runAutomationShell=async(...args)=>{const result=await appScriptRunner(...args);appScriptRuns.push(scriptContext);return result;};
+ document.querySelector('[aria-label="Run Fixture app correction now"]').click();
+ await wait(()=>document.querySelector('[aria-label="Failed automation run"]'));
+ document.querySelector('[aria-label="Failed automation run"]').click();
+ (await wait(()=>document.querySelector('[role="option"][data-value="all"]'))).click();
+ await wait(()=>document.querySelector('[aria-label="Failed automation run"]')?.textContent.includes("All saved failed runs (2)"));
+ document.querySelector('.automation-runtime-dialog footer button').click();
+ await wait(()=>appScriptRuns.length===2&&publishedHandoff);
+ assert(appScriptRuns.every(call=>call.project===null)&&appScriptRuns.some(call=>JSON.parse(call.context.CERBERUS_FAILED_LOG).stderr==='fixture failure'),'App batch did not run scripts against each selected failure');
  assert(scriptContext.outputs['fixture-ready']==='/tmp/mock-handoff'&&publishedHandoff.project==='1'&&publishedHandoff.name==='fixture-ready','App script handoff did not route through the project output mechanism');
+ document.querySelector('[aria-label="Close automation details"]').click();
  api.runAutomationShell=originalShell;api.handoffOutputPath=originalOutputPath;api.publishHandoff=originalPublish;
  scopeButton('Project').click();await pause();
  assert(!document.querySelector('[aria-label="Edit Fixture app correction"]'),'Project filter shows app cards');

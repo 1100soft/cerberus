@@ -212,7 +212,7 @@ impl Agents {
                 if crate::codex::rollout_working(file){return Err("This conversation is still working in another client. Wait for its turn to finish before continuing here".into());}
                 crate::agent_sessions::prepare_history_bases(&source_home,&home,file,&path)?;
             }
-            let mut command = command(&profile, &path, &home, mode, prompt, &key, resume.map(|target| target.session_id.as_str()))?;
+            let mut command = command(&profile, &path, &home, mode, prompt, &key, resume.map(|target| target.session_id.as_str()), repo.is_none(), selected_model)?;
             if repo.is_none() && profile.provider == "codex" && !profile.subscription {
                 command.arg("--skip-git-repo-check");
             }
@@ -303,6 +303,44 @@ fn write_profiles(root: &Path, profiles: &[Profile]) -> std::io::Result<()> {
     std::fs::write(&temporary, serde_json::to_vec_pretty(profiles)?)?;
     std::fs::rename(temporary, root.join("agent-profiles.json"))
 }
+pub fn cursor_models(root: &Path, profile_id: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
+    use std::io::{Read, Seek};
+    let program = crate::provider_paths::resolve(root, "cursor-agent")?.ok_or("Cursor CLI is not installed.")?;
+    let workspace = tempfile::tempdir().map_err(|error| error.to_string())?;
+    let mut listing = tempfile::tempfile().map_err(|error| error.to_string())?;
+    let output = listing.try_clone().map_err(|error| error.to_string())?;
+    let mut command = Command::new(program);
+    command.arg("models").current_dir(workspace.path()).env_remove("CURSOR_API_KEY")
+        .env("NO_COLOR", "1").stdin(Stdio::null()).stdout(output).stderr(Stdio::null());
+    if let Some(id) = profile_id {
+        command.env("CURSOR_API_KEY", entry(id)?.get_password().map_err(|_| "Cursor API key is unavailable.")?);
+    }
+    let mut child = command.spawn().map_err(|error| error.to_string())?;
+    let start = std::time::Instant::now();
+    loop {
+        if let Some(status) = child.try_wait().map_err(|error| error.to_string())? {
+            if !status.success() { return Err("Cursor could not list models for this account.".into()); }
+            break;
+        }
+        if start.elapsed() >= std::time::Duration::from_secs(12) {
+            let _ = child.kill();
+            let _ = child.wait();
+            return Err("Cursor model listing timed out.".into());
+        }
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    listing.rewind().map_err(|error| error.to_string())?;
+    let mut text = String::new();
+    listing.take(128 * 1024).read_to_string(&mut text).map_err(|error| error.to_string())?;
+    let models: Vec<_> = text.lines().filter_map(|line| {
+        let (id, name) = line.trim().split_once(" - ")?;
+        if id.is_empty() || name.trim().is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)) { return None; }
+        Some(serde_json::json!({"model":id,"displayName":name.trim()}))
+    }).collect();
+    if models.is_empty() { return Err("Cursor returned no available models.".into()); }
+    Ok(models)
+}
+
 fn command(
     profile: &Profile,
     path: &Path,
@@ -311,6 +349,8 @@ fn command(
     prompt: &str,
     key: &str,
     session_id: Option<&str>,
+    app_workspace: bool,
+    model: Option<&str>,
 ) -> Result<Command, String> {
     if !matches!(mode, "analyze" | "edit" | "full") {
         return Err("Unknown agent mode".into());
@@ -335,6 +375,9 @@ fn command(
             command.arg("-");
         }
         "cursor" => {
+            // App runs use a fresh, empty directory created by Cerberus.
+            if app_workspace { command.arg("--trust"); }
+            if let Some(model) = model.filter(|value| !value.is_empty()) { command.args(["--model", model]); }
             if let Some(id) = session_id { command.args(["--resume", id]); }
             if mode != "analyze" {
                 command.arg("--force");
@@ -480,6 +523,8 @@ mod tests {
             "--bad;echo secret",
             "key",
             None,
+            false,
+            None,
         )
         .unwrap();
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
@@ -489,7 +534,7 @@ mod tests {
             .get_envs()
             .any(|(k, v)| k == "CODEX_HOME" && v == Some(std::ffi::OsStr::new("/profile"))));
         profile.subscription=true;
-        let subscription=command(&profile,Path::new("/repo"),Path::new("/account-home"),"edit","task","must-not-be-used",None).unwrap();
+        let subscription=command(&profile,Path::new("/repo"),Path::new("/account-home"),"edit","task","must-not-be-used",None,false,None).unwrap();
         let subscription_args:Vec<_>=subscription.get_args().map(|a|a.to_str().unwrap()).collect();
         assert!(subscription_args.contains(&"forced_login_method=\"chatgpt\""));
         assert!(subscription_args.contains(&"app-server"));
@@ -505,10 +550,19 @@ mod tests {
             "task",
             "key",
             None,
+            false,
+            None,
         )
         .unwrap();
+        let app = command(&profile, Path::new("/app-workspace"), Path::new("/profile"),
+            "analyze", "task", "key", None, true, Some("auto")).unwrap();
+        let app_args: Vec<_> = app.get_args().map(|arg| arg.to_str().unwrap()).collect();
+        assert!(app_args.split(|arg| *arg == "--").next().unwrap().contains(&"--trust"));
+        assert!(app_args.windows(2).any(|pair| pair == ["--sandbox", "enabled"]));
+        assert!(!app_args.contains(&"--force"));
         let edit_args: Vec<_> = edit.get_args().map(|a| a.to_str().unwrap()).collect();
         assert!(edit_args.contains(&"--force"));
+        assert!(!edit_args.contains(&"--trust"));
         assert!(edit_args
             .windows(2)
             .any(|pair| pair == ["--sandbox", "enabled"]));
@@ -520,6 +574,8 @@ mod tests {
             "--bad",
             "key",
             None,
+            false,
+            None,
         )
         .unwrap();
         let args: Vec<_> = cmd.get_args().map(|a| a.to_str().unwrap()).collect();
@@ -530,7 +586,7 @@ mod tests {
     fn resume_commands_keep_session_and_permissions_explicit() {
         for provider in ["codex", "cursor"] {
             let profile = Profile {id:"p".into(),label:"Work".into(),provider:provider.into(),executable:provider.into(),..Profile::default()};
-            let command = command(&profile, Path::new("/repo"), Path::new("/home/profile"), "analyze", "next message", "secret", Some("session123")).unwrap();
+            let command = command(&profile, Path::new("/repo"), Path::new("/home/profile"), "analyze", "next message", "secret", Some("session123"), false, None).unwrap();
             let args: Vec<_> = command.get_args().map(|arg| arg.to_str().unwrap()).collect();
             assert!(args.windows(2).any(|pair| pair == [if provider == "codex" {"resume"} else {"--resume"}, "session123"]));
             assert!(args.windows(2).any(|pair| pair == ["--sandbox", if provider == "codex" {"read-only"} else {"enabled"}]));

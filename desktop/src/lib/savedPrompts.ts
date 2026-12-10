@@ -394,6 +394,17 @@ export async function runAppAutomationOnFailure(workflowId:string, failed:Pick<A
  await startAppFailureWorkflow(workflow,log,values,true);
 }
 
+export async function runAppAutomationOnFailures(workflowId:string, failures:Parameters<typeof runAppAutomationOnFailure>[1][], values:AutomationInputValues){
+ if(failures.length===1)return runAppAutomationOnFailure(workflowId,failures[0],values);
+ let failed=0;
+ let firstError='';
+ for(const failure of failures){
+   try{await runAppAutomationOnFailure(workflowId,failure,values);}
+   catch(error){failed++;firstError ||= String(error);}
+ }
+ if(failed)throw Error(`${failed} of ${failures.length} runs could not complete. ${firstError}`);
+}
+
 async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationLog, values:AutomationInputValues, manual=false){
  const {repositoryId:target}=failure;
  const inputValues=manual?resolveInputValues(workflow.manualInputs||[],values):{};
@@ -431,8 +442,8 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
  const revision=failed?.prompt===action?automationConfigurationRevision([failed]):'';
  const ruleRevision=automationConfigurationRevision([workflow]);
  const outputs=(workflow.emitsHandoffs||[]).map(emittedHandoff);
- queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
-   {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',outputs,values:inputValues},
+ await queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
+   {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
    ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
    task=>executeAppAutomation(workflow,async log=>{
      const response=await task();

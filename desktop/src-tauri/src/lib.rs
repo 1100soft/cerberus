@@ -427,11 +427,29 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             cancelled,
             Some(output),
             tracking,
+            None,
         )
     })
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn cursor_available_models(account_id: String, account_kind: String, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let root = state.data_dir.clone();
+    let agents = state.agents.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match account_kind.as_str() {
+            "profile" if agents.profiles(&root)?.iter().any(|profile| profile.id == account_id && profile.provider == "cursor") => {
+                agents::cursor_models(&root, Some(&account_id))
+            }
+            "connected" if external_identities::identities(&root).iter().any(|identity| identity.id == account_id && identity.provider == "cursor" && identity.connected) => {
+                agents::cursor_models(&root, None)
+            }
+            _ => Err("Connect the selected Cursor account first.".into()),
+        }
+    }).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn run_cerberus_agent(
     provider: String,
@@ -469,7 +487,7 @@ async fn run_cerberus_agent(
             ("cursor" | "claude", "connected") => {
                 let result = prompt_delivery::new_cli_conversation(
                     &root, workspace.path(), None, &provider, &account_id, "analyze",
-                    &prompt, None, None, None, None,
+                    &prompt, None, None, None, None, model.as_deref(),
                 )?;
                 Ok(result["text"].as_str().unwrap_or_default().into())
             }
@@ -1740,6 +1758,7 @@ pub fn run() {
             remove_agent_profile,
             run_agent,
             run_cerberus_agent,
+            cursor_available_models,
             agent_resume_status,
             cancel_agent,
             prompt_capability,

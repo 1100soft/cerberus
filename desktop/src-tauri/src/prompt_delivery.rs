@@ -61,7 +61,7 @@ fn response_text(value:&Value)->Option<&str>{
     None
 }
 
-pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:Option<&str>,provider:&str,identity_id:&str,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>)->Result<Value,String>{
+pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:Option<&str>,provider:&str,identity_id:&str,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>,model:Option<&str>)->Result<Value,String>{
     if !matches!(provider,"cursor"|"claude")||!matches!(mode,"analyze"|"edit"|"full") {return Err("Unsupported provider or permission mode".into());}
     if prompt.trim().is_empty()||prompt.len()>100_000{return Err("Enter a prompt of at most 100,000 characters".into());}
     if session_id.is_some_and(|id|!valid_id(id)){return Err("Invalid session ID".into());}
@@ -81,6 +81,11 @@ pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:Option<&str>,pr
     command.current_dir(repo).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     if provider=="cursor"{
         command.args(["--print","--output-format","json"]);
+        if let Some(model)=model.filter(|value|!value.is_empty()){command.args(["--model",model]);}
+        if repository_key.is_none() {
+            // The App agent uses a fresh, empty Cerberus-owned directory.
+            command.env_remove("CURSOR_API_KEY").args(["--trust", "--sandbox", "enabled"]);
+        }
         if mode=="analyze"{command.args(["--mode","ask"]);}else{command.arg("--force");}
         if let Some(id)=session_id{command.args(["--resume",id]);}
     }else{

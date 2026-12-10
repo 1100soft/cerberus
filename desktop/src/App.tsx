@@ -556,7 +556,7 @@ export function App() {
       {showShortcuts && <section className="shortcut-help" aria-label="Keyboard shortcuts"><header><h2>Keyboard shortcuts</h2><button onClick={() => setShowShortcuts(false)}>Close</button></header>{Object.entries(shortcuts).map(([id,shortcut]) => <p key={id}><kbd>{shortcut.label}</kbd> {shortcut.description}</p>)}<p>Project action keys are shown on the selected card. Escape closes menus before returning to project actions.</p></section>}
       <ChatgptLoginDialog onSetup={()=>setProviderSetup('codex')}/>
       {providerSetup && <ProviderSetup provider={providerSetup} onClose={() => setProviderSetup(undefined)} />}
-      <AgentsPanel identities={identities} onSetup={setProviderSetup} visible={showAgents} />
+      <AgentsPanel identities={identities} externalIdentities={externalAccounts.identities} onSetup={setProviderSetup} visible={showAgents} />
       {(emailVisited||showFeedback)&&<div className="email-page-cache" hidden={!showFeedback} style={{display:showFeedback?'contents':'none'}}><FeedbackPanel repositories={repositories} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject} active={showFeedback}/></div>}
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
       {showAutomation && <section className="automation-page" aria-label="Automation"><div className="automation-scope-controls" aria-label="Automation scope">
