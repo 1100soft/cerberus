@@ -403,7 +403,7 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
    {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',provider:workflow.provider,model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
    ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
    run,proposal=>applyCerberusCorrection(proposal,true),manual,
-   {canRetry:!!failure.retry&&!failure.dismissed,canResume:canResumeInterruptedAutomation(failure),emittedHandoffs:failure.emittedHandoffs||[],superseded});
+   {canRetry:!!failure.retry&&!failure.dismissed&&!expiredRuns.has(retryKey(failure)),canResume:canResumeInterruptedAutomation(failure),emittedHandoffs:failure.emittedHandoffs||[],superseded});
 }
 
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
@@ -431,7 +431,7 @@ export async function applyCerberusCorrection(correction:AutomationCorrection,re
  const current=jobs.find(job=>job.id===log.automationId);
  if(resolution==='retry'&&replacement===correction.before){
    const entry=await api.readAutomationLog(log.automationId,log.repositoryId,log.runId);
-   if(entry.status!=='error')throw Error('The saved run is no longer failed.');
+   if(entry.status!=='error'||entry.dismissed)throw Error('The saved run is no longer available to retry.');
    if(!blockedRuns.has(retryKey(entry)))await refreshBlockedAutomations();
    await retryBlockedAutomation(entry,false,undefined,true);
    return '';

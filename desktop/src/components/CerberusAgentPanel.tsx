@@ -88,9 +88,10 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
     setSaving(true);
     setResult('');
     try {
-      const warning = await applyCerberusCorrection(state.correction, retry);
+      const correction = state.correction;
+      const warning = await applyCerberusCorrection(correction, retry);
       dismissCerberusCorrection();
-      setResult(warning || (state.correction.resolution==='delete'?'Failed run deleted.':retry ? 'Action updated. See the automation log for the retry result.' : 'Action updated.'));
+      setResult(warning || (correction.resolution === 'delete' ? 'Failed run deleted.' : correction.resolution === 'retry' ? 'Recovery completed. The old failed entry was removed.' : retry ? 'Action updated. See the automation log for the retry result.' : 'Action updated.'));
     } catch (error) {
       setResult(String(error));
     } finally {
