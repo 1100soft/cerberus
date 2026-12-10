@@ -352,7 +352,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     tauri::async_runtime::spawn_blocking(move||prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -427,12 +427,39 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             cancelled,
             Some(output),
             tracking,
-            None,
+            model.as_deref(),
         )
     })
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn app_automation_account(provider: String, state: State<'_, AppState>) -> Result<Value, String> {
+    let root = state.data_dir.clone();
+    let agents = state.agents.clone();
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut accounts = Vec::new();
+        if matches!(provider.as_str(), "cursor" | "codex") {
+            for profile in agents.profiles(&root)?.into_iter().filter(|item| item.provider == provider && !item.disconnected) {
+                accounts.push(serde_json::json!({"id":profile.id,"provider":provider,"label":profile.label,"kind":"profile","subscription":profile.subscription}));
+            }
+        }
+        if matches!(provider.as_str(), "cursor" | "claude") {
+            for identity in external_identities::identities(&root).into_iter().filter(|item| item.provider == provider && item.connected) {
+                accounts.push(serde_json::json!({"id":identity.id,"provider":provider,"label":identity.label,"kind":"connected"}));
+            }
+        }
+        if provider == "copilot" {
+            for identity in db.identities()?.into_iter().filter(|item|item.provider_username.is_some() && oauth::github_token(&item.id).is_ok()) {
+                accounts.push(serde_json::json!({"id":identity.id,"provider":provider,"label":identity.label,"kind":"connected"}));
+            }
+        }
+        if accounts.len() == 1 { return Ok(accounts.remove(0)); }
+        Err(format!("Select a connected {provider} account in the Cerberus panel."))
+    }).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 async fn cursor_available_models(account_id: String, account_kind: String, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
     let root = state.data_dir.clone();
@@ -1759,6 +1786,7 @@ pub fn run() {
             run_agent,
             run_cerberus_agent,
             cursor_available_models,
+            app_automation_account,
             agent_resume_status,
             cancel_agent,
             prompt_capability,

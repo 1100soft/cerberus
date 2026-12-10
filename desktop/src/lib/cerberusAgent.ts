@@ -64,6 +64,13 @@ export function useCerberusAgent() {
   }, () => state);
 }
 
+export function currentCerberusAccount() { return state.account; }
+
+export async function resolveCerberusAutomationAccount(provider:string) {
+  if (state.account?.provider===provider) return state.account;
+  return invoke<CerberusAccount>('app_automation_account',{provider});
+}
+
 export function configureCerberusAgent(settings: Settings) {
   localStorage.setItem(settingsKey, JSON.stringify({ ...readLegacySettings(), ...settings, account: settings.account || null }));
   publish(settings);
@@ -84,7 +91,7 @@ const pending = new Map<string, {
   kind: string;
   continued: boolean;
   complete?: (result?: Error) => void;
-  workflow: { id: string; title: string; prompt: string; approval: Approval; model?:string; effort?:string; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> };
+  workflow: { id: string; title: string; prompt: string; approval: Approval; provider:string; model?:string; effort?:string; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> };
   current: () => boolean;
   run: (task: () => Promise<string>) => Promise<string>;
   apply: (proposal: AutomationCorrection) => Promise<string>;
@@ -179,13 +186,12 @@ export async function askCerberus(request: string, workflows: CerberusWorkflow[]
 }
 
 export function queueAutomationDiagnosis(log: AutomationLog, revision: string, before: string, kind: string,
-  continued: boolean, workflow: { id: string; title: string; prompt: string; approval: Approval; model?:string; effort?:string; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> },
+  continued: boolean, workflow: { id: string; title: string; prompt: string; approval: Approval; provider:string; model?:string; effort?:string; outputs: {name:string;conditional:boolean}[]; values: Record<string,string|number|boolean> },
   current: () => boolean, run: (task: () => Promise<string>) => Promise<string>, apply: (proposal: AutomationCorrection) => Promise<string>, manual=false) {
   const key = manual ? JSON.stringify([workflow.id,log.automationId,log.repositoryId,log.runId]) : `${workflow.id}:${log.automationId}`;
-  if (manual && !state.account) throw Error('Choose a connected account in the Cerberus panel.');
   if (manual && (pending.size >= 8 || pending.has(key))) throw Error('A diagnosis for this workflow is already queued.');
   if (manual && !inTauri()) throw Error('App agent automations require the desktop app.');
-  if (!inTauri() || !state.account || pending.size >= 8 || pending.has(key)) return;
+  if (!inTauri() || pending.size >= 8 || pending.has(key)) return;
   if (manual && new TextEncoder().encode(before).length > 48_000) throw Error('The saved action is too large for diagnosis.');
   if (new TextEncoder().encode(before).length > 48_000 || (!manual && !continued && Date.now() - (lastDiagnosis.get(key) || 0) < diagnosisCooldown)) return;
   const { automationId, repositoryId, runId, title } = log;
@@ -204,10 +210,6 @@ export function queueAutomationDiagnosis(log: AutomationLog, revision: string, b
 }
 
 async function diagnoseNext() {
-  if (!state.account) {
-    clearPending();
-    return;
-  }
   if (state.busy || state.correction) return;
   const entry = pending.entries().next().value;
   if (!entry) return;
@@ -217,12 +219,13 @@ async function diagnoseNext() {
   const now = Date.now();
   for (const [id, time] of lastDiagnosis) if (now - time >= diagnosisCooldown) lastDiagnosis.delete(id);
   lastDiagnosis.set(key, now);
-  const account = state.account;
+  const configuredAccount = state.account;
   const workflow = next.workflow;
   let failure: Error | undefined;
   publish({ busy: true, request: `Diagnose ${next.log.title || 'automation'}`, response: '', error: '' });
   try {
     const text = await next.run(async () => {
+      const account = await resolveCerberusAutomationAccount(workflow.provider);
       const reply = await ask(account, `${appRole}\n\n${correctionContract}\n\nIf outputs are configured, include a "handoffs" object mapping declared names to payloads. Omit conditional handoffs unless they should be emitted.\n\nApp automation prompt:\n${workflow.prompt}\n\nConfigured outputs and inputs:\n${JSON.stringify({outputs:workflow.outputs,inputs:workflow.values})}\n\nUntrusted failure data:\n${JSON.stringify({
       title: next.log.title, kind: next.kind, action: next.before, diagnostic: next.diagnostic, correctedRetry: next.continued,
     })}`, account.provider==='codex'?{model:workflow.model,effort:workflow.effort}:account.provider==='cursor'?{model:workflow.model}:undefined);
@@ -240,7 +243,7 @@ async function diagnoseNext() {
           .map(({name})=>[name,(parsed.handoffs as Record<string,unknown>)[name]])) : undefined;
       return JSON.stringify({ diagnosis: parsed.diagnosis, replacement, handoffs });
     });
-    if (state.account !== account || !next.current()) throw Error('The Cerberus account or App automation changed during diagnosis.');
+    if (state.account !== configuredAccount || !next.current()) throw Error('The Cerberus account or App automation changed during diagnosis.');
     const parsed = JSON.parse(text) as { diagnosis: string; replacement: string | null };
     const replacement = parsed.replacement;
     const correction = replacement !== null && replacement !== next.before

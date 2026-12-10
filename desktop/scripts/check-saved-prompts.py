@@ -579,6 +579,11 @@ script = r"""
  document.querySelector('.automation-list-header button').click();await wait(()=>document.querySelector('[aria-label="New automation"]'));
  await choose('Condition','automationFailed');
  assert(!document.querySelector('.automation-repositories,.automation-branch'),'App editor contains project targeting');
+ assert(document.querySelector('[aria-label="Execution agent"]'),'App editor hides the shared execution provider');
+ await choose('Execution agent','cursor');
+ assert(document.querySelector('[aria-label="Model"]'),'Cursor App automation hides the shared model selector');
+ await choose('Execution agent','codex');
+
  const appName=document.querySelector('.automation-dialog [aria-label="Automation name"]');
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(appName,'Fixture app correction');appName.dispatchEvent(new Event('input',{bubbles:true}));
  enterText(document.querySelector('[aria-label="Prompt to save"]'),'Diagnose the failed action.');await pause();

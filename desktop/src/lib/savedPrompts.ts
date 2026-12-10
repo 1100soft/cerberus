@@ -1,4 +1,4 @@
-import { legacyFailureAutomation, queueAutomationDiagnosis, type Approval, type AutomationCorrection } from './cerberusAgent';
+import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type Approval, type AutomationCorrection } from './cerberusAgent';
 import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, type DeclaredOutput } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
@@ -337,7 +337,7 @@ function migrateFailureAutomation() {
   if (!jobs.some(job => job.id === id)) {
     const legacy = legacyFailureAutomation();
     savePrompt({
-      ...legacy, id, scope: 'app', provider: 'codex', kind: 'prompt', target: 'new',
+      ...legacy, id, scope: 'app', provider: (currentCerberusAccount()?.provider as Provider)||'codex', kind: 'prompt', target: 'new',
       repositoryId: '', repositoryIds: [], threadId: '', editor: 'vscode',
       trigger: 'automationFailed', conditions: ['automationFailed'], minutes: 60, nextAt: 0,
     });
@@ -443,7 +443,7 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
  const ruleRevision=automationConfigurationRevision([workflow]);
  const outputs=(workflow.emitsHandoffs||[]).map(emittedHandoff);
  await queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
-   {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
+   {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',provider:workflow.provider,model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
    ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
    task=>executeAppAutomation(workflow,async log=>{
      const response=await task();
@@ -742,7 +742,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             retryContext.chatId=agentChatId;attachConversation();
             result=await waitForAgentChat(agentChatId!);
             activity=getAgentChat(agentChatId!)?.activity||'';
-          }else {const run=await runExternalAutomation(repositoryId,account.profile,turnPrompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},previous?.id,runId);result=run.text;agentChatId=run.chatId;retryContext.chatId=agentChatId;activity=getAgentChat(run.chatId)?.activity||'';}
+          }else {const run=await runExternalAutomation(repositoryId,account.profile,turnPrompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},previous?.id,runId,account.profile.provider===job.provider?job.model:undefined);result=run.text;agentChatId=run.chatId;retryContext.chatId=agentChatId;activity=getAgentChat(run.chatId)?.activity||'';}
           response=result;
           if(job.architectureRole==='review'){
             if(!eventSha||!log.architectureTarget)throw Error('Architecture review is missing its commit or destination.');
@@ -1463,7 +1463,16 @@ async function processHistoryCommands(){
 }
 
 export function startSavedPromptScheduler(){
-  try{migrateFailureAutomation();}catch(error){console.warn('App automation migration:',error);}
+  try{
+    migrateFailureAutomation();
+    const marker='gitcerberus.appExecutionProvider.v1';
+    if(inTauri()&&!localStorage.getItem(marker)){
+      const provider=currentCerberusAccount()?.provider as Provider|undefined;
+      const changed=jobs.filter(job=>job.scope==='app'&&(job.kind==='prompt'||!job.kind)&&provider&&job.provider!==provider);
+      if(provider&&changed.length)publishDefinitions(jobs.map(job=>changed.includes(job)?{...job,provider}:job),new Set(changed.map(job=>job.id)));
+      localStorage.setItem(marker,'true');
+    }
+  }catch(error){console.warn('App automation migration:',error);}
   installInboxTriage();
   void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
   // The dashboard remains mounted when the Tauri window is hidden. A crash or
