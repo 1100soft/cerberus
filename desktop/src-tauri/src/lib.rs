@@ -312,7 +312,7 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
                 automation_worktrees::advance_session_checkout(Path::new(&repo.local_path),revision)?;
             }
         }
-        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, &repo, &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
+        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -352,7 +352,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     tauri::async_runtime::spawn_blocking(move||prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -418,7 +418,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
         prompt_delivery::new_cli_conversation(
             &root,
             &repo,
-            &key,
+            Some(&key),
             &provider,
             &identity_id,
             &mode,
@@ -427,11 +427,75 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             cancelled,
             Some(output),
             tracking,
+            model.as_deref(),
         )
     })
     .await
     .map_err(|e| e.to_string())?
 }
+#[tauri::command]
+async fn cursor_available_models(account_id: String, account_kind: String, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+    let root = state.data_dir.clone();
+    let agents = state.agents.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        match account_kind.as_str() {
+            "profile" if agents.profiles(&root)?.iter().any(|profile| profile.id == account_id && profile.provider == "cursor") => {
+                agents::cursor_models(&root, Some(&account_id))
+            }
+            "connected" if external_identities::identities(&root).iter().any(|identity| identity.id == account_id && identity.provider == "cursor" && identity.connected) => {
+                agents::cursor_models(&root, None)
+            }
+            _ => Err("Connect the selected Cursor account first.".into()),
+        }
+    }).await.map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
+async fn run_cerberus_agent(
+    provider: String,
+    account_id: String,
+    account_kind: String,
+    prompt: String,
+    model: Option<String>,
+    reasoning_effort: Option<String>,
+    output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
+    state: State<'_, AppState>,
+) -> Result<String, String> {
+    let _awake = awake::acquire();
+    let root = state.data_dir.clone();
+    let agents = state.agents.clone();
+    let codex = state.codex.clone();
+    let workspace = tauri::async_runtime::spawn_blocking(tempfile::tempdir)
+        .await.map_err(|error| error.to_string())?
+        .map_err(|error| format!("Could not create Cerberus agent workspace: {error}"))?;
+    if provider == "copilot" && account_kind == "connected" {
+        let result = copilot::new_conversation(
+            &root, &account_id, workspace.path(), "analyze", &prompt, None, None, None, None,
+        ).await?;
+        return Ok(result["text"].as_str().unwrap_or_default().into());
+    }
+    tauri::async_runtime::spawn_blocking(move || {
+        match (provider.as_str(), account_kind.as_str()) {
+            ("codex" | "cursor", "profile") => {
+                if !agents.profiles(&root)?.iter().any(|p| p.id == account_id && p.provider == provider && !p.disconnected) {
+                    return Err("Connect the selected agent account first.".into());
+                }
+                agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
+                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output)?;
+                Ok(String::new())
+            }
+            ("cursor" | "claude", "connected") => {
+                let result = prompt_delivery::new_cli_conversation(
+                    &root, workspace.path(), None, &provider, &account_id, "analyze",
+                    &prompt, None, None, None, None, model.as_deref(),
+                )?;
+                Ok(result["text"].as_str().unwrap_or_default().into())
+            }
+            _ => Err("Unsupported Cerberus agent account.".into()),
+        }
+    }).await.map_err(|error| error.to_string())?
+}
+
 #[tauri::command]
 fn cancel_draft(request_id:String,state:State<AppState>)->Result<(),String>{state.drafts.cancel(&request_id)}
 #[tauri::command]
@@ -466,7 +530,7 @@ async fn check_script_runtime(repository_id:Option<String>,config:script_runtime
 }
 #[tauri::command]
 async fn run_automation_shell(
-    repository_id: String,
+    repository_id: Option<String>,
     script: String,
     runtime: Option<script_runtime::Runtime>,
     output: tauri::ipc::Channel<shell_automation::ShellChunk>,
@@ -478,9 +542,14 @@ async fn run_automation_shell(
     let root = state.data_dir.clone();
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || {
-        let _project_activity=repository_activity::job(&repository_id)?;
+        let _project_activity = repository_id.as_deref().map(repository_activity::job).transpose()?;
         let _awake = awake::acquire();
-        let repository = db.repository_path(&repository_id)?;
+        let workspace = if repository_id.is_none() { Some(tempfile::tempdir().map_err(|error| error.to_string())?) } else { None };
+        let repository = match (&repository_id, &workspace) {
+            (Some(id), _) => db.repository_path(id)?,
+            (_, Some(workspace)) => workspace.path().to_owned(),
+            _ => return Err("Automation workspace unavailable.".into()),
+        };
         let runtime = match runtime {
             Some(config) if config.preset == "default" => script_runtime::settings(&root)?,
             Some(config) => config,
@@ -490,15 +559,15 @@ async fn run_automation_shell(
             },
         };
         let mut context = context.unwrap_or_default();
-        if let Some(id) = context.get("CERBERUS_RUN_ID").cloned() {
+        if let (Some(repository_id), Some(id)) = (repository_id.as_deref(), context.get("CERBERUS_RUN_ID").cloned()) {
             context.extend(commit_provenance::environment(
                 &root,
                 &repository,
-                &repository_id,
+                repository_id,
                 &id,
             )?);
-            context.extend(feedback::environment(&root, &repository_id, false)?);
-            context.extend(issue_feedback::environment(&root, &repository_id, false)?);
+            context.extend(feedback::environment(&root, repository_id, false)?);
+            context.extend(issue_feedback::environment(&root, repository_id, false)?);
         }
         shell_automation::run_stream_with_runtime(
             &repository,
@@ -1688,6 +1757,8 @@ pub fn run() {
             save_agent_profile,
             remove_agent_profile,
             run_agent,
+            run_cerberus_agent,
+            cursor_available_models,
             agent_resume_status,
             cancel_agent,
             prompt_capability,

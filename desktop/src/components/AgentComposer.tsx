@@ -1,15 +1,14 @@
+import { ConversationPermissions, ConversationModelControls, ConversationSend, ConversationAccountPicker, ConversationInput } from './ConversationControls';
 import {ChatgptConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
 import { retryConversationAction } from '../lib/savedPrompts';
-import { ArrowUp, SquarePen, Square } from 'lucide-react';
+import { Square } from 'lucide-react';
 import { assignedChatgpt,useChatgptAccounts } from '../lib/chatgptAccounts';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { assignedExternalIdentity, useExternalIdentities } from '../lib/externalIdentities';
-import { Select } from './Select';
 import { api, inTauri } from '../lib/api';
-import { chooseModel, chooseEffort, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
+import { useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
 import { sendAgentMessage, stopAgentChat, isInteractiveArchitect, useAgentChats, type AgentProfile, historyResumeTarget, type ResumeStatus } from '../lib/agentChats';
-import { matchesShortcut } from '../lib/shortcuts';
 import type { CodexMessage } from '../types';
 import type { Provider } from './ProviderSetup';
 const drafts = new Map<string,string>();
@@ -97,7 +96,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   }
   const activeProvider = profile?.provider || provider;
   return <form className={`chat-composer${activeProvider ? ` provider-${activeProvider}` : ''}`} onSubmit={event => { event.preventDefault(); void send(); }}>
-    <textarea ref={input} aria-label="Message agent" placeholder={needsNew ? 'Start a new chat with this conversation as context…' : continuing ? 'Continue this conversation…' : 'Ask the agent about this project…'} value={draft} onChange={event => { setDraft(event.target.value); drafts.set(draftKey,event.target.value); }} onKeyDown={event => { if (matchesShortcut(event.nativeEvent, 'chat.send')) { event.preventDefault(); void send(); } }} />
+    <ConversationInput inputRef={input} aria-label="Message agent" placeholder={needsNew ? 'Start a new chat with this conversation as context…' : continuing ? 'Continue this conversation…' : 'Ask the agent about this project…'} value={draft} onChange={event => { setDraft(event.target.value); drafts.set(draftKey,event.target.value); }} onSend={()=>void send()} />
     {!architect && assignedId && (!assignedProfile || assignedProfile.disconnected) && (!provider || provider==='codex') && <small role="alert">The assigned ChatGPT identity is disconnected. Reconnect it in Identities or assign another account.</small>}
     {switchingSession && <small role="status">The selected agent will receive the conversation history. It won’t have access to the previous model’s internal reasoning.</small>}
     {continuing && profile && !switchingSession && <small role="status">{!resumeStatus ? 'Checking whether this conversation can continue…' : resumeStatus.available ? 'Continuing the existing conversation.' : `New chat required: ${resumeStatus.reason}`}</small>}
@@ -112,15 +111,17 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     {!profile&&<small>{allowCursor?'No connected Architect account for this project.':'No connected Codex account for this project.'} <button type="button" onClick={()=>onSetup('codex')}>Set up Codex</button></small>}
     {(capabilities.error||capabilities.data?.modelsError)&&<small role="status">Models unavailable: {capabilities.error||capabilities.data?.modelsError}. The provider default will be used.</small>}
     <div className="chat-composer-actions">
-      {architect && profile && <Select label="Architect provider and account" value={accountValue(profile)} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))}/>}
-      <Select label={architect?'Architect permissions':'Codex permissions'} value={mode} onChange={changeMode} disabled={!!active||sending} options={[{value:'analyze',label:'Read only'},{value:'edit',label:'Project access'},{value:'full',label:'Full access'}]}/>
-      {profile?.subscription&&capabilities.data?.models.length? <Select label={architect?"Architect model":"Codex model"} disabled={!!active||sending} value={model!} onChange={value=>architect?setArchitectModel({profileId:profile.id,model:value}):chooseModel(profile.id,value)} options={capabilities.data.models.map(item=>({value:item.model,label:item.displayName}))}/>:null}
-      {profile?.subscription&&model&&capabilities.data?.models.find(item=>item.model===model)?.supportedReasoningEfforts.length?<Select label="Codex reasoning effort" disabled={!!active||sending} value={effort!} onChange={value=>chooseEffort(profile.id,model,value)} options={capabilities.data.models.find(item=>item.model===model)!.supportedReasoningEfforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))}/>:null}
-      {showAccountPicker && <Select label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
+      {architect && profile && <ConversationAccountPicker label="Architect provider and account" value={accountValue(profile)} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))}/>}
+      <ConversationPermissions label={architect?'Architect permissions':'Codex permissions'} value={mode} onChange={changeMode} disabled={!!active||sending}/>
+      <ConversationModelControls profile={profile} capabilities={capabilities} model={model} effort={effort} disabled={!!active||sending}
+        onModelChange={architect&&profile ? value=>setArchitectModel({profileId:profile.id,model:value}) : undefined}/>
+      {showAccountPicker && <ConversationAccountPicker label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
       {!architect&&chat?.profile.subscription&&chat.profile.id!==profile?.id
         ? !chat.profile.disconnected&&<StoredChatgptConversationUsage accountId={chat.profile.id}/>
         : <ChatgptConversationUsage data={capabilities.data}/>}
-      {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <button className="chat-send" type={needsNew ? 'button' : 'submit'} onClick={needsNew ? () => { void send(true); } : undefined} disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume} aria-label={needsNew ? "Start new chat" : "Send message"} title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : 'Send message · Ctrl+Enter'}>{needsNew ? <SquarePen size={18}/> : <ArrowUp size={18}/>}</button>}
+      {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <ConversationSend fresh={needsNew} onClick={needsNew ? () => { void send(true); } : undefined}
+        disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume}
+        title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : undefined}/>}
     </div>
   </form>;
 }

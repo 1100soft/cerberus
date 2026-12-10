@@ -1,3 +1,4 @@
+import type { ExternalIdentity } from '../lib/externalIdentities';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { type Provider } from './ProviderSetup';
@@ -13,7 +14,7 @@ const agents: Array<{ id: Provider; title: string; tool: string; summary: string
   { id: 'copilot', title: 'Copilot', tool: 'copilot', summary: 'Uses a GitHub account already connected in Identities.', signIn: 'GitHub identity' },
   { id: 'claude', title: 'Claude', tool: 'claude', summary: 'Claude Code CLI for transcripts and sign-in.', signIn: 'Claude account' },
 ];
-export function AgentsPanel({ visible, identities, onSetup }: { visible: boolean; identities: Identity[]; onSetup: (provider: Provider) => void }) {
+export function AgentsPanel({ visible, identities, externalIdentities, onSetup }: { visible: boolean; identities: Identity[]; externalIdentities: ExternalIdentity[]; onSetup: (provider: Provider) => void }) {
   const [profiles, setProfiles] = useState<Profile[]>([]);
   const [settings] = useProviderPreferences();
   const [installation, setInstallation] = useState<Partial<Record<Provider, ToolStatus>>>({});
@@ -43,10 +44,17 @@ export function AgentsPanel({ visible, identities, onSetup }: { visible: boolean
     <header><h1>Agents</h1><p>Install each CLI, then connect the account it uses. Chat from a project’s conversation pane.</p></header>
     <p className="agent-page-status">{inTauri() ? `${ready} of ${agents.length} CLIs ready.` : 'Agent detection, execution, and credential storage require the desktop app.'} Setup installs the CLI. Identities connects the account. Conversations stay off until you enable that provider.</p>
     <div className="agent-cards">{agents.map(agent => {
-      const github = identities.filter(identity => identity.connected !== false);
+      const github = identities.filter(identity => !!identity.providerUsername && identity.connected !== false);
       const accounts = agent.id === 'copilot'
         ? github.map(identity => ({ id: identity.id, label: identity.providerUsername ? `@${identity.providerUsername}` : identity.label, detail: 'GitHub account · Copilot', onManage: () => window.dispatchEvent(new Event('show-identities')) }))
         : profiles.filter(p => p.provider === agent.id).map(account => ({ id: account.id, label: account.label, detail: account.subscription ? `ChatGPT subscription · ${account.disconnected ? 'Disconnected' : 'Connected'}` : 'API key saved', onManage: () => account.subscription ? window.dispatchEvent(new Event('show-identities')) : onSetup(agent.id) }));
+      for (const identity of externalIdentities.filter(item => item.provider === agent.id)) {
+        accounts.push({
+          id: identity.id, label: identity.label,
+          detail: `CLI account · ${identity.connected ? 'Connected' : 'Disconnected'}`,
+          onManage: () => window.dispatchEvent(new CustomEvent('show-identities')),
+        });
+      }
       const status = installation[agent.id];
       const installed = !!status?.path;
       const running = runs.filter(run => run.running && run.profile.provider === agent.id).length;

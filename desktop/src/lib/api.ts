@@ -112,10 +112,10 @@ export const api = {
     if (!inTauri()) throw new Error('Automatic delivery requires the desktop app.');
     return invoke<string>('submit_saved_prompt',{repositoryId,provider,threadId,prompt}).catch(refreshIdentityOnAgentError(provider));
   },
-  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string):Promise<{text:string;sessionId?:string}>{
+  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string,model?:string):Promise<{text:string;sessionId?:string}>{
     if (!inTauri()) throw new Error('Agent execution requires the desktop app.');
     const output=new Channel<Record<string,unknown>>();output.onmessage=onOutput||(()=>{});
-    return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,output}).catch(refreshIdentityOnAgentError(provider));
+    return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,model,output}).catch(refreshIdentityOnAgentError(provider));
   },
   async cancelDraft(requestId:string):Promise<void>{
     if (!inTauri()) return;
@@ -126,7 +126,7 @@ export const api = {
   async saveScriptRuntime(config:ScriptRuntime){if(inTauri())await invoke('save_script_runtime',{config});else localStorage.setItem('gitcerberus.scriptRuntime',JSON.stringify(config));},
   async scriptRuntimeCandidates(repositoryId?:string):Promise<RuntimeStatus[]>{return inTauri()?invoke('script_runtime_candidates',{repositoryId:repositoryId||null}):[];},
   async checkScriptRuntime(config:ScriptRuntime,repositoryId?:string,script=''):Promise<RuntimeStatus>{if(config.preset==='auto')config=resolveScriptRuntime(script,config,await api.scriptRuntimeSettings());return inTauri()?invoke('check_script_runtime',{config,repositoryId:repositoryId||null}):{preset:config.preset,executable:config.executable||config.preset,version:'Demo runtime'};},
-  async runAutomationShell(repositoryId:string,script:string,onOutput?:(chunk:{stream:string;text:string})=>void,handoffInputPath?:string,handoffOutputPaths:Record<string,string>={},context:Record<string,string>={},runtime?:ScriptRuntime):Promise<{result:string;stdout:string;stderr:string}>{
+  async runAutomationShell(repositoryId:string|null,script:string,onOutput?:(chunk:{stream:string;text:string})=>void,handoffInputPath?:string,handoffOutputPaths:Record<string,string>={},context:Record<string,string>={},runtime?:ScriptRuntime):Promise<{result:string;stdout:string;stderr:string}>{
     if (!inTauri()) throw new Error('Script automations require the desktop app.');
     const output=new Channel<{stream:string;text:string}>();
     output.onmessage=onOutput||(()=>{});

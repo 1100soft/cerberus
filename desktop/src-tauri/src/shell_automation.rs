@@ -35,7 +35,7 @@ pub fn run_stream_with_runtime(repository:&Path,script:&str,channel:Option<Chann
     command.args(args).arg(file.path()).current_dir(repository).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     for (name,_) in std::env::vars_os(){if name.to_string_lossy().starts_with("CERBERUS_"){command.env_remove(name);}}
     let state=crate::repository_changes::checkout_state(repository)?;
-    for name in ["CERBERUS_REPOSITORY_ID","CERBERUS_REPOSITORY_NAME","CERBERUS_AUTOMATION_ID","CERBERUS_AUTOMATION_NAME","CERBERUS_RUN_ID","CERBERUS_CONDITIONS","CERBERUS_CI_RUN_URL","CERBERUS_CI_CONCLUSION"] {command.env(name,context.get(name).map(String::as_str).unwrap_or(""));}
+    for name in ["CERBERUS_REPOSITORY_ID","CERBERUS_REPOSITORY_NAME","CERBERUS_AUTOMATION_ID","CERBERUS_AUTOMATION_NAME","CERBERUS_RUN_ID","CERBERUS_CONDITIONS","CERBERUS_CI_RUN_URL","CERBERUS_CI_CONCLUSION","CERBERUS_FAILED_AUTOMATION_ID","CERBERUS_FAILED_RUN_ID","CERBERUS_FAILED_PROJECT_ID","CERBERUS_FAILED_LOG"] {command.env(name,context.get(name).map(String::as_str).unwrap_or(""));}
     for (name,value) in context {
         if let Some(suffix)=name.strip_prefix("CERBERUS_INPUT_") {
             if !suffix.is_empty() && suffix.bytes().all(|byte|byte.is_ascii_uppercase()||byte.is_ascii_digit()||byte==b'_') {

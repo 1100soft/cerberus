@@ -45,6 +45,8 @@
           "repositoryIds"
         ],
         "properties": {
+          "scope": { "enum": ["project", "app"] },
+          "approval": { "enum": ["required", "unattended"] },
           "title": {
             "type": "string"
           },
@@ -207,6 +209,7 @@
                 "commit",
                 "ciPass",
                 "ciFail",
+                "automationFailed",
                 "handoff",
                 "idleTime",
                 "push",
@@ -232,6 +235,7 @@
                   "commit",
                   "ciPass",
                   "ciFail",
+                  "automationFailed",
                   "handoff",
                   "idleTime",
                   "push",

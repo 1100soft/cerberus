@@ -58,6 +58,41 @@ confirm the completed turn before replacing its saved response. If another Codex
 conversation is running in the same checkout, **View running conversation** opens
 it; Stop is available only in the conversation it controls.
 
+## Cerberus agent
+
+Open **Talk to Cerberus** on the right edge and choose a connected Codex,
+Cursor, Claude, or Copilot account in the composer. The panel stays open while
+switching pages. App configuration mode can propose edits to existing agent
+prompts and scripts. Review these edits in the conversation before applying.
+Each request uses the provider's analysis permissions in a temporary workspace
+without a project checkout or project mail and issue tools.
+
+Under **Automation → App**, edit **Correct failed automation** or create another
+rule in the same list and editor used for project workflows. Choose the execution
+provider and model in that editor. App runs use the Cerberus account when it
+matches the provider. Otherwise, Codex uses the default ChatGPT account from
+Identities when configured. A provider with one connected account can use it
+without an explicit assignment. Its trigger is
+**Automation failed**. The editable prompt directs how it diagnoses failures,
+when it proposes corrections, and when it reports an issue outside workflow
+configuration. The provider receives the failed action and a short error excerpt.
+
+App rules share automation types, run logs, manual inputs, and output settings
+with Project rules. Use **Run** to select a saved failed run. App scripts run
+outside project checkouts and receive failure details in `CERBERUS_FAILED_LOG`.
+Configured handoffs route to the failed run's linked project. For an App agent,
+return conditional handoffs as named payloads in the response's `handoffs`
+object. Scripts use the standard handoff output paths. Notifications emit
+unconditional handoffs.
+
+App rules share workflow storage and run logs with project rules. The correction agent can propose a retry, delete an obsolete failed entry, or leave it for investigation. Approval is required by default. **Apply and retry unattended** lets the agent
+replace the failed workflow's action and retry with the original context and
+existing permissions. This can repeat external side effects. Automatic diagnosis backs off when the provider reports a quota, authentication, or transient service failure. Other providers can continue while it waits. An unchanged interrupted run can resume its saved session. The old failed entry is removed only after a successful recovery. Changing the agent
+account restores required approval. A failed retry can be diagnosed again with
+its new error. The agent stops proposing changes when the prompt directs it to
+report an out-of-scope failure or it returns no replacement. Stale proposals
+cannot overwrite newer edits.
+
 ## Conversation storage
 
 Desktop conversations are saved in Cerberus's native SQLite database. WebKit's

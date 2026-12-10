@@ -18,7 +18,7 @@ export function conditionsCompatible(current: Trigger[], next: Trigger) {
     !(exclusiveEvents.has(next) && current.some(item => exclusiveEvents.has(item)));
 }
 
-const triggers = new Set<Trigger>(['feedback','manual','interval','afterIdle','fileChange','changeCount','commit','ciPass','ciFail','handoff','idleTime','push','pullRequest']);
+const triggers = new Set<Trigger>(['automationFailed','feedback','manual','interval','afterIdle','fileChange','changeCount','commit','ciPass','ciFail','handoff','idleTime','push','pullRequest']);
 
 export function validConditionSets(value: unknown, preserveManualAlternative = false): value is Trigger[][] {
   return Array.isArray(value) && value.length > 0 && value.every(set => {

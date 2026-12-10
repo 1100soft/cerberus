@@ -7,6 +7,13 @@ your connected agent account and its quota. Choose the context project, account
 and available model, describe changes, and review the generated JSON before Apply. Configure agent accounts
 in Cerberus separately; this feature does not install an AI service.
 
+The **Project** and **App** filters use the same workflow definitions. Omitted
+`scope` means Project. App correction rules use `scope: "app"`, an empty
+`repositoryIds` array and the `automationFailed` condition. Agent, Script,
+and Notification actions are supported.
+`approval` defaults to `required`. Enable unattended corrections in the editor
+after reviewing the risks.
+
 ## Edit, validate, review, apply
 
 1. Read current.json (latest exported configuration), catalog.json (available
