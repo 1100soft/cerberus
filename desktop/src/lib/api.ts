@@ -2,7 +2,7 @@ import { resolveScriptRuntime } from './scriptRuntime';
 import { refreshExternalIdentities } from './externalIdentities';
 import type { ScriptRuntime, RuntimeStatus } from './scriptRuntime';
 import type { AgentChat } from './agentChats';
-import type { AutomationRetry } from './savedPrompts';
+import type { AutomationRetry } from './automationTypes';
 import { Channel, invoke } from "@tauri-apps/api/core";
 import { open } from "@tauri-apps/plugin-dialog";
 import type { CodexAccount, CodexThreadPage, CodexMessagePage, Commit, GithubCatalog, GithubAuthStatus, GithubDeviceFlow, Identity, ImportResult, Repository, RepositoryUpdate } from "../types";

@@ -1,3 +1,4 @@
+import { loadAgentProfiles } from '../lib/agentProfiles';
 import { createPortal } from 'react-dom';
 import { configurationChanged } from '../lib/providerPreferences';
 import { useEffect, useRef, useState } from 'react';
@@ -47,7 +48,7 @@ export function ProviderSetup({ provider, onClose }: { provider: Provider; onClo
     document.addEventListener('keydown', keydown);
     return () => { document.removeEventListener('keydown', keydown); shell?.removeAttribute('inert'); opener?.focus(); configurationChanged(); };
   }, []);
-  useEffect(() => { if (inTauri() && (provider === 'codex' || provider === 'cursor')) invoke<typeof profiles>('agent_profiles').then(setProfiles).catch(e => setError(String(e))); }, []);
+  useEffect(() => { if (inTauri() && (provider === 'codex' || provider === 'cursor')) loadAgentProfiles().then(setProfiles).catch(e => setError(String(e))); }, []);
   async function saveAccount() {
     if (saveLock.current || installing || !apiKey.trim() || (provider !== 'codex' && provider !== 'cursor')) return;
     saveLock.current = true;

@@ -1,18 +1,13 @@
 """Exercise automation persistence, in-app delivery, prompt prefill, and zoomed layout in WebKitGTK.
 Requires the existing Vite server on 127.0.0.1:3000.
 """
-import json
 import sys
-import urllib.request
-import gi
+from webkit_fixture import run_fixture
 
-gi.require_version('Gtk', '3.0')
-gi.require_version('WebKit2', '4.1')
-from gi.repository import Gtk, WebKit2, GLib
 
-urllib.request.urlopen('http://127.0.0.1:3000', timeout=5).close()
 script = r"""
 (async()=>{
+ window.__automationStage='fixture imports';
  const pause=(ms=80)=>new Promise(resolve=>setTimeout(resolve,ms));
  const assert=(ok,message)=>{if(!ok)throw Error(message)};
  const wait=async(get)=>{for(let i=0;i<100;i++){const result=get();if(result)return result;await pause();}throw Error('Timed out waiting for UI: '+document.body.innerText.slice(-500));};
@@ -66,6 +61,17 @@ script = r"""
  await wait(()=>savedRetentionDialog.querySelector('input').value==='48');
  savedRetentionDialog.querySelector('[aria-label="Close automation settings"]').click();
  await api.saveHandoffSettings(24);
+ window.__automationStage='imported draft and cancel';
+ window.dispatchEvent(new CustomEvent('new-automation-from-prompt',{detail:{
+   repositoryId:'1',provider:'codex',title:'Imported draft',prompt:'Use the conversation prompt'
+ }}));
+ const importedDraft=await wait(()=>document.querySelector('[aria-label="New automation"]'));
+ await wait(()=>importedDraft.querySelector('[aria-label="Automation name"]').value==='Imported draft');
+ assert(importedDraft.querySelector('[aria-label="Prompt to save"]').value==='Use the conversation prompt','Imported draft lost its prompt');
+ assert(!importedDraft.querySelector('.automation-condition-chip'),'Imported draft selected a trigger');
+ importedDraft.querySelector('[aria-label="Close new automation"]').click();
+ await wait(()=>!document.querySelector('[aria-label="New automation"]'));
+ assert(!savedModule.savedPrompts().some(job=>job.title==='Imported draft'),'Cancelling an imported draft saved it');
  (await wait(()=>document.querySelector('.automation-list-header button'))).click();
  await wait(()=>document.querySelector('.automation-dialog'));
  assert(document.querySelector('[role="group"][aria-label="Automation type"]'),'Agent/Shell choice missing');
@@ -75,6 +81,7 @@ script = r"""
  assert(document.querySelector('[aria-label="Copy output"]'),'Copy action missing');
  assert(!document.querySelector('[aria-label="Describe automation task"]'),'Retired draft input is visible');
  assert(!document.querySelector('.automation-condition-chip'),'New automation should start without conditions');
+ assert(document.querySelector('[aria-label="Prompt to save"]').value==='','New editor reused a cancelled draft');
  assert(document.querySelector('[aria-label="Model"]').closest('.automation-field-heading')===document.querySelector('[aria-label="Execution agent"]').closest('.automation-field-heading'),'Model occupies a separate row');
  assert(!document.querySelector('[aria-label="Toggle draft"]'),'Retired Draft with AI control is visible');
  const enterText=(node,value)=>{Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(node,value);node.dispatchEvent(new Event('input',{bubbles:true}));};
@@ -581,6 +588,7 @@ script = r"""
  savedModule.savePrompt(failedRule);
  await api.writeAutomationLog({automationId:failedRule.id,repositoryId:'1',runId:'failed-fixture',createdAt:Date.now(),
    title:failedRule.title,kind:'shell',status:'error',command:'broken',stdout:'',stderr:'fixture failure',response:'',activity:''});
+ window.__automationStage='create App automation';
  document.querySelector('.automation-list-header button').click();await wait(()=>document.querySelector('[aria-label="New automation"]'));
  await choose('Condition','automationFailed');
  assert(!document.querySelector('.automation-repositories,.automation-branch'),'App editor contains project targeting');
@@ -592,6 +600,7 @@ script = r"""
  const appName=document.querySelector('.automation-dialog [aria-label="Automation name"]');
  Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(appName,'Fixture app correction');appName.dispatchEvent(new Event('input',{bubbles:true}));
  enterText(document.querySelector('[aria-label="Prompt to save"]'),'Diagnose the failed action.');await pause();
+ window.__automationStage='save App automation';
  document.querySelector('.automation-dialog footer button:last-child').click();await wait(()=>document.querySelector('[aria-label="Edit Fixture app correction"]'));
  const appJob=savedPrompts().find(job=>job.title==='Fixture app correction');
  assert(appJob.scope==='app'&&appJob.trigger==='automationFailed'&&appJob.repositoryIds.length===0,'App workflow was not saved to the shared definitions');
@@ -604,6 +613,7 @@ script = r"""
  enterText(document.querySelector('[aria-label="Notification message"]'),'Saved failure was selected');await pause();
  document.querySelector('.automation-dialog footer button:last-child').click();await wait(()=>!document.querySelector('[aria-label="Edit automation"]'));
  assert(savedPrompts().find(job=>job.id===appJob.id).kind==='notification','App notification type did not persist');
+ window.__automationStage='run App automation';
  document.querySelector('[aria-label="Run Fixture app correction now"]').click();
  await wait(()=>document.querySelector('[aria-label="Failed automation run"]')?.textContent.includes('Failed project fixture'));
  document.querySelector('.automation-runtime-dialog footer button').click();
@@ -636,52 +646,17 @@ script = r"""
  api.runAutomationShell=originalShell;api.handoffOutputPath=originalOutputPath;api.publishHandoff=originalAppPublish;
  scopeButton('Project').click();await pause();
  assert(!document.querySelector('[aria-label="Edit Fixture app correction"]'),'Project filter shows app cards');
+ const legacyGit={...failedRule,id:'legacy-git-fixture',title:'Legacy Git action',
+   kind:'git',gitAction:'commit',trigger:'manual',conditions:['manual'],prompt:'Checkpoint legacy work'};
+ savedModule.savePrompt(legacyGit);
+ (await wait(()=>document.querySelector('[aria-label="Edit Legacy Git action"]'))).click();
+ const legacyEditor=await wait(()=>document.querySelector('[aria-label="Edit automation"]'));
+ assert(legacyEditor.querySelector('[aria-label="Script content"]').value==="git commit -m 'Checkpoint legacy work'",'Legacy Git action did not initialize a script draft');
+ legacyEditor.querySelector('[aria-label="Close edit automation"]').click();
+ await wait(()=>!document.querySelector('[aria-label="Edit automation"]'));
+ assert(savedModule.savedPrompts().find(job=>job.id===legacyGit.id).kind==='git','Cancelling a legacy draft migrated its stored definition');
  window.__savedPromptCheck={passed:true,shellCalls,calls,selectedCount};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error),stage:window.__automationStage});
 """
-window=Gtk.OffscreenWindow()
-# Clipboard behavior is mocked before React mounts; never touch the host clipboard.
-manager=WebKit2.UserContentManager()
-manager.add_script(WebKit2.UserScript.new("let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
-view=WebKit2.WebView.new_with_user_content_manager(manager)
-view.set_size_request(*(map(int,sys.argv[1:3]) if len(sys.argv)>2 else (900,620)))
-window.add(view)
-window.show_all()
-exit_code=1
-started=False
-finished=False
 
-def checked(webview,result):
-    global exit_code, finished
-    try:
-        raw=webview.evaluate_javascript_finish(result).to_string()
-        if raw in ('undefined','null'):return
-        value=json.loads(raw)
-        if value is None:return
-        print(json.dumps(value))
-        exit_code=0 if value['passed'] else 1
-        finished=True
-        # Unload React and its timers before tearing down WebKit's JS context.
-        view.load_html('<!doctype html><html></html>',None)
-        GLib.timeout_add(400,lambda:(Gtk.main_quit(),False)[1])
-    except Exception as error:
-        print(str(error),file=sys.stderr)
-        Gtk.main_quit()
-
-def poll():
-    if finished:return False
-    view.evaluate_javascript('JSON.stringify(window.__savedPromptCheck || null)',-1,None,None,None,checked)
-    return True
-
-def loaded(webview,event):
-    global started
-    if event==WebKit2.LoadEvent.FINISHED and not started:
-        started=True
-        view.evaluate_javascript(script+'\nvoid 0;',-1,None,None,None,None)
-        GLib.timeout_add(300,poll)
-
-view.connect('load-changed',loaded)
-view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(35,lambda:(Gtk.main_quit(),False)[1])
-Gtk.main()
-sys.exit(exit_code)
+sys.exit(run_fixture(script, timeout=55, ephemeral=False, timeout_stage='window.__automationStage || "startup"'))

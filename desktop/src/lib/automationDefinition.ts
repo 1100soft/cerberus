@@ -1,5 +1,5 @@
 import {mailboxFolderScope} from './mailboxPath';
-import type { SavedPrompt, Trigger } from './savedPrompts';
+import type { SavedPrompt, Trigger } from './automationTypes';
 import type { Repository } from '../types';
 
 export function automationConditionSets(job: SavedPrompt): Trigger[][] {

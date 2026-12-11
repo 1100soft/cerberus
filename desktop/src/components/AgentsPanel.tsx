@@ -1,12 +1,12 @@
+import { loadAgentProfiles } from '../lib/agentProfiles';
 import type { ExternalIdentity } from '../lib/externalIdentities';
 import { useEffect, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { type Provider } from './ProviderSetup';
 import { useProviderPreferences } from '../lib/providerPreferences';
-import { useAgentChats } from '../lib/agentChats';
+import { useAgentChats, type AgentProfile } from '../lib/agentChats';
 import { inTauri } from '../lib/api';
 import type { Identity } from '../types';
-type Profile = { id: string; label: string; provider: string; executable: string; subscription?:boolean; disconnected?:boolean };
 type ToolStatus = { path: string | null; error: string | null };
 const agents: Array<{ id: Provider; title: string; tool: string; summary: string; signIn: string }> = [
   { id: 'codex', title: 'Codex', tool: 'codex', summary: 'ChatGPT subscription or an OpenAI API key.', signIn: 'ChatGPT identities' },
@@ -15,7 +15,7 @@ const agents: Array<{ id: Provider; title: string; tool: string; summary: string
   { id: 'claude', title: 'Claude', tool: 'claude', summary: 'Claude Code CLI for transcripts and sign-in.', signIn: 'Claude account' },
 ];
 export function AgentsPanel({ visible, identities, externalIdentities, onSetup }: { visible: boolean; identities: Identity[]; externalIdentities: ExternalIdentity[]; onSetup: (provider: Provider) => void }) {
-  const [profiles, setProfiles] = useState<Profile[]>([]);
+  const [profiles, setProfiles] = useState<AgentProfile[]>([]);
   const [settings] = useProviderPreferences();
   const [installation, setInstallation] = useState<Partial<Record<Provider, ToolStatus>>>({});
   const [error, setError] = useState('');
@@ -25,7 +25,7 @@ export function AgentsPanel({ visible, identities, externalIdentities, onSetup }
     let active = true;
     const refresh = async () => {
       try {
-        const next = await invoke<Profile[]>('agent_profiles');
+        const next = await loadAgentProfiles();
         if (!active) return;
         setProfiles(next);
         for (const agent of agents) {

@@ -1,6 +1,6 @@
 import {validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, normalizeHandoffName, validDeclaredOutputs} from './automationDefinition';
 import {triggerConflict,validEmailRecipient} from './emailPrecedence';
-import type {SavedPrompt} from './savedPrompts';
+import type { SavedPrompt } from './automationTypes';
 import type {AgentProfile} from './agentChats';
 import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';

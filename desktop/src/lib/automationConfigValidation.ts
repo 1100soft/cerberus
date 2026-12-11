@@ -1,5 +1,5 @@
 import type {WorkflowDocument} from './automationConfig';
-import type {SavedPrompt} from './savedPrompts';
+import type { SavedPrompt } from './automationTypes';
 import type {AgentProfile} from './agentChats';
 export function validateWorkflowProposal(text:string,current:WorkflowDocument,jobs:SavedPrompt[],repositoryIds:string[],profiles:AgentProfile[]):Promise<SavedPrompt[]>{
  return new Promise((resolve,reject)=>{

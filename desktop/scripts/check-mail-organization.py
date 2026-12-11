@@ -4,14 +4,9 @@ import json
 import re
 from pathlib import Path
 import sys
-import urllib.request
-import gi
+from webkit_fixture import run_fixture
 
-gi.require_version('Gtk', '3.0')
-gi.require_version('WebKit2', '4.1')
-from gi.repository import Gtk, WebKit2, GLib
 
-urllib.request.urlopen('http://127.0.0.1:3000', timeout=5).close()
 script = r"""
 (async()=>{
  const pause=()=>new Promise(r=>setTimeout(r,70)),wait=async(fn)=>{for(let i=0;i<200;i++){const value=fn();if(value)return value;await pause();}throw Error('Timeout '+fn.toString());},assert=(v,m)=>{if(!v)throw Error(m);};
@@ -48,7 +43,7 @@ script = r"""
  const beforeMoves=calls.filter(c=>c.action==='batch').length;transfer=data();transfer.setData('application/x-cerberus-email-folder',JSON.stringify({projectId:b.id,path:'Drag'}));dragEvent(row('Ready'),'drop',transfer);await pause();assert(calls.filter(c=>c.action==='batch').length===beforeMoves,'Cross-project folder drag was accepted');
  // Gap targets reorder siblings locally without a server rename; a nested gap reparents.
  const gap=(path,edge)=>page().querySelector(`[data-folder-gap="${CSS.escape(path)}"][data-edge="${edge}"]`);
- let batchCount=calls.filter(c=>c.action==='batch').length;transfer=data();dragEvent(row('Drag'),'dragstart',transfer);dragEvent(gap('Ready','before'),'dragover',transfer);await wait(()=>gap('Ready','before').classList.contains('mail-folder-gap-active'));dragEvent(gap('Ready','before'),'drop',transfer);await pause();let order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);assert(order.indexOf('Drag')<order.indexOf('Ready'),'Gap failed to reorder siblings');assert(calls.filter(c=>c.action==='batch').length===batchCount,'Sibling order issued an IMAP move');await wait(()=>!document.querySelector('[aria-label="Undo email folder action"]').disabled);document.querySelector('[aria-label="Undo email folder action"]').click();await pause();order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);assert(order.indexOf('Ready')<order.indexOf('Drag'),'Ordering undo failed');await wait(()=>!document.querySelector('[aria-label="Redo email folder action"]').disabled);document.querySelector('[aria-label="Redo email folder action"]').click();await pause();order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);assert(order.indexOf('Drag')<order.indexOf('Ready'),'Ordering redo failed');
+ let batchCount=calls.filter(c=>c.action==='batch').length;transfer=data();dragEvent(row('Drag'),'dragstart',transfer);dragEvent(gap('Ready','before'),'dragover',transfer);await wait(()=>gap('Ready','before').classList.contains('mail-folder-gap-active'));dragEvent(gap('Ready','before'),'drop',transfer);await pause();let order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);assert(order.indexOf('Drag')<order.indexOf('Ready'),'Gap failed to reorder siblings');assert(calls.filter(c=>c.action==='batch').length===batchCount,'Sibling order issued an IMAP move');await wait(()=>!document.querySelector('[aria-label="Undo email folder action"]').disabled);document.querySelector('[aria-label="Undo email folder action"]').click();await pause();order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);assert(order.indexOf('Ready')<order.indexOf('Drag'),'Ordering undo failed');await wait(()=>!document.querySelector('[aria-label="Redo email folder action"]').disabled);document.querySelector('[aria-label="Redo email folder action"]').click();await wait(()=>{order=[...page().querySelectorAll('.email-folders [data-folder-path]')].map(n=>n.dataset.folderPath);return order.includes('Drag')&&order.includes('Ready')&&order.indexOf('Drag')<order.indexOf('Ready');});
  transfer=data();dragEvent(row('Ready'),'dragstart',transfer);dragEvent(gap('Drag/Child','before'),'drop',transfer);await wait(()=>row('Drag/Ready'));await wait(()=>!document.querySelector('[aria-label="Undo email folder action"]').disabled);document.querySelector('[aria-label="Undo email folder action"]').click();await wait(()=>row('Ready'));
  // Menus float outside the tree without shifting rows, at every supported zoom.
  for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',zoom);document.body.style.zoom=String(zoom);row('Ready').scrollIntoView({block:'nearest'});await pause();await pause();const before=row('Ready').getBoundingClientRect();row('Ready').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true,clientX:innerWidth-3,clientY:innerHeight-3}));const menu=await wait(()=>document.querySelector('[aria-label="Folder actions: Ready"]'));await pause();const rect=menu.getBoundingClientRect();assert(menu.parentElement===document.body,'Folder menu is clipped inside the tree');assert(rect.right<=innerWidth+2&&rect.bottom<=innerHeight+2,'Folder menu outside viewport');assert(Math.abs(row('Ready').getBoundingClientRect().top-before.top)<2,'Menu changed tree layout '+JSON.stringify({zoom,before:before.toJSON(),after:row('Ready').getBoundingClientRect().toJSON(),scroll:page().querySelector('.email-folders').scrollTop}));menu.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));assert(menu.contains(document.activeElement),'Folder menu lost keyboard focus');menu.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await wait(()=>!document.querySelector('[role="menu"]'));row('Ready').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,cancelable:true}));await wait(()=>document.querySelector('[role="menu"]'));page().querySelector('h2').dispatchEvent(new MouseEvent('mousedown',{bubbles:true}));await wait(()=>!document.querySelector('[role="menu"]'));}
@@ -79,55 +74,10 @@ script = r"""
 
 """
 
-window=Gtk.OffscreenWindow()
-# Clipboard behavior is mocked before React mounts; never touch the host clipboard.
-manager=WebKit2.UserContentManager()
-manager.add_script(WebKit2.UserScript.new("let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
 # Apply the real stylesheet without waiting for external Google font imports.
 fixture_root=Path(__file__).resolve().parents[1]/"src"
 fixture_css=(fixture_root/"palette.css").read_text()+re.sub(r"""@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')\s*;""", "", (fixture_root/"styles.css").read_text())
 # Keep late remote font swaps from masquerading as context-menu layout changes.
 fixture_css += "\n* { font-family: 'DejaVu Sans', sans-serif !important; }"
 script="const fixtureStyle=document.createElement('style');fixtureStyle.textContent="+json.dumps(fixture_css)+";document.head.append(fixtureStyle);\n"+script
-view=WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral(),user_content_manager=manager)
-view.set_size_request(*(map(int,sys.argv[1:3]) if len(sys.argv)>2 else (900,620)))
-window.add(view)
-window.show_all()
-exit_code=1
-started=False
-finished=False
-
-def checked(webview,result):
-    global exit_code, finished
-    try:
-        raw=webview.evaluate_javascript_finish(result).to_string()
-        if raw in ('undefined','null'):return
-        value=json.loads(raw)
-        if value is None:return
-        print(json.dumps(value))
-        exit_code=0 if value['passed'] else 1
-        finished=True
-        # Unload React and its timers before tearing down WebKit's JS context.
-        view.load_html('<!doctype html><html></html>',None)
-        GLib.timeout_add(400,lambda:(Gtk.main_quit(),False)[1])
-    except Exception as error:
-        print(str(error),file=sys.stderr)
-        Gtk.main_quit()
-
-def poll():
-    if finished:return False
-    view.evaluate_javascript('JSON.stringify(window.__savedPromptCheck || null)',-1,None,None,None,checked)
-    return True
-
-def loaded(webview,event):
-    global started
-    if event==WebKit2.LoadEvent.FINISHED and not started:
-        started=True
-        view.evaluate_javascript(script+'\nvoid 0;',-1,None,None,None,None)
-        GLib.timeout_add(300,poll)
-
-view.connect('load-changed',loaded)
-view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(100,lambda:(Gtk.main_quit(),False)[1])
-Gtk.main()
-sys.exit(exit_code)
+sys.exit(run_fixture(script, timeout=100, ephemeral=True))

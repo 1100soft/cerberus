@@ -5,7 +5,7 @@ import {automationGraphJobKey, type CachedProject} from '../lib/automationGraphC
 import {graphNodeHeight, graphNodeWidth, nearestGraphEndpoint, type GraphEditorTarget} from '../lib/focusedAutomationGraph';
 import { memo, useId, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type MouseEvent } from 'react';
 import { type MailboxAvailability, type TopologyEdge } from '../lib/automationTopology';
-import { type SavedPrompt } from '../lib/savedPrompts';
+import type { SavedPrompt } from '../lib/automationTypes';
 import type { Repository } from '../types';
 
 type Props = {

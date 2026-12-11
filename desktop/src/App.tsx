@@ -3,7 +3,7 @@ import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomation
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
 import {FeedbackPanel} from './components/FeedbackPanel';
 import { initializeAgentChats, useAgentsRunning } from './lib/agentChats';
-import { useAutomationRuns } from './lib/savedPrompts';
+import { useAutomationRuns } from './lib/automationRuns';
 import { subscribe as subscribeConversationCache, repositoryHistoryWorking } from './lib/conversationCache';
 import { ChatgptLoginDialog } from './components/ChatgptIdentities';
 import { revealRepository } from './lib/repositoryScroll';
@@ -29,7 +29,8 @@ import { api, inTauri } from "./lib/api";
 import { listen } from '@tauri-apps/api/event';
 import { useCardReorder } from './lib/cardReorder';
 import { watchCursorCompletion, watchWorkingRepositories } from "./lib/conversationCache";
-import { startSavedPromptScheduler, type AutomationDraft } from "./lib/savedPrompts";
+import { startSavedPromptScheduler } from './lib/savedPrompts';
+import type { AutomationDraft } from './lib/automationTypes';
 import { useChatgptAccounts } from "./lib/chatgptAccounts";
 import { useExternalIdentities } from "./lib/externalIdentities";
 import type { GithubRepository, Identity, ImportResult, Repository, RepositoryUpdate } from "./types";

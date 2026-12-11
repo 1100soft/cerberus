@@ -1,6 +1,6 @@
 import {PageSnapshots} from './pageSnapshots';
 import {useAgentChats} from './agentChats';
-import {savedPrompts} from './savedPrompts';
+import {savedPrompts} from './automationStore';
 import {useEffect,useState} from 'react';
 import {api,type AutomationLogSummary} from './api';
 import {currentAutomationLogs,subscribeAutomationLogs} from './automationLogs';

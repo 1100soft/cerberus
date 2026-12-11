@@ -1,6 +1,6 @@
 import {useEffect, useMemo, useRef, useState, useSyncExternalStore} from 'react';
 import {feedback} from './feedback';
-import {subscribeSavedPrompts,savedPrompts} from './savedPrompts';
+import {subscribeSavedPrompts,savedPrompts} from './automationStore';
 import {automationRequiresMailbox} from './automationDefinition';
 import {inTopologyProject,type ManualEligibility,type MailboxAvailability,type TopologyFolders} from './automationTopology';
 import {resolveAutomationRunAccount} from './automationAccounts';

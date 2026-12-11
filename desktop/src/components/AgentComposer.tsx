@@ -1,3 +1,4 @@
+import { loadAgentProfiles } from '../lib/agentProfiles';
 import { ConversationPermissions, ConversationModelControls, ConversationSend, ConversationAccountPicker, ConversationInput } from './ConversationControls';
 import {ChatgptConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
 import { retryConversationAction } from '../lib/savedPrompts';
@@ -34,7 +35,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   useEffect(() => { setDraft(drafts.get(draftKey) || ''); setError(''); }, [draftKey]);
   useEffect(() => {
     let live = true;
-    const refresh = () => { if (inTauri()) invoke<AgentProfile[]>('agent_profiles').then(items => { if (live) { setProfiles(items); setProfileId(current => items.some(item => item.id === current) ? current : items.find(item=>item.provider==='codex'&&!item.disconnected)?.id||''); } }).catch(e => { if (live) setError(String(e)); }); };
+    const refresh = () => { if (inTauri()) loadAgentProfiles().then(items => { if (live) { setProfiles(items); setProfileId(current => items.some(item => item.id === current) ? current : items.find(item=>item.provider==='codex'&&!item.disconnected)?.id||''); } }).catch(e => { if (live) setError(String(e)); }); };
     refresh(); window.addEventListener('agent-configuration-changed', refresh);
     return () => { live = false; window.removeEventListener('agent-configuration-changed', refresh); };
   }, []);

@@ -3,7 +3,7 @@ import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerC
 import type {MailboxConfig, MailFolder} from './feedback';
 import { automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
-import type { SavedPrompt, Trigger } from './savedPrompts';
+import type { SavedPrompt, Trigger } from './automationTypes';
 import type { Repository } from '../types';
 
 export type MailboxAvailability = 'checking' | 'available' | 'unavailable' | 'failed';

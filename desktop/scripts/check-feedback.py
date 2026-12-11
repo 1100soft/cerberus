@@ -4,14 +4,9 @@ import json
 import re
 from pathlib import Path
 import sys
-import urllib.request
-import gi
+from webkit_fixture import run_fixture
 
-gi.require_version('Gtk', '3.0')
-gi.require_version('WebKit2', '4.1')
-from gi.repository import Gtk, WebKit2, GLib
 
-urllib.request.urlopen('http://127.0.0.1:3000', timeout=5).close()
 script = r"""
 (async()=>{
  for(let i=0;i<50&&getComputedStyle(document.body).margin!=='0px';i++)await new Promise(resolve=>setTimeout(resolve,40));
@@ -185,7 +180,15 @@ script = r"""
  for(const zoom of [1,1.4,1.5]){document.body.style.zoom=String(zoom);document.body.style.setProperty('--ui-zoom',String(zoom));await pause();const condition=document.querySelector('.automation-condition-dialog'),rect=condition.getBoundingClientRect();assert(rect.top>=-2&&rect.bottom<=innerHeight+2,'Union folder dialog exceeds viewport');const tree=document.querySelector('.feedback-trigger-folders [role="tree"]');assert(tree.scrollWidth<=tree.clientWidth+2,'Union tree horizontal overflow');const root=unionNode('root').querySelector('.mail-folder-name');root.focus();root.dispatchEvent(new KeyboardEvent('keydown',{key:'ArrowDown',bubbles:true,cancelable:true}));assert(document.activeElement!==root,'Union tree keyboard navigation failed');}
  document.body.style.zoom='1';document.body.style.setProperty('--ui-zoom','1');unionNode('root/Support').querySelector('.mail-folder-name').click();await wait(()=>document.querySelector('.feedback-folder-proposal'));[...document.querySelectorAll('.feedback-folder-proposal button')].find(button=>button.textContent==='Later').click();button('Done').click();await pause();document.querySelector('.automation-edit-dialog footer .automation-primary-action').click();await wait(()=>!document.querySelector('.automation-edit-dialog'));const rule=scheduler.savedPrompts().find(item=>item.id===job.id);assert(JSON.stringify(rule.feedbackPath)===JSON.stringify(['\0mailbox','Support'])&&!rule.feedbackFolder,'Relative rule was not persisted');
  const pollStart=requests.length;await scheduler.pollFeedback();assert(requests.slice(pollStart).some(request=>request.action==='poll'&&request.id===other.id&&request.folder==='Support'),'Relative rule not resolved for other delimiter/root');assert(!requests.slice(pollStart).some(request=>request.action==='poll'&&request.id===repo.id),'Missing partial folder was polled');
- document.querySelector('[aria-label="Run Email fixture automation now"]').click();await wait(()=>document.querySelector('[aria-label="Project"]'));await wait(()=>!document.querySelector('.automation-runtime-dialog').textContent.includes('Loading inputs'));document.querySelector('[aria-label="Project"]').click();await wait(()=>document.querySelector('[role="listbox"]'));document.querySelector(`[role="option"][data-value="${other.id}"]`).click();await wait(()=>document.querySelector('[aria-label="Trigger email"]'));assert(!button('Run once').disabled,'Relative manual context not preselected');assert(requests.some(request=>request.action==='list'&&request.id===other.id&&request.folder==='Support'),'Manual run used wrong root');document.querySelector('[aria-label="Close run automation"]').click();
+ // Relative rules often open on a project that lacks the folder; Select dismisses if
+ // the error/status reflow scrolls while the menu is opening. Settle the trigger first.
+ window.mailStage='relative manual run';document.querySelector('[aria-label="Run Email fixture automation now"]').click();
+ const runtimeProject=()=>document.querySelector('.automation-runtime-dialog [aria-label="Project"]');
+ await wait(runtimeProject);await wait(()=>!document.querySelector('.automation-runtime-dialog').textContent.includes('Loading inputs'));
+ runtimeProject().scrollIntoView({block:'nearest'});await settleMenuLayout();
+ let previousBounds='';let stableSamples=0;await wait(()=>{const bounds=JSON.stringify(runtimeProject().getBoundingClientRect());stableSamples=bounds===previousBounds?stableSamples+1:0;previousBounds=bounds;return stableSamples>=3;});
+ runtimeProject().click();await wait(()=>document.querySelector('[role="listbox"][aria-label="Project"]'));
+ document.querySelector(`[role="option"][data-value="${other.id}"]`).click();await wait(()=>document.querySelector('[aria-label="Trigger email"]'));assert(!button('Run once').disabled,'Relative manual context not preselected');assert(requests.some(request=>request.action==='list'&&request.id===other.id&&request.folder==='Support'),'Manual run used wrong root');document.querySelector('[aria-label="Close run automation"]').click();
  // Configuring a future repository offers folders needed by active shared rules.
  const future=repos.find(item=>item.id!==repo.id&&item.id!==other.id);extraNodes.set(future.id,['INBOX','Drafts','Sent','Cerberus Notes','Cerberus Receipts'].map(path=>({path,delimiter:'/',selectable:true})));
  nav('Email').click();await wait(()=>document.querySelector('[aria-label="Email project"]'));document.querySelector('[aria-label="Email project"]').click();await wait(()=>document.querySelector('[role="listbox"]'));document.querySelector(`[role="option"][data-value="${future.id}"]`).click();await wait(()=>document.querySelector('.feedback-page').textContent.includes('Configure a mailbox'));document.querySelector('[aria-label="Email settings"]').click();await wait(()=>document.querySelector('.feedback-settings')&&!document.querySelector('[aria-label="Email provider"]').disabled);input(labeled('Email address'),'future@example.org');input(labeled('IMAP host'),'imap.future.local');input(labeled('SMTP host'),'smtp.future.local');const passwordInput=labeled('Password / app password'),beforeTyping=requests.filter(request=>request.action==='setup').length;Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(passwordInput,'partial');passwordInput.dispatchEvent(new Event('input',{bubbles:true}));await new Promise(resolve=>setTimeout(resolve,650));assert(requests.filter(request=>request.action==='setup').length===beforeTyping,'Typing a partial password attempted login');input(passwordInput,'fixture password');await wait(()=>document.querySelector('.feedback-settings [role="tree"]'));await wait(()=>!button('Save').disabled);button('Save').click();await wait(()=>document.querySelector('.feedback-folder-proposal')?.textContent.includes('Active automations need folders'));assert(document.querySelector('.feedback-folder-proposal').textContent.includes('Support'),'Required folder not offered for future project');document.querySelector('.feedback-folder-proposal button').click();await wait(()=>extraNodes.get(future.id).some(node=>node.path==='Support'));await wait(()=>!document.querySelector('.feedback-folder-proposal'));
@@ -209,53 +212,8 @@ script = r"""
 })().catch(error=>{window.__savedPromptCheck={passed:false,error:String(error),stage:window.mailStage,debug:window.feedbackDebug?.(),html:window.emailDebug?.(),body:document.body.textContent.slice(-2500)}});
 """
 
-window=Gtk.OffscreenWindow()
-# Clipboard behavior is mocked before React mounts; never touch the host clipboard.
-manager=WebKit2.UserContentManager()
-manager.add_script(WebKit2.UserScript.new("let fixtureClipboard='';Object.defineProperty(navigator,'clipboard',{configurable:true,value:{readText:async()=>fixtureClipboard,writeText:async value=>{fixtureClipboard=value;}}});",WebKit2.UserContentInjectedFrames.TOP_FRAME,WebKit2.UserScriptInjectionTime.START,None,None))
 # Apply the real stylesheet without waiting for external Google font imports.
 fixture_root=Path(__file__).resolve().parents[1]/"src"
 fixture_css=(fixture_root/"palette.css").read_text()+re.sub(r"""@import\s+(?:url\([^)]*\)|"[^"]*"|'[^']*')\s*;""", "", (fixture_root/"styles.css").read_text())
 script="const fixtureStyle=document.createElement('style');fixtureStyle.textContent="+json.dumps(fixture_css)+";document.head.append(fixtureStyle);\n"+script
-view=WebKit2.WebView(web_context=WebKit2.WebContext.new_ephemeral(),user_content_manager=manager)
-view.set_size_request(*(map(int,sys.argv[1:3]) if len(sys.argv)>2 else (900,620)))
-window.add(view)
-window.show_all()
-exit_code=1
-started=False
-finished=False
-
-def checked(webview,result):
-    global exit_code, finished
-    try:
-        raw=webview.evaluate_javascript_finish(result).to_string()
-        if raw in ('undefined','null'):return
-        value=json.loads(raw)
-        if value is None:return
-        print(json.dumps(value))
-        exit_code=0 if value['passed'] else 1
-        finished=True
-        # Unload React and its timers before tearing down WebKit's JS context.
-        view.load_html('<!doctype html><html></html>',None)
-        GLib.timeout_add(400,lambda:(Gtk.main_quit(),False)[1])
-    except Exception as error:
-        print(str(error),file=sys.stderr)
-        Gtk.main_quit()
-
-def poll():
-    if finished:return False
-    view.evaluate_javascript('JSON.stringify(window.__savedPromptCheck || null)',-1,None,None,None,checked)
-    return True
-
-def loaded(webview,event):
-    global started
-    if event==WebKit2.LoadEvent.FINISHED and not started:
-        started=True
-        view.evaluate_javascript(script+'\nvoid 0;',-1,None,None,None,None)
-        GLib.timeout_add(300,poll)
-
-view.connect('load-changed',loaded)
-view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(60,lambda:(Gtk.main_quit(),False)[1])
-Gtk.main()
-sys.exit(exit_code)
+sys.exit(run_fixture(script, timeout=60, ephemeral=True))
