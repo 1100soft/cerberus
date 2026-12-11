@@ -46,4 +46,3 @@ export async function processHistoryCommands(operations: {
   }catch(error){console.warn('Automation history command:',error);}
   finally{processingHistoryCommand=false;}
 }
-
