@@ -9,7 +9,7 @@ import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
 import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
 export { savedPrompts, subscribeSavedPrompts } from './automationStore';
 import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
+import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
@@ -776,11 +776,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             const {name,approval}=candidate;
             if(eventSha&&eventSha!==approval.reviewedSha)throw Error('Approval must record the exact reviewed SHA.');
             const change=await api.inspectAutomationCommit(repositoryId,approval.reviewedSha);
-            const stageEnabled=(role:SavedPrompt['architectureRole'],handoff:string)=>jobs.some(rule=>
-              rule.enabled&&rule.architectureRole===role&&rule.handoffName===handoff&&
-              automationConditions(rule).includes('handoff')&&scopedTo(rule,repositoryId));
-            const stagedReview=stageEnabled('maintain','architecture-reviewed')&&
-              stageEnabled('review','architecture-check')&&stageEnabled('repair','architecture-repair');
+            const stagedReview=hasStagedArchitectureReview(jobs,rule=>scopedTo(rule,repositoryId));
             if(!architectureOnly(change.paths,job.architecturePaths)&&(approval.localOnly||approval.delivery&&stagedReview)){
               if(approval.delivery&&stagedReview){
                 deferred.add(name);

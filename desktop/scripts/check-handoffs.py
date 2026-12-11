@@ -319,6 +319,12 @@ script = r"""
  await module.runSavedPrompt(reviewJob.id,true,'1');
  assert(stagedOutputs.length===1&&stagedOutputs[0].name==='architecture-reviewed'&&
    stagedOutputs[0].payload.delivery.approval.upstreamRef===approval.upstreamRef,'Review published before Architect or lost the target');
+ const stagedSource={...reviewJob,emitsHandoffs:['(publish)','(integrate)','(revise)','(architecture-local-approved)']};
+ const receivers=['revise','publish','integrate'].map(name=>({...consumer,id:name,title:name,handoffName:name}));
+ const graphJobs=[stagedSource,...stages,...receivers];
+ const targets=graph=>graph.edges.filter(edge=>edge.from===stagedSource.id).map(edge=>edge.to).sort().join(',');
+ assert(targets(deriveAutomationTopology(graphJobs,repoList,'1',new Map()))==='revise,staged-maintain','Staged Review graph shows raw delivery outputs');
+ assert(targets(deriveAutomationTopology(graphJobs.filter(job=>job.id!=='staged-repair'),repoList,'1',new Map())).includes('publish'),'Direct route disappeared with an incomplete Architect workflow');
  const {architectureDeliveryOutput,verifyArchitectureChild}=await import(apiPath.replace('/lib/api.ts','/lib/architectureWorkflow.ts'));
  const sha='b'.repeat(40);
  assert(architectureDeliveryOutput(delivery,approval.reviewedSha).deliverySha===approval.reviewedSha,'No-change path must retain the implementation SHA');

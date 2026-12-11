@@ -121,7 +121,7 @@ review, and routes required fixes back to Architect repair. The approved
 candidate goes to the original delivery route and destination. Local-only,
 legacy approvals already in flight, and release contracts keep their existing
 semantics. If a staged architecture step is disabled or absent, ordinary
-approvals deliver directly. A delivery agent that cannot proceed reports
+approvals deliver directly. The project graph shows the ordinary Review routes through Architect and Revise while the staged workflow is active. The direct exact-SHA release route is a runtime exception. A delivery agent that cannot proceed reports
 `CERBERUS_DISPOSITION: BLOCKED` as a standalone line so the run enters recovery.
 
 Click a graph node to open its editor. Clicking an edge near its source opens
