@@ -192,7 +192,22 @@ fn external_identity_settings(state:State<AppState>) -> Result<external_identiti
 #[tauri::command]
 fn assign_external_identity(provider:String,repository:String,account:Option<String>,inherit:bool,state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::assign(&state.data_dir,&provider,&repository,account,inherit) }
 #[tauri::command]
-fn default_external_identity(provider:String,account:Option<String>,state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::set_default(&state.data_dir,&provider,account) }
+async fn default_external_identity(provider:String,account:Option<String>,state:State<'_,AppState>) -> Result<external_identities::ProviderAccounts,String> {
+    let root = state.data_dir.clone();
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if provider != "copilot" {
+            return external_identities::set_default(&root, &provider, account);
+        }
+        if let Some(id) = account.as_deref() {
+            if !db.identities()?.iter().any(|identity| identity.id == id && identity.provider_username.is_some() && identity.azure_organization.is_none()) {
+                return Err("Select a saved GitHub identity for Copilot.".into());
+            }
+            oauth::github_token(id)?;
+        }
+        external_identities::store_default(&root, &provider, account)
+    }).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 fn login_external_identity(provider:String,state:State<AppState>) -> Result<(),String> { external_identities::login(&state.data_dir,&provider) }
 #[tauri::command]
@@ -360,11 +375,17 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let db = state.db.clone();
     let root = state.data_dir.clone();
     let environment_root = root.clone();
+    let provider_for_account = provider.clone();
+    let selected_account = identity_id.clone();
     let read_only = mode == "analyze";
-    let (repo, key, identity, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
+    let (repo, key, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
         let record = db.list()?.into_iter().find(|item| item.id == repository_id).ok_or("Repository not found")?;
         let mut repo = db.repository_path(&repository_id)?;
         let key = prompt_repository_key(&record);
+        if provider_for_account == "copilot" &&
+            !db.identities()?.iter().any(|identity| identity.id == selected_account && identity.provider_username.is_some() && identity.azure_organization.is_none()) {
+            return Err("Select a saved GitHub identity for Copilot.".into());
+        }
         if let Some(run_id) = automation_run_id.as_deref() {
             repo = automation_worktrees::prepare(&environment_root, &repo, &repository_id, run_id, automation_commit.as_deref())?;
             if refresh_checkout == Some(true) {
@@ -378,7 +399,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             .transpose()?;
         let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
-        Ok::<_, String>((repo, key, record.identity, tracking, mail_env, issue_env))
+        Ok::<_, String>((repo, key, tracking, mail_env, issue_env))
     }).await.map_err(|error| error.to_string())??;
     let has_mail = !mail_env.is_empty();
     let has_issues = !issue_env.is_empty();
@@ -399,9 +420,6 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let registration = request_id.map(|id| state.drafts.register(id)).transpose()?;
     let cancelled = registration.as_ref().map(|item| item.cancelled.clone());
     if provider == "copilot" {
-        if identity.as_ref().map(|item| item.id.as_str()) != Some(identity_id.as_str()) {
-            return Err("Assign the selected GitHub identity to this repository first".into());
-        }
         return copilot::new_conversation(
             &root,
             &identity_id,

@@ -711,12 +711,25 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }else{
           const repository=repositories.find(item=>item.id===repositoryId);
           const chatgpt=currentChatgptAccounts();
-          const identities=repository?await api.identities():[];
-          const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities);
-          if(!account)throw new Error('The assigned agent account is unavailable.');
+          const [identities]=await Promise.all([
+            repository?api.identities():Promise.resolve([]),
+            job.provider==='copilot'?refreshExternalIdentities():Promise.resolve(),
+          ]);
+          const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities,!!retry?.interrupted);
+          if(!account)throw new Error(job.provider==='copilot'
+            ?'Connect a GitHub account and choose a Copilot default in Identities.'
+            :`No account is available for the configured provider (${job.provider}) on this project.`);
           retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:account};
           agentStarted=true;incomingStarted=true;
-          const previous=retryChatId?getAgentChat(retryChatId):job.reuseSession
+          const retryConversation=retryChatId?getAgentChat(retryChatId):undefined;
+          const compatibleRetry=retryConversation?.profile.provider===account.profile.provider&&retryConversation.profile.id===account.profile.id;
+          if(retryConversation&&!compatibleRetry){
+            if(retry?.interrupted&&retryConversation.profile.provider===job.provider){
+              throw Error('Reconnect the original account to resume this conversation.');
+            }
+            agentContext=agentContext&&{runId,commit:eventSha||agentContext.commit};
+          }
+          const previous=compatibleRetry?retryConversation:job.reuseSession
               ?currentAgentChats().find(chat=>chat.repositoryId===repositoryId&&chat.profile.id===account.profile.id&&chat.automationContext?.automationId===(job.sessionGroup||job.id)&&chat.session)
               :undefined;
             if(job.reuseSession){
@@ -724,7 +737,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
               agentContext={runId:previous?.automationContext?.runId||runId,commit:revision,automationId:job.sessionGroup||job.id,refreshCheckout:!!previous&&!retry};
             }
           const continuing=!!(job.reuseSession&&previous?.session&&previous.messages.some((message,index)=>message.role==='user'&&message.text.endsWith(job.prompt)&&previous.messages[index+1]?.role==='assistant'&&previous.messages[index+1]?.text));
-          const resuming=!!(retry?.interrupted&&previous?.session);
+          const resuming=!!(retry?.interrupted&&compatibleRetry&&previous?.session);
           const turnPrompt=actionPrompt(continuing||resuming,resuming);
           log.retry={...retryContext,chatId:previous?.id};
           await checkpointAutomationLog(log);

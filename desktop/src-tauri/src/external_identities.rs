@@ -190,6 +190,9 @@ pub fn assign(root: &Path, provider: &str, repository: &str, account: Option<Str
 pub fn set_default(root:&Path,provider:&str,account:Option<String>) -> Result<ProviderAccounts,String> {
     executable(provider)?;
     if let Some(ref id)=account {if !identities(root).iter().any(|item| &item.id==id && item.provider==provider && item.connected) {return Err("Connect this account first".into());}}
+    store_default(root, provider, account)
+}
+pub(crate) fn store_default(root:&Path, provider:&str, account:Option<String>) -> Result<ProviderAccounts,String> {
     let mut value=settings(root)?;
     value.default_accounts.insert(provider.into(),account);
     write(root,&value)?;

@@ -338,3 +338,10 @@ Archives stay in the local repository under
 `git branch <name> <archive-ref>`. Cerberus can also reconstruct an archived
 worktree from its saved revision. Archiving does not publish refs or expire
 the archived Git objects.
+
+Copilot uses a connected GitHub account to authenticate and runs in the local
+project checkout. A project's connected GitHub identity takes precedence over
+the Copilot default in Identities. With one connected GitHub identity, Cerberus
+can select it automatically. With several, set a default for projects that
+have an Azure or other non-GitHub identity. This setting does not change the
+project's Git identity, remote, or hosting credentials.

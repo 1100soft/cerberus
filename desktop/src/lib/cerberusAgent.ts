@@ -83,7 +83,7 @@ export async function resolveCerberusAutomationAccount(provider:string) {
   const [identities]=await Promise.all([
     executionProvider==='copilot'?api.identities():Promise.resolve([]),
     (executionProvider==='codex'||executionProvider==='cursor')?refreshChatgptAccounts():Promise.resolve(),
-    (executionProvider==='cursor'||executionProvider==='claude')?refreshExternalIdentities():Promise.resolve(),
+    (executionProvider==='copilot'||executionProvider==='cursor'||executionProvider==='claude')?refreshExternalIdentities():Promise.resolve(),
   ]);
   const {profiles,settings}=currentChatgptAccounts();
   const account=automationAccount(undefined,executionProvider,profiles,settings,currentExternalIdentities(),identities);

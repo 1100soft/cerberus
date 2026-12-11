@@ -3,7 +3,7 @@ import { CopyButton } from './CopyButton';
 import { IdentityCard, IdentityOrderContext } from './IdentityCard';
 import { useCardReorder } from '../lib/cardReorder';
 import { useChatgptAccounts } from '../lib/chatgptAccounts';
-import { externalProviders, useExternalIdentities } from '../lib/externalIdentities';
+import { defaultExternalIdentity, externalProviders, useExternalIdentities } from '../lib/externalIdentities';
 import { ExternalIdentityCards, externalLogin } from './ExternalIdentityCards';
 import { ChatgptIdentityCards, ChatgptSettings } from './ChatgptIdentities';
 import { IdentitySignIn } from './IdentitySignIn';
@@ -223,7 +223,11 @@ export function IdentitiesPanel({ identities, inferredOwner, pendingRepositoryId
         if(identity.azureOrganization)return <IdentityCard key={identity.id} icon={<ProviderIdentityBadge provider="azure" id={identity.id} label={identity.label}/>} label={identity.label}
           detail={`Azure DevOps${identity.gitEmail?` · ${identity.gitEmail}`:''}${identity.connectionError?` · ${identity.connectionError}`:''}`} initialsId={identity.id}
           connected={connectedAccount} busy={busyId===identity.id} onConnect={()=>setAzureDialog(identity)} onDisconnect={()=>void disconnectAzure(identity)}/>;
-        return <IdentityCard key={identity.id} icon={<ProviderIdentityBadge provider="github" id={identity.id} label={identity.label}/>} label={identity.label} detail={`${identity.providerUsername ? `@${identity.providerUsername} · ` : ""}${identity.gitEmail}`} initialsId={identity.id} connected={connectedAccount} connectionError={identity.connectionError} onRetry={()=>void onChanged().catch(error=>setMessage(String(error)))} busy={busyId === identity.id || !!flow} onConnect={()=>reconnect(identity)} onDisconnect={()=>void disconnect(identity)}><GithubUsage identity={identity}/></IdentityCard>;
+        return <IdentityCard key={identity.id} icon={<ProviderIdentityBadge provider="github" id={identity.id} label={identity.label}/>} label={identity.label} detail={`${identity.providerUsername ? `@${identity.providerUsername} · ` : ""}${identity.gitEmail}`} initialsId={identity.id} connected={connectedAccount} connectionError={identity.connectionError} onRetry={()=>void onChanged().catch(error=>setMessage(String(error)))} busy={busyId === identity.id || !!flow} onConnect={()=>reconnect(identity)} onDisconnect={()=>void disconnect(identity)}><GithubUsage identity={identity}/>{connectedAccount&&identity.providerUsername&&
+          <button type="button" className="identity-usage-link" disabled={externalAccounts.settings.defaultAccounts.copilot===identity.id}
+            onClick={()=>void defaultExternalIdentity('copilot',identity.id).catch(error=>setMessage(String(error)))}>
+            {externalAccounts.settings.defaultAccounts.copilot===identity.id?'Copilot default':'Use as Copilot default'}
+          </button>}</IdentityCard>;
       })}
     </div></IdentityOrderContext.Provider>
     {azureDialog&&<AzureIdentityDialog identity={azureDialog===true?undefined:azureDialog} onClose={()=>setAzureDialog(undefined)} onChanged={onChanged}/>}
