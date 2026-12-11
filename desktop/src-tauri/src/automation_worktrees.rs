@@ -227,17 +227,21 @@ pub fn prepare(
     }
     // Keep this checkout for execution and resume. Successful runs may clean it
     // only after their transcript is saved and their commits are referenced elsewhere.
-    git(
-        repository,
-        &[
-            "worktree",
-            "add",
-            "-b",
-            &format!("private/automation-{run_id}"),
-            path.to_str().ok_or("Invalid checkout path")?,
-            &commit,
-        ],
-    )?;
+    let branch = format!("private/automation-{run_id}");
+    let reference = format!("refs/heads/{branch}");
+    let destination = path.to_str().ok_or("Invalid checkout path")?;
+    match git(repository, &["rev-parse", "--verify", &reference]) {
+        Ok(tip) if tip == commit => {
+            git(repository, &["worktree", "add", destination, &branch])?;
+        }
+        Ok(_) => return Err("The existing automation branch has a different revision.".into()),
+        Err(_) => {
+            git(
+                repository,
+                &["worktree", "add", "-b", &branch, destination, &commit],
+            )?;
+        }
+    }
     existing(root, repository, repository_id, run_id)
 }
 pub fn advance_session_checkout(checkout: &Path, revision: &str) -> Result<(), String> {
@@ -431,6 +435,16 @@ pub fn cleanup(
     repository_id: &str,
     run_id: &str,
 ) -> Result<bool, String> {
+    cleanup_checkout(root, repository, repository_id, run_id, None)
+}
+
+fn cleanup_checkout(
+    root: &Path,
+    repository: &Path,
+    repository_id: &str,
+    run_id: &str,
+    archive: Option<&ArchivePolicy<'_>>,
+) -> Result<bool, String> {
     let active = active_runs().lock().map_err(|e| e.to_string())?;
     if active.contains_key(run_id) {
         return Ok(false);
@@ -456,7 +470,7 @@ pub fn cleanup(
     let branch = if current == "HEAD" {
         owned_branch
     } else {
-        current
+        current.clone()
     };
     let reference = format!("refs/heads/{branch}");
     let head = git(&checkout, &["rev-parse", "HEAD"])?;
@@ -470,17 +484,51 @@ pub fn cleanup(
             "refs/remotes",
         ],
     )?;
-    if !refs
-        .lines()
-        .any(|name| name != reference && !name.starts_with("refs/heads/private/automation-"))
-    {
+    let preserved_elsewhere = refs.lines().any(durable_ref);
+    if !preserved_elsewhere {
+        let Some(policy) = archive else {
+            // An independently named correction branch can keep the commit
+            // available when removing its private execution checkout.
+            if refs.lines().any(|name| {
+                name != reference && !name.starts_with("refs/heads/private/automation-")
+            }) {
+                return finalize_checkout(
+                    repository,
+                    &checkout,
+                    &reference,
+                    &head,
+                    current == "HEAD",
+                );
+            }
+            return Ok(false);
+        };
+        let observed_ref = if current == "HEAD" {
+            "HEAD"
+        } else {
+            &reference
+        };
+        if !policy.eligible(&checkout, observed_ref, &branch, &head, run_id)? {
+            return Ok(false);
+        }
+        archive_tip(repository, &branch, &head)?;
+    }
+    finalize_checkout(repository, &checkout, &reference, &head, current == "HEAD")
+}
+
+fn finalize_checkout(
+    repository: &Path,
+    checkout: &Path,
+    reference: &str,
+    head: &str,
+    detached: bool,
+) -> Result<bool, String> {
+    let tip = git(repository, &["rev-parse", "--verify", reference]).ok();
+    // A detached checkout can be removed independently of its original branch.
+    // The branch sweep evaluates an unrelated tip separately.
+    if !detached && tip.as_deref().is_some_and(|tip| tip != head) {
         return Ok(false);
     }
-    let tip = git(repository, &["rev-parse", "--verify", &reference]).ok();
-    // An agent can detach or switch branches. Never discard a different branch tip.
-    if tip.as_ref().is_some_and(|tip| tip != &head) {
-        return Ok(false);
-    }
+    let tip = tip.filter(|tip| tip == head);
     // Persist before deletion so a crash cannot lose the state needed to resume.
     let mut marker =
         tempfile::NamedTempFile::new_in(checkout.parent().ok_or("Invalid checkout path")?)
@@ -502,7 +550,7 @@ pub fn cleanup(
         ],
     )?;
     if let Some(tip) = tip {
-        git(repository, &["update-ref", "-d", &reference, &tip])?;
+        git(repository, &["update-ref", "-d", reference, &tip])?;
     }
     Ok(true)
 }
@@ -561,6 +609,197 @@ mod cleanup_tests {
         git(&other, &["checkout", "-b", "test-rebase"]).unwrap();
         assert!(!cleanup(root.path(), repo.path(), "repo", "permanent").unwrap());
         assert!(other.exists());
+    }
+    #[test]
+    fn expired_orphan_refs_need_durable_history_and_no_checkout() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]).unwrap();
+        let commit = |path: &Path, message: &str| {
+            git(
+                path,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.test",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    message,
+                ],
+            )
+            .unwrap();
+        };
+        commit(repo.path(), "base");
+        git(repo.path(), &["branch", "private/automation-orphan"]).unwrap();
+        git(repo.path(), &["branch", "private/automation-protected"]).unwrap();
+        let checkout = prepare(root.path(), repo.path(), "orphan-repo", "checked", None).unwrap();
+        commit(&checkout, "unpublished");
+        git(
+            repo.path(),
+            &[
+                "branch",
+                "private/automation-unique",
+                "private/automation-checked",
+            ],
+        )
+        .unwrap();
+        git(
+            repo.path(),
+            &[
+                "branch",
+                "private/temporary-anchor",
+                "private/automation-checked",
+            ],
+        )
+        .unwrap();
+        let expiry = u64::MAX;
+        assert_eq!(
+            sweep_owned_refs(root.path(), repo.path(), "orphan-repo", &[], 0, None).unwrap(),
+            0
+        );
+        assert_eq!(
+            sweep_owned_refs(
+                root.path(),
+                repo.path(),
+                "orphan-repo",
+                &["protected".into()],
+                expiry,
+                None
+            )
+            .unwrap(),
+            1
+        );
+        assert!(git(
+            repo.path(),
+            &[
+                "show-ref",
+                "--verify",
+                "refs/heads/private/automation-orphan"
+            ]
+        )
+        .is_err());
+        for branch in ["checked", "protected", "unique"] {
+            assert!(git(
+                repo.path(),
+                &[
+                    "show-ref",
+                    "--verify",
+                    &format!("refs/heads/private/automation-{branch}")
+                ]
+            )
+            .is_ok());
+        }
+        let base = git(repo.path(), &["rev-parse", "HEAD"]).unwrap();
+        git(&checkout, &["checkout", "--detach", &base]).unwrap();
+        assert!(cleanup(root.path(), repo.path(), "orphan-repo", "checked").unwrap());
+        assert!(git(
+            repo.path(),
+            &[
+                "show-ref",
+                "--verify",
+                "refs/heads/private/automation-checked"
+            ]
+        )
+        .is_ok());
+        assert_eq!(
+            prepare(
+                root.path(),
+                repo.path(),
+                "orphan-repo",
+                "protected",
+                Some(&base)
+            )
+            .unwrap()
+            .parent(),
+            checkout.parent()
+        );
+    }
+    #[test]
+    fn dormant_checkout_archives_and_resumes_after_pending_handoff_is_finished() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = tempfile::tempdir().unwrap();
+        git(repo.path(), &["init", "-q"]).unwrap();
+        let commit = |path: &Path, message: &str| {
+            git(
+                path,
+                &[
+                    "-c",
+                    "user.name=Test",
+                    "-c",
+                    "user.email=test@example.test",
+                    "commit",
+                    "--allow-empty",
+                    "-qm",
+                    message,
+                ],
+            )
+            .unwrap();
+        };
+        commit(repo.path(), "base");
+        let checkout = prepare(root.path(), repo.path(), "recoverable", "dormant", None).unwrap();
+        commit(&checkout, "unpublished work");
+        let tip = git(&checkout, &["rev-parse", "HEAD"]).unwrap();
+        let archive = format!("refs/cerberus/archive/{tip}/private/automation-dormant");
+        let policy = |payloads| ArchivePolicy {
+            cutoff: u64::MAX,
+            protected: &[],
+            payloads,
+        };
+        let handoff = crate::handoffs::output_path(repo.path(), "review", "pending-run").unwrap();
+        std::fs::write(
+            &handoff,
+            format!("Review private/automation-dormant at {tip}"),
+        )
+        .unwrap();
+        assert!(crate::handoffs::publish(repo.path(), "review", "pending-run").unwrap());
+        let payloads = crate::handoffs::checkout_protection(
+            repo.path(),
+            std::time::Duration::from_secs(86_400),
+        )
+        .unwrap();
+        assert!(!cleanup_checkout(
+            root.path(),
+            repo.path(),
+            "recoverable",
+            "dormant",
+            Some(&policy(payloads))
+        )
+        .unwrap());
+        assert!(git(repo.path(), &["rev-parse", "--verify", &archive]).is_err());
+        let claim = crate::handoffs::claim(repo.path(), "review")
+            .unwrap()
+            .unwrap();
+        crate::handoffs::finish(repo.path(), "review", &claim.id).unwrap();
+        let consumed = repo
+            .path()
+            .join(".git/cerberus-handoffs/consumed/review/pending-run.txt");
+        std::fs::File::open(consumed)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - std::time::Duration::from_secs(172_800))
+            .unwrap();
+        let payloads = crate::handoffs::checkout_protection(
+            repo.path(),
+            std::time::Duration::from_secs(86_400),
+        )
+        .unwrap();
+        assert!(payloads.is_empty());
+        assert!(cleanup_checkout(
+            root.path(),
+            repo.path(),
+            "recoverable",
+            "dormant",
+            Some(&policy(payloads))
+        )
+        .unwrap());
+        assert!(!checkout.exists());
+        assert_eq!(
+            git(repo.path(), &["rev-parse", "--verify", &archive]).unwrap(),
+            tip
+        );
+        let resumed = prepare(root.path(), repo.path(), "recoverable", "dormant", None).unwrap();
+        assert_eq!(git(&resumed, &["rev-parse", "HEAD"]).unwrap(), tip);
     }
     #[test]
     fn retention_deadline_controls_periodic_cleanup() {
@@ -677,13 +916,173 @@ mod cleanup_tests {
     }
 }
 
-/// Earliest periodic cleanup attempt; active/blocked leases and Git safety still apply.
-pub fn cleanup_at(root: &Path, checkout: &Path) -> Option<u64> {
-    let hours = fs::read_to_string(root.join("handoff-retention-hours"))
+fn retention_millis(root: &Path) -> u64 {
+    fs::read_to_string(root.join("handoff-retention-hours"))
         .ok()
         .and_then(|text| text.trim().parse::<u64>().ok())
         .filter(|hours| (1..=8760).contains(hours))
-        .unwrap_or(24);
+        .unwrap_or(24)
+        * 3_600_000
+}
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}
+
+fn durable_ref(reference: &str) -> bool {
+    let branch = reference.strip_prefix("refs/heads/").or_else(|| {
+        reference
+            .strip_prefix("refs/remotes/")?
+            .split_once('/')
+            .map(|(_, branch)| branch)
+    });
+    branch.is_some_and(|name| {
+        !crate::branch_listing::temporary(name)
+            && !name.starts_with("autosave/")
+            && !name.starts_with("backup/")
+    })
+}
+
+const ARCHIVE_MINIMUM_MS: u64 = 7 * 24 * 3_600_000;
+
+fn ref_last_updated(repository: &Path, reference: &str) -> Result<Option<u64>, String> {
+    let reflog = git(
+        repository,
+        &[
+            "reflog",
+            "show",
+            "-1",
+            "--date=unix",
+            "--format=%gD",
+            reference,
+        ],
+    )?;
+    Ok(reflog
+        .rsplit_once("@{")
+        .and_then(|(_, value)| value.strip_suffix('}'))
+        .and_then(|value| value.parse::<u64>().ok())
+        .map(|seconds| seconds.saturating_mul(1000)))
+}
+
+fn archive_tip(repository: &Path, branch: &str, tip: &str) -> Result<(), String> {
+    let archive = format!("refs/cerberus/archive/{tip}/{branch}");
+    git(repository, &["update-ref", &archive, tip]).map(|_| ())
+}
+
+struct ArchivePolicy<'a> {
+    cutoff: u64,
+    protected: &'a [String],
+    payloads: Vec<String>,
+}
+
+impl ArchivePolicy<'_> {
+    fn pins(&self, branch: &str, tip: &str, id: &str) -> bool {
+        self.protected
+            .iter()
+            .any(|value| value == branch || value == tip || value == id)
+            || self
+                .payloads
+                .iter()
+                .any(|payload| payload.contains(branch) || payload.contains(tip) || payload == id)
+    }
+
+    fn eligible(
+        &self,
+        repository: &Path,
+        reference: &str,
+        branch: &str,
+        tip: &str,
+        id: &str,
+    ) -> Result<bool, String> {
+        Ok(!self.pins(branch, tip, id)
+            && ref_last_updated(repository, reference)?
+                .is_some_and(|updated| updated <= self.cutoff))
+    }
+}
+
+fn sweep_owned_refs(
+    root: &Path,
+    repository: &Path,
+    repository_id: &str,
+    protected: &[String],
+    now: u64,
+    archive: Option<&ArchivePolicy<'_>>,
+) -> Result<usize, String> {
+    let Ok(_idle) = crate::repository_activity::change(repository_id) else {
+        return Ok(0);
+    };
+    let retention = retention_millis(root);
+    let refs = git(
+        repository,
+        &[
+            "for-each-ref",
+            "--format=%(refname)%09%(objectname)",
+            "refs/heads/private",
+        ],
+    )?;
+    let mut removed = 0;
+    for line in refs.lines() {
+        let Some((reference, tip)) = line.split_once('\t') else {
+            continue;
+        };
+        let Some(id) = reference.strip_prefix("refs/heads/private/automation-") else {
+            continue;
+        };
+        if !valid(id)
+            || is_active(id)
+            || protected.iter().any(|value| {
+                value == id
+                    || value == tip
+                    || Some(value.as_str()) == reference.strip_prefix("refs/heads/")
+            })
+            || !git(
+                repository,
+                &["for-each-ref", "--format=%(worktreepath)", reference],
+            )?
+            .is_empty()
+            || path(root, repository_id, id)?.exists()
+            || archive.is_some_and(|policy| {
+                policy.pins(reference.strip_prefix("refs/heads/").unwrap(), tip, id)
+            })
+        {
+            continue;
+        }
+        let Some(updated) = ref_last_updated(repository, reference)? else {
+            continue;
+        };
+        if now < updated.saturating_add(retention) {
+            continue;
+        }
+        let anchors = git(
+            repository,
+            &[
+                "for-each-ref",
+                "--format=%(refname)",
+                &format!("--contains={tip}"),
+                "refs/heads",
+                "refs/remotes",
+            ],
+        )?;
+        if !anchors.lines().any(durable_ref) {
+            let Some(policy) = archive else { continue };
+            let branch = reference.strip_prefix("refs/heads/").unwrap();
+            if !policy.eligible(repository, reference, branch, tip, id)? {
+                continue;
+            }
+            archive_tip(repository, branch, tip)?;
+        }
+        // Compare and delete, so a concurrent ref update cannot discard new work.
+        git(repository, &["update-ref", "-d", reference, tip])?;
+        removed += 1;
+    }
+    Ok(removed)
+}
+
+/// Earliest periodic cleanup attempt; active/blocked leases and Git safety still apply.
+pub fn cleanup_at(root: &Path, checkout: &Path) -> Option<u64> {
     let created = fs::metadata(checkout.join(".git"))
         .ok()?
         .modified()
@@ -691,7 +1090,7 @@ pub fn cleanup_at(root: &Path, checkout: &Path) -> Option<u64> {
         .duration_since(std::time::UNIX_EPOCH)
         .ok()?
         .as_millis() as u64;
-    Some(created.saturating_add(hours * 3_600_000))
+    Some(created.saturating_add(retention_millis(root)))
 }
 /// Revisit retained checkouts after their active/blocked lease ends. Never force removal.
 pub fn sweep(
@@ -704,11 +1103,53 @@ pub fn sweep(
         .parent()
         .unwrap()
         .to_path_buf();
-    if !parent.exists() {
-        return Ok(0);
+    let now = now_millis();
+    let retention = retention_millis(root);
+    let mut runtime_protected = protected.to_vec();
+    let saved = crate::automation_logs::list_repository(root, repository_id);
+    if let Ok(logs) = &saved {
+        for log in logs {
+            if log.status == "running"
+                || (log.status == "error"
+                    && now.saturating_sub(log.created_at.max(0) as u64) < retention)
+            {
+                runtime_protected.push(log.run_id.clone());
+                runtime_protected.extend(log.context.branch.clone());
+                runtime_protected.extend(log.context.commit_sha.clone());
+            }
+        }
     }
+    let protected = runtime_protected.as_slice();
+    let archive = saved
+        .ok()
+        .and_then(|_| {
+            crate::handoffs::checkout_protection(
+                repository,
+                std::time::Duration::from_millis(retention),
+            )
+            .ok()
+        })
+        .map(|payloads| ArchivePolicy {
+            cutoff: now.saturating_sub(retention.max(ARCHIVE_MINIMUM_MS)),
+            protected,
+            payloads,
+        });
     let mut removed = 0;
-    for entry in fs::read_dir(parent).map_err(|e| e.to_string())? {
+    let entries = match fs::read_dir(parent) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+            return sweep_owned_refs(
+                root,
+                repository,
+                repository_id,
+                protected,
+                now,
+                archive.as_ref(),
+            )
+        }
+        Err(error) => return Err(error.to_string()),
+    };
+    for entry in entries {
         let entry = entry.map_err(|e| e.to_string())?;
         let id = entry.file_name().to_string_lossy().to_string();
         if !valid(&id)
@@ -717,18 +1158,57 @@ pub fn sweep(
         {
             continue;
         }
-        let now = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .unwrap_or_default()
-            .as_millis() as u64;
         if cleanup_at(root, &entry.path()).is_none_or(|deadline| now < deadline) {
             continue;
         }
-        match cleanup(root, repository, repository_id, &id) {
+        if !protected.is_empty()
+            || archive
+                .as_ref()
+                .is_some_and(|policy| !policy.payloads.is_empty())
+        {
+            let checkout = entry.path();
+            let branch = git(&checkout, &["symbolic-ref", "--quiet", "--short", "HEAD"])
+                .ok()
+                .unwrap_or_else(|| format!("private/automation-{id}"));
+            let Ok(tip) = git(&checkout, &["rev-parse", "--verify", "HEAD"]) else {
+                continue;
+            };
+            if protected
+                .iter()
+                .any(|value| value == &branch || value == &tip)
+                || archive
+                    .as_ref()
+                    .is_some_and(|policy| policy.pins(&branch, &tip, &id))
+            {
+                continue;
+            }
+        }
+        let result = cleanup(root, repository, repository_id, &id).and_then(|removed| {
+            if removed
+                || cleanup_at(root, &entry.path()).is_none_or(|deadline| {
+                    now < deadline.saturating_add(ARCHIVE_MINIMUM_MS.saturating_sub(retention))
+                })
+            {
+                return Ok(removed);
+            }
+            let Ok(_idle) = crate::repository_activity::change(repository_id) else {
+                return Ok(false);
+            };
+            cleanup_checkout(root, repository, repository_id, &id, archive.as_ref())
+        });
+        match result {
             Ok(true) => removed += 1,
             Ok(false) => {}
             Err(error) => eprintln!("Retained automation checkout {id}: {error}"),
         }
     }
-    Ok(removed)
+    Ok(removed
+        + sweep_owned_refs(
+            root,
+            repository,
+            repository_id,
+            protected,
+            now,
+            archive.as_ref(),
+        )?)
 }

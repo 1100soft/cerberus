@@ -1224,6 +1224,11 @@ async fn project_item_activity(repository_id: String, run_ids: Vec<String>, stat
     tauri::async_runtime::spawn_blocking(move|| {db.repository_path(&repository_id)?;item_activity::read(&root,&repository_id,&run_ids)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+async fn architecture_delivery_base(repository_id:String,id:String,claimed:bool,state:State<'_,AppState>)->Result<Option<String>,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_delivery_base(&db.repository_path(&repository_id)?,&id,claimed)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
     let db=state.db.clone();
     tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
@@ -1714,7 +1719,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base,
             feedback_commands::sync_email_senders,
             project_item_activity,
             feedback_commands::issue_feedback_settings,

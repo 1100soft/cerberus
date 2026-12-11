@@ -112,6 +112,15 @@ Show one arrow for each output reaching a destination.
 The generated `architecture-reviewed` handoff is one output regardless
 of which approval produced it.
 
+Review can record architectural consequences while approving the implementation.
+For remote approvals, Architect waits to write until the exact reviewed SHA is
+reachable on the approved remote branch and starts from its observed tip. If
+delivery rewrites the implementation, route the new SHA through Review for fresh
+approval. Local-only approvals use the reviewed revision. A delivery agent that
+cannot proceed reports `CERBERUS_DISPOSITION: BLOCKED` as a standalone line so
+Cerberus records a recoverable error and suppresses downstream approval handoffs.
+
+
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
 matching trigger and condition set. Keyboard navigation highlights the

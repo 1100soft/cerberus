@@ -320,3 +320,21 @@ when available. Local state alone does not verify remote delivery. Startup
 resume is enabled by default for analyze-mode runs. Edit-mode automations
 must opt in. Resume also requires a retained provider session and excludes
 runs with an existing automatic attempt or recorded side effects.
+
+Periodic checkout maintenance also scans unchecked app-generated automation
+and checkpoint refs. After the retention window, it removes an orphan only
+when a durable branch already contains its exact tip and no current run or
+retained retry protects it. A detached checkout can be cleaned separately
+from its original branch. Dirty worktrees are preserved. Clean app-managed
+temporary checkouts and app-generated orphan refs with unpublished commits
+are moved out of the branch list after seven days, or the configured retention
+window if longer. The latest ref update also has to be old enough.
+Active runs, pending handoffs, and retained retries protect their checkout,
+branch, and commit. A failed protection scan defers archival.
+
+Archives stay in the local repository under
+`refs/cerberus/archive/<commit>/<original-branch>`. List them with
+`git for-each-ref refs/cerberus/archive`. To restore a branch, run
+`git branch <name> <archive-ref>`. Cerberus can also reconstruct an archived
+worktree from its saved revision. Archiving does not publish refs or expire
+the archived Git objects.

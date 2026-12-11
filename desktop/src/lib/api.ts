@@ -214,6 +214,10 @@ export const api = {
     return invoke('write_automation_log',{entry});
   },
   async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
+  async architectureDeliveryBase(repositoryId:string,id:string,claimed=false):Promise<string|null>{
+    if(!inTauri())return null;
+    return invoke('architecture_delivery_base',{repositoryId,id,claimed});
+  },
   async architectureHandoffTarget(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_handoff_target',{repositoryId,name,id});},
   async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
   async inspectAutomationCommit(repositoryId:string,sha:string,includeDiff=false):Promise<{paths:string[];diagnostics:string;parentSha?:string;diff?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha,includeDiff});},
