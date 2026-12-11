@@ -131,6 +131,7 @@ export async function retryBlockedAutomation(log:AutomationLog,automatic=false,c
   const retry={...savedRetry,interrupted:!correctedJob&&canResumeInterruptedAutomation(log),autoResumeAttempted:automatic||savedRetry.autoResumeAttempted};
   if(correctedJob){retry.job=correctedJob;retry.chatId=undefined;retry.cerberusCorrection=true;}
   if(isAutomationContextRunning(log.automationId,log.repositoryId,retry.eventBranch||retry.ciRun?.headBranch||undefined,retry.eventSha||retry.ciRun?.headSha,retry.incoming,retry.feedback))throw new Error('Wait for this automation to finish before retrying.');
+  if(retry.job.reuseSession&&architectureSessionBusy(retry.job,log.repositoryId))throw new Error('Wait for the shared automation session to finish before retrying.');
   retryingRuns.add(key);blockedGeneration++;
   let incoming=retry.incoming;
   try{
@@ -171,6 +172,12 @@ type PendingConditions={jobId:string;repositoryId:string;setIndex:number;events:
 const pendingConditionEvents=new Map<string,PendingConditions>();
 const githubEventKey='gitcerberus.automationGithubEvents.v1';
 const githubEventSeen:Record<string,string[]>=(()=>{try{return JSON.parse(localStorage.getItem(githubEventKey)||'{}');}catch{return {};}})();
+function architectureSessionBusy(job:SavedPrompt,repositoryId:string) {
+  const group=job.sessionGroup||job.id;
+  return currentAutomationRuns().some(run=>run.repositoryId===repositoryId&&(
+    run.automationId===job.id||jobs.some(peer=>peer.id===run.automationId&&(peer.sessionGroup||peer.id)===group)
+  ));
+}
 function composite(job:SavedPrompt){const conditions=automationConditions(job);return !!job.reuseSession||!!job.commitContent||conditions.includes('feedback')||conditions.includes('handoff')||triggerCompetitors(job,jobs).length>0||!!job.conditionSets?.length||!!job.conditions?.length&&(conditions.length>1||conditions.some(condition=>condition==='fileChange'||condition==='changeCount'||condition==='idleTime'||condition==='push'||condition==='pullRequest'));}
 function scopedTo(job:SavedPrompt,repositoryId:string){return targetsProject(job,repositoryId,id=>watchedRepositoryIds.has(id)||!inTauri());}
 function commitContentMatches(job:SavedPrompt,change?:ReviewedCommitChange){
@@ -550,6 +557,11 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
   }
   const executionKey=appContext?JSON.stringify([id,'automationFailed',appContext.failure.automationId,appContext.failure.repositoryId,appContext.failure.runId]):contextKey(id,runtimeRepositoryId||'',eventBranch||ciRun?.headBranch||undefined,eventSha||ciRun?.headSha,incoming,mail);
   if(hasAutomationRun(executionKey)){if(appContext)throw Error('This failure is already being processed.');if(incoming)await releaseIncomingHandoff(incoming);return;}
+  if(job.reuseSession&&runtimeRepositoryId&&architectureSessionBusy(job,runtimeRepositoryId)){
+    if(incoming)await releaseIncomingHandoff(incoming);
+    if(manual)throw Error('Wait for the shared automation session to finish before running this automation.');
+    return;
+  }
   if(!isJobRunning(id))executionFailures.delete(id);
   const execution:AutomationRunContext={feedback:mail,id:crypto.randomUUID(),automationId:id,repositoryId:appContext?appAutomationRepository:runtimeRepositoryId||job.repositoryId,branch:eventBranch||ciRun?.headBranch||undefined,commitSha:eventSha||ciRun?.headSha,handoffName:incoming?.name,handoffId:incoming?.id,startedAt:Date.now(),status:'preparing'};
   setAutomationRun(executionKey,execution);
@@ -940,7 +952,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
         }
       }
       for(const [key,pending] of pendingConditionEvents){
-        if(pending.jobId!==job.id||job.reuseSession&&currentAutomationRuns().some(run=>run.repositoryId===pending.repositoryId&&(run.automationId===job.id||!!job.sessionGroup&&jobs.some(peer=>peer.id===run.automationId&&peer.sessionGroup===job.sessionGroup))))continue;
+        if(pending.jobId!==job.id||job.reuseSession&&architectureSessionBusy(job,pending.repositoryId))continue;
         if(!await scheduledMailboxEligible(job,pending.repositoryId))continue;
         const conditions=automationConditionSets(job)[pending.setIndex];
         if(!conditions||conditions.includes('manual')||conditions.includes('feedback')&&triggerConflict(job,jobs))continue;
@@ -1166,14 +1178,20 @@ export const recoverFeedbackRuns=()=>recoverMail(checkpointRuntime);
 
 async function resumeInterruptedAutomations(){
   const {retentionHours}=await api.handoffSettings();
-  for(const log of blockedRuns.values()){
+  const resumed=new Set<string>();
+  for(const log of [...blockedRuns.values()].sort((a,b)=>b.createdAt-a.createdAt)){
     const retry=log.retry;
     const job=jobs.find(item=>item.id===log.automationId);
-    if(!retry||!job?.enabled||job.resumeInterrupted===false||Date.now()-log.createdAt>retentionHours*3_600_000||retry.autoResumeAttempted||log.dismissed||retry.feedback||log.emittedHandoffs?.length||!isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log))continue;
+    if(!retry||!job?.enabled||job.resumeInterrupted===false||Date.now()-log.createdAt>retentionHours*3_600_000||log.dismissed||retry.feedback||log.emittedHandoffs?.length||!isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log))continue;
     if(job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.chatId&&getAgentChat(retry.chatId)?.stopRequested)continue;
-    void retryBlockedAutomation(log,true,undefined,true).catch(error=>console.warn('Could not resume interrupted automation:',error));
+    const context=contextKey(log.automationId,log.repositoryId,retry.eventBranch,retry.eventSha,retry.incoming,retry.feedback);
+    if(resumed.has(context))continue;
+    resumed.add(context);
+    if(retry.autoResumeAttempted)continue;
+    try{await retryBlockedAutomation(log,true,undefined,true);}
+    catch(error){console.warn('Could not resume interrupted automation:',error);}
   }
 }
 let feedbackPolling=false;
@@ -1288,7 +1306,7 @@ export function startSavedPromptScheduler(){
     async retry(log){
       if(!jobs.some(job=>job.id===log.automationId))throw new Error('This automation no longer exists.');
       if(log.retry&&!blockedRuns.has(retryKey(log)))await refreshBlockedAutomations();
-      await retryBlockedAutomation(log);
+      await retryBlockedAutomation(log,false,undefined,true);
     },
     remove:log=>deleteAutomationRun(log,false),
     cleanup:cleanupRetainedAutomationCheckouts,
