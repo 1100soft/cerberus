@@ -7,7 +7,8 @@ import {Select} from './Select';
 import {sendAgentMessage,waitForAgentChat,stopAgentChat,getAgentChat} from '../lib/agentChats';
 import {useChatgptCapabilities} from '../lib/chatgptCapabilities';
 import {automationConfigurationRevision,exportAutomationDefinitions,workflowDiff,type WorkflowWorkspace} from '../lib/automationConfig';
-import {savedPrompts,replaceAutomationConfiguration,type SavedPrompt} from '../lib/savedPrompts';
+import { savedPrompts, replaceAutomationConfiguration } from '../lib/savedPrompts';
+import type { SavedPrompt } from '../lib/automationTypes';
 import type {AgentProfile} from '../lib/agentChats';
 import type {Repository} from '../types';
 async function stopConfigurationDraft(id:string){const chat=getAgentChat(id);if(chat?.running)await stopAgentChat(chat.repositoryId,id);}

@@ -23,7 +23,10 @@ export function conversationScrollKey(repository: string, conversation: string) 
   return JSON.stringify([repository, conversation]);
 }
 export const savedConversationScroll = (key: string) => positions.get(key);
-export const atConversationEnd = (pane: HTMLElement) => pane.scrollHeight - pane.clientHeight - pane.scrollTop <= 4;
+export function distanceFromConversationEnd(pane: HTMLElement) {
+  return pane.scrollHeight - pane.scrollTop - pane.clientHeight;
+}
+export const atConversationEnd = (pane: HTMLElement) => distanceFromConversationEnd(pane) <= 4;
 
 function scrollGeometry(pane: HTMLElement) {
   const bounds = pane.getBoundingClientRect();

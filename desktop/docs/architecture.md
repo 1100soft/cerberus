@@ -2,7 +2,7 @@
 
 The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-tauri/src/`). `App.tsx` owns project selection and the Projects, Identities, Agents, Automation and Email views. The Agent pane is `components/CodexHistory.tsx`. It renders provider history, automation runs, and the project’s interactive Architect in one reader. Normal interactive Codex turns use the native runner and session-resume validation. The Architect also supports assigned Cursor and Claude CLI accounts. A provider or model switch starts a fresh provider session with the visible transcript. Interactive Architect sessions stay out of the history list, which still includes automated Architect runs.
 
-All desktop changes follow the [engineering rules and stability backlog](stability.md).
+All desktop changes follow the [engineering rules and stability backlog](stability.md). The [modularization plan](modularization.md) records the current ownership gaps and proposed refactor sequence.
 
 The shared response renderer extends `react-markdown` with GitHub-flavored
 Markdown and a parse-and-sanitize pipeline for agent HTML. Parsing HTML as

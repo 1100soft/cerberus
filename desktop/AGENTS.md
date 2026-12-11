@@ -1,6 +1,9 @@
 # Desktop engineering guidance
 
 All desktop edits must follow the [engineering rules](docs/stability.md#accepted-rules-for-future-edits). The same document defines exceptions and the prioritized stability backlog.
+Before adding a feature path, identify its current owner and migrate shared callers
+through that owner. See the [modularization plan](docs/modularization.md) for
+implementation guidelines and verification.
 
 ## Desktop UI conventions
 

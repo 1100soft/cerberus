@@ -1,7 +1,8 @@
 import {useEffect,useMemo,useState} from 'react';
 import {invoke} from '@tauri-apps/api/core';
 import {inTauri} from './api';
-import {useAutomationRuns,savedPrompts} from './savedPrompts';
+import { useAutomationRuns } from './automationRuns';
+import {savedPrompts} from './automationStore';
 import {useAgentChats} from './agentChats';
 import {mailKey,type MailRef} from './feedback';
 type Reference={runId:string;at:number;email?:MailRef;issue?:number};

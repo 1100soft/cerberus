@@ -1,4 +1,4 @@
-import type {SavedPrompt} from './savedPrompts';
+import type { SavedPrompt } from './automationTypes';
 import {deriveAutomationTopology} from './automationTopology';
 import {routeAutomationChain,type RoutedChain} from './automationGraph';
 

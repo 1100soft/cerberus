@@ -1,5 +1,6 @@
+import { distanceFromConversationEnd } from '../lib/conversationScroll';
+import { loadAgentProfiles } from '../lib/agentProfiles';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { invoke } from '@tauri-apps/api/core';
 import { ShieldCheck, ChevronsLeft, ChevronsRight } from 'lucide-react';
 import { ConversationMessage } from './ConversationMessage';
 import { ConversationAccountPicker, ConversationModelControls, ConversationPermissions, ConversationInput, ConversationSend, useConversationModel } from './ConversationControls';
@@ -29,7 +30,7 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
   useEffect(() => {
     if (!open || !inTauri()) return;
     let live = true;
-    const refresh = () => void invoke<AgentProfile[]>('agent_profiles').then(items => {
+    const refresh = () => void loadAgentProfiles().then(items => {
       if (live) { setProfiles(items); setAccountError(''); }
     }).catch(error => { if (live) setAccountError(String(error)); });
     refresh();
@@ -109,7 +110,7 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
     </header>
     <div ref={messagePane} className="cerberus-panel-content message-display" aria-label="Cerberus conversation" onScroll={event => {
       const pane = event.currentTarget;
-      stickToEnd.current = pane.scrollHeight - pane.scrollTop - pane.clientHeight < 40;
+      stickToEnd.current = distanceFromConversationEnd(pane) < 40;
     }}>
       {state.messages.map(message => <ConversationMessage key={message.id} message={message} repositoryId=""/>)}
       {state.request && <h3>{state.request}</h3>}

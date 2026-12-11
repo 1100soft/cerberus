@@ -1,4 +1,5 @@
 import { ChevronLeft, ChevronRight, ClipboardPaste, Plus, RefreshCw, Trash2, X } from 'lucide-react';
+import { dialogDismissal } from './dialogDismissal';
 import { AutomationInputEditor } from './AutomationInputs';
 import { AutomationOutputs } from './AutomationOutputs';
 import { FeedbackTriggerFolders } from './FeedbackTriggerFolders';
@@ -8,11 +9,30 @@ import { CopyButton } from './CopyButton';
 import { ScriptRuntimeSelector } from './ScriptRuntimeSelector';
 import { Select } from './Select';
 import { ShellEditor } from './ShellCode';
-import { conditionsCompatible, type Trigger } from '../lib/savedPrompts';
 import { commitRouteLabel, type CommitRoute } from '../lib/architectureWorkflow';
-import { compactPriorities } from '../lib/emailPrecedence';
+import { compactPriorities, triggerPriorityGroup, validEmailRecipient } from '../lib/emailPrecedence';
 import type { Provider } from '../lib/conversationCache';
-import type { useSavedPromptsPanel } from './SavedPromptsPanel';
+import { invoke } from '@tauri-apps/api/core';
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from 'react';
+import { api, inTauri } from '../lib/api';
+import { resolveCerberusAutomationAccount, useCerberusAgent, type CerberusAccount } from '../lib/cerberusAgent';
+import type { GraphEditorTarget } from '../lib/focusedAutomationGraph';
+import type { OutputRow } from './AutomationOutputs';
+import { automationConditions, automationConditionSets, conditionsCompatible, matchingConditionSets, handoffOutputsError, localAutomationProjects, normalizeHandoffName, validConditionSets, validHandoffFlag, validHandoffName, validCommitBranchPatterns } from '../lib/automationDefinition';
+import { folderKey, folderPathLabel, mailboxFolderScope } from '../lib/feedbackFolders';
+import { runtimeError, detectScriptRuntime, type ScriptRuntime } from '../lib/scriptRuntime';
+import { inputDefinitionsError, unifyInput, type AutomationInput } from '../lib/automationInputs';
+import { knownHandoffNames } from '../lib/handoffNames';
+import { knownBranchSets, savePrompt, savedPrompts, subscribeSavedPrompts } from '../lib/savedPrompts';
+import type { AutomationDraft, SavedPrompt, Trigger } from '../lib/automationTypes';
+import type { AccountSettings } from '../lib/chatgptAccounts';
+import type { ExternalIdentity, Settings } from '../lib/externalIdentities';
+import { automationAccount } from '../lib/automationAccounts';
+import { useChatgptCapabilities } from '../lib/chatgptCapabilities';
+import { supportsHostedAutomation } from '../lib/repositories';
+import { useUndoableText } from '../lib/useUndoableText';
+import type { AgentProfile } from '../lib/agentChats';
+import type { Identity, Repository } from '../types';
 
 const providers:Provider[]=['codex','cursor','copilot','claude'];
 const projectConditionChoices:{value:Trigger;label:string}[]=[{value:'feedback',label:'On email'},{value:'manual',label:'Manual'},{value:'interval',label:'Every interval'},{value:'fileChange',label:'On file change'},{value:'changeCount',label:'After changed lines'},{value:'commit',label:'On commit'},{value:'ciPass',label:'When CI passes'},{value:'ciFail',label:'When CI fails'},{value:'push',label:'On push'},{value:'pullRequest',label:'On pull request'},{value:'handoff',label:'Handoff'},{value:'idleTime',label:'Idle time'}];
@@ -23,27 +43,370 @@ export function automationEditorConditions(scope:'app'|'project') {
   return scope==='app'?appConditionChoices:projectConditionChoices;
 }
 
-type DialogProps = ReturnType<typeof useSavedPromptsPanel>['editor'];
+function legacyGitScript(job:SavedPrompt){
+  const quote=(value:string)=>`'${value.replace(/'/g,"'\\''")}'`;
+  switch(job.gitAction){
+    case 'fetch':return 'git fetch';
+    case 'pull':return 'git pull';
+    case 'push':return 'git push';
+    case 'stage':return `git add -- ${quote(job.prompt)}`;
+    case 'unstage':return `git restore --staged -- ${quote(job.prompt)}`;
+    case 'commit':return `git commit -m ${quote(job.prompt)}`;
+    default:return job.prompt;
+  }
+}
 
-export function AutomationEditDialog({
-  addCondition, adjacentJob, allConditions, approval, branchSets, capabilities, changeThreshold,
-  commitAllExcept, commitBranch, commitContent, conditionChoices, conditionEmpty, conditionLabel, conditions,
-  confirmedApproval, cursorCatalog, debounceSeconds, editingCondition, editingJob, editorRoot, editorTarget,
-  effectiveModel, effectiveRuntime, emailPeers, emailRecipient, executionProfileIds, feedbackFolder, feedbackPath,
-  groupKey, handoffName, handoffVariablesText, includeFuture, invalidReason, kind, knownNames,
-  levels, localRepositories, manualInputs, manualOnly, minutes, model, modelOptions,
-  modelProvider, name, navigateEdit, notice, otherSets, outputId, outputRows,
-  parameterConditions, paste, priorityError, priorityRows, prompt, promptText, provider,
-  ranks, reasoningEffort, removeCondition, requiresMailbox, resumeInterrupted, save, scope,
-  scriptRuntime, selectConditionSet, selectedAll, selectedModel, setApproval, setChangeThreshold, setCommitAllExcept,
-  setCommitBranch, setCommitContent, setConfirmedApproval, setConfirmedPriorityGroup, setDebounceSeconds, setDialogOpen, setEditingCondition,
-  setEmailPriorities, setEmailRecipient, setFeedbackFolder, setFeedbackPath, setHandoffName, setHandoffVariablesText, setIncludeFuture,
-  setKind, setManualInputs, setMinutes, setModel, setName, setNotice, setOtherSets,
-  setOutputRows, setProvider, setReasoningEffort, setRequiresMailbox, setResumeInterrupted, setScriptRuntime, setSelectedIds,
-  supportsModel, targets, trigger,
-}: DialogProps) {
+export type AutomationEditorRequest =
+  | { kind: 'create'; draft?: AutomationDraft }
+  | { kind: 'edit'; job: SavedPrompt; target?: GraphEditorTarget; origin?: HTMLElement | SVGElement };
+
+type DialogProps = {
+  scope: 'app' | 'project';
+  request?: AutomationEditorRequest;
+  repositories: Repository[];
+  profiles: AgentProfile[];
+  chatgptSettings: AccountSettings;
+  external: { identities: ExternalIdentity[]; settings: Settings };
+  identities: Identity[];
+  onClose: (notice?: string) => void;
+  onReturnFocus?: () => void;
+};
+
+export function AutomationEditDialog({scope,request,repositories,profiles,chatgptSettings,external,identities,onClose,onReturnFocus}:DialogProps) {
   const app = scope === 'app';
-  return <div className="automation-dialog-backdrop automation-editor-backdrop" onMouseDown={event=>{if(event.target===event.currentTarget)setDialogOpen(false);}}><section className="automation-dialog automation-edit-dialog" role="dialog" aria-modal={editingCondition?undefined:true} aria-label={editingJob?'Edit automation':'New automation'} ref={node=>{editorRoot.current=node;if(node)node.inert=!!editingCondition;}} onKeyDown={event=>{if(event.altKey&&(event.key==='ArrowLeft'||event.key==='ArrowRight')){event.preventDefault();navigateEdit(event.key==='ArrowLeft'?-1:1);}if(event.key==='Escape'){event.stopPropagation();setDialogOpen(false);}}}><header>{editingJob&&<><button type="button" aria-label="Previous automation" title="Previous automation (Alt+Left); saves changes" disabled={!adjacentJob(-1)} onClick={()=>navigateEdit(-1)}><ChevronLeft size={17}/></button><button type="button" aria-label="Next automation" title="Next automation (Alt+Right); saves changes" disabled={!adjacentJob(1)} onClick={()=>navigateEdit(1)}><ChevronRight size={17}/></button></>}<h2>{editingJob?'Edit automation':'New automation'}</h2><input className="automation-header-name" aria-label="Automation name" value={name} onChange={event=>setName(event.target.value)} placeholder="Name this automation" maxLength={120}/><button type="button" aria-label={editingJob?'Close edit automation':'Close new automation'} onClick={()=>setDialogOpen(false)}><X size={17}/></button></header><div className="automation-dialog-content"><div className="saved-prompt-form">
+  const {account:appAccount}=useCerberusAgent();
+  const conditionChoices=automationEditorConditions(scope);
+  const [approval,setApproval]=useState<'required'|'unattended'>('required');
+  const [confirmedApproval,setConfirmedApproval]=useState(false);
+  const [selectedIds,setSelectedIds]=useState<string[]>([]);
+  const [provider,setProvider]=useState<Provider>('codex');
+  const [scriptRuntime,setScriptRuntime]=useState<ScriptRuntime>({preset:'auto'});
+  const [appRuntime,setAppRuntime]=useState<ScriptRuntime>({preset:'bash'});
+  useEffect(()=>{void api.scriptRuntimeSettings().then(setAppRuntime).catch(()=>{});},[]);
+  const loadRuntimeDefault=()=>void api.scriptRuntimeSettings().then(setAppRuntime).catch(()=>{});
+  const [kind,setKind]=useState<'prompt'|'shell'|'notification'>('prompt');
+  const agentText=useUndoableText(),shellText=useUndoableText(),notificationText=useUndoableText();
+  const runtimeSource=typeof shellText.value==='string'?shellText.value:'';
+  const effectiveRuntime=scriptRuntime.preset==='auto'?{preset:detectScriptRuntime(runtimeSource)||appRuntime.preset}:scriptRuntime.preset==='default'?appRuntime:scriptRuntime;
+
+  const promptText=kind==='shell'?shellText:kind==='notification'?notificationText:agentText;
+  const resetActionTexts=(value='',target:typeof kind='prompt')=>{agentText.reset(target==='prompt'?value:'');shellText.reset(target==='shell'?value:'');notificationText.reset(target==='notification'?value:'');};
+  const prompt=promptText.value,setPrompt=promptText.set;
+  const [trigger,setTrigger]=useState<Trigger>('manual');
+  const [moreConditions,setMoreConditions]=useState<Trigger[]>([]);
+  const [conditionEmpty,setConditionEmpty]=useState(true);
+  const [resumeInterrupted,setResumeInterrupted]=useState(false);
+  const [editingCondition,setEditingCondition]=useState<Trigger|null>(null);
+  const [model,setModel]=useState('');
+  const [reasoningEffort,setReasoningEffort]=useState('');
+  const [minutes,setMinutes]=useState(60);
+  const [debounceSeconds,setDebounceSeconds]=useState(300);
+  const [emailRecipient,setEmailRecipient]=useState('');
+  const [emailPriorities,setEmailPriorities]=useState<Record<string,number>>({});
+  const [confirmedPriorityGroup,setConfirmedPriorityGroup]=useState('');
+  const [newEmailId,setNewEmailId]=useState(()=>crypto.randomUUID());
+  const [feedbackFolder,setFeedbackFolder]=useState('');const [feedbackPath,setFeedbackPath]=useState<string[]|undefined>([mailboxFolderScope,'INBOX']);
+  const [changeThreshold,setChangeThreshold]=useState(10);const [commitContent,setCommitContent]=useState<CommitRoute>();const [commitBranch,setCommitBranch]=useState('*');const [commitAllExcept,setCommitAllExcept]=useState(false);
+  const [handoffName,setHandoffName]=useState('');
+  const [handoffVariablesText,setHandoffVariablesText]=useState('');
+  const handoffVariables=[...new Set(handoffVariablesText.split(',').map(value=>value.trim()).filter(Boolean))];
+  const validHandoffVariables=handoffVariables.every(validHandoffFlag);
+  const [outputRows,setOutputRows]=useState<OutputRow[]>([]);
+  const outputId=useRef(0);
+  const [manualInputs,setManualInputs]=useState<AutomationInput[]>([]);
+  const [notice,setNotice]=useState('');
+  const [name,setName]=useState('');
+  const dialogOpen=!!request;
+  const [editorTarget,setEditorTarget]=useState<GraphEditorTarget>();
+  const editorOrigin=useRef<HTMLElement|SVGElement>();
+  const editorRoot=useRef<HTMLElement|null>(null);
+  const [editingJob,setEditingJob]=useState<SavedPrompt|null>(null);
+  const [includeFuture,setIncludeFuture]=useState(false);
+  const [requiresMailbox,setRequiresMailbox]=useState(false);
+  const previousCondition=useRef<Trigger|null>(null);
+  useLayoutEffect(()=>{if(dialogOpen)editorRoot.current?.querySelector<HTMLElement>('.automation-type button')?.focus();},[dialogOpen]);
+  // Focus after the DOM commit, even when WebKit is not rendering animation frames.
+  useLayoutEffect(()=>{
+    if(editingCondition){
+      previousCondition.current=editingCondition;
+      document.querySelector<HTMLElement>('.automation-condition-dialog input, .automation-condition-dialog footer button')?.focus();
+    }else if(dialogOpen&&previousCondition.current){
+      const condition=previousCondition.current;
+      previousCondition.current=null;
+      editorRoot.current?.querySelector<HTMLElement>(`[data-condition="${condition}"] .automation-condition-edit`)?.focus();
+    }
+  },[editingCondition,dialogOpen]);
+  const localRepositories=useMemo(()=>localAutomationProjects(repositories),[repositories]);
+  const validIds=new Set(localRepositories.map(item=>item.id));
+  const targets=includeFuture?localRepositories.map(item=>item.id):selectedIds.filter(id=>validIds.has(id));
+  const resolveRoute=(repository:Repository)=>automationAccount(repository,provider,profiles,chatgptSettings,external,identities);
+  const routes=Object.fromEntries(localRepositories.filter(item=>targets.includes(item.id)).map(item=>[item.id,resolveRoute(item)]));
+  const [otherSets,setOtherSets]=useState<Trigger[][]>([]);
+  const conditions=conditionEmpty?[]:[trigger,...moreConditions];
+  const allConditions=[...new Set([...conditions,...otherSets.flat()])];
+  const manualOnly=!allConditions.length||allConditions.length===1&&allConditions[0]==='manual';
+  const selectConditionSet=(index:number)=>{const sets=[conditions,...otherSets];const selected=sets.splice(index,1)[0];setOtherSets(sets);setTrigger(selected[0]||'manual');setMoreConditions(selected.slice(1));setConditionEmpty(!selected.length);setEditingCondition(null);};
+
+  const parameterConditions:Trigger[]=['commit','feedback','interval','changeCount','handoff','idleTime'];
+  const conditionLabel=(condition:Trigger)=>{const label=condition==='commit'&&commitContent?commitRouteLabel[commitContent]:conditionChoices.find(item=>item.value===condition)?.label||condition;switch(condition){case 'feedback':return `${label}: ${feedbackPath?.length?folderPathLabel(feedbackPath):feedbackFolder||'Existing folder'}`;case 'interval':return `${label}: ${minutes} min`;case 'changeCount':return `${label}: ${changeThreshold} lines`;case 'handoff':return `${label}: ${handoffName.trim()||'set name'}${handoffVariables.length?' · '+handoffVariables.join(' + ')+' true':''}`;case 'idleTime':return `${label}: ${Math.round(debounceSeconds/60)} min`;default:return label;}};
+  const removeCondition=(condition:Trigger)=>{const remaining=conditions.filter(item=>item!==condition);if(!remaining.length){setTrigger('manual');setMoreConditions([]);setConditionEmpty(true);}else{setTrigger(remaining[0]);setMoreConditions(remaining.slice(1));}if(editingCondition===condition)setEditingCondition(null);};
+  const addCondition=(condition:Trigger)=>{if(!condition||(!conditionEmpty&&!conditionsCompatible(conditions,condition)))return;if(conditionEmpty){setTrigger(condition);setMoreConditions([]);}else setMoreConditions(current=>[...current,condition]);setConditionEmpty(false);setEditingCondition(parameterConditions.includes(condition)?condition:null);};
+  const hasCondition=(condition:Trigger)=>allConditions.includes(condition);
+  const executionProfiles=provider==='codex'?localRepositories.filter(item=>manualOnly||targets.includes(item.id)).map(item=>resolveRoute(item)?.profile).filter(item=>item?.subscription&&!item.disconnected):[];
+  const catalogProfiles=executionProfiles.length?executionProfiles:provider==='codex'?profiles.filter(item=>item.provider==='codex'&&item.subscription&&!item.disconnected):[];
+  const modelProvider=provider;
+  const [resolvedAppAccount,setResolvedAppAccount]=useState<CerberusAccount>();
+  useEffect(()=>{
+    if(!app||!dialogOpen||kind!=='prompt'||!inTauri()||appAccount?.provider===provider)return;
+    let live=true;
+    void resolveCerberusAutomationAccount(provider).then(account=>{if(live)setResolvedAppAccount(account);})
+      .catch(()=>{if(live)setResolvedAppAccount(undefined);});
+    return()=>{live=false;};
+  },[app,dialogOpen,kind,provider,appAccount,chatgptSettings.defaultAccount]);
+  const boundAppAccount=appAccount?.provider===provider?appAccount:resolvedAppAccount?.provider===provider?resolvedAppAccount:undefined;
+  const executionProfileIds=app
+    ? boundAppAccount?.provider==='codex'&&boundAppAccount.kind==='profile'&&(boundAppAccount.subscription||profiles.some(item=>item.id===boundAppAccount.id&&item.subscription&&!item.disconnected))?[boundAppAccount.id]:(!boundAppAccount&&provider==='codex'?profiles.filter(item=>item.subscription&&!item.disconnected).map(item=>item.id):[])
+    : [...new Set(catalogProfiles.map(item=>item!.id))];
+  const capabilities=useChatgptCapabilities(executionProfileIds);
+  const cursorAccounts=provider!=='cursor'?[]:app?(boundAppAccount?[boundAppAccount]:[]):
+    localRepositories.filter(item=>manualOnly||targets.includes(item.id)).flatMap(item=>{
+      const route=resolveRoute(item);
+      return route?.profile.provider==='cursor'?[{id:route.profile.id,kind:route.route==='profile'?'profile':'connected'}]:[];
+    });
+  const cursorCatalogKey=JSON.stringify([...new Map(cursorAccounts.map(({id,kind})=>[`${kind}:${id}`,{id,kind}])).values()]);
+  type CatalogModel={model:string;displayName:string};
+  const [cursorCatalog,setCursorCatalog]=useState<{key:string;models?:CatalogModel[];error?:string}>();
+  useEffect(()=>{
+    if(!dialogOpen||kind!=='prompt'||cursorCatalogKey==='[]'||!inTauri())return;
+    let live=true;
+    const accounts=JSON.parse(cursorCatalogKey) as {id:string;kind:string}[];
+    void Promise.all(accounts.map(({id:accountId,kind:accountKind})=>invoke<CatalogModel[]>('cursor_available_models',{accountId,accountKind})))
+      .then(([first,...others])=>{if(live)setCursorCatalog({key:cursorCatalogKey,models:first.filter(row=>others.every(list=>list.some(item=>item.model===row.model)))});})
+      .catch(error=>{if(live)setCursorCatalog({key:cursorCatalogKey,error:String(error)});});
+    return()=>{live=false;};
+  },[dialogOpen,kind,cursorCatalogKey]);
+  const cursorModels=cursorCatalog?.key===cursorCatalogKey?cursorCatalog.models:undefined;
+  const modelOptions=modelProvider==='cursor'?cursorModels:capabilities.data?.models;
+  const effectiveModel=modelOptions?.some(item=>item.model===model)?model:'';
+  const supportsModel=modelProvider==='codex'||modelProvider==='cursor';
+  const selectedModel=capabilities.data?.models.find(item=>item.model===effectiveModel);
+  const missing=kind==='prompt'&&!editingJob?.architectureRole&&!editingJob?.architectureReview?targets.filter(id=>!routes[id]):[];
+  const githubTrigger=allConditions.some(condition=>condition==='ciPass'||condition==='ciFail'||condition==='push'||condition==='pullRequest');
+  const ciMissing=githubTrigger?localRepositories.filter(item=>targets.includes(item.id)&&!supportsHostedAutomation(item)):[];
+  const allJobs=useSyncExternalStore(subscribeSavedPrompts,savedPrompts);
+  const jobs=useMemo(()=>allJobs.filter(job=>(job.scope||'project')===scope),[allJobs,scope]);
+  const knownNames=useMemo(()=>knownHandoffNames(jobs),[jobs]);
+  const branchSets=useMemo(()=>knownBranchSets(jobs,editingJob?.id),[jobs,editingJob?.id]);
+  const draftOutputs=outputRows.flatMap(row=>row.kind==='handoff'?[row.name]:[]);
+  const commitCount=outputRows.filter(row=>row.kind==='commit').length;
+  const mayCommit=commitCount>0;
+  const mailMoves=outputRows.flatMap(row=>row.kind==='mail-move'&&row.destination?[row.destination]:[]);
+  const incompleteOutput=outputRows.some(row=>row.kind==='' || row.kind==='handoff'&&!row.name.trim() ||
+    row.kind==='mail-move'&&!row.destination);
+  const savedOutputs=editingJob?.emitsHandoffs||[];
+  const outputsUnchanged=!!editingJob&&kind===(editingJob.kind||'prompt')&&
+    JSON.stringify(draftOutputs)===JSON.stringify(savedOutputs);
+  const emitsHandoffs=outputsUnchanged?savedOutputs:draftOutputs.map(normalizeHandoffName);
+  const outputError=incompleteOutput?'Complete or remove the unfinished output.':
+    commitCount>1?'May commit can only be declared once.':
+    new Set(mailMoves.map(folderKey)).size!==mailMoves.length?'Each mail destination can only be declared once.':
+    outputsUnchanged?'':handoffOutputsError(kind,emitsHandoffs);
+  const incomingName=handoffName.trim()===editingJob?.handoffName?editingJob.handoffName:normalizeHandoffName(handoffName);
+  const selectedAll=localRepositories.length>0&&targets.length===localRepositories.length;
+  const emailDraftId=editingJob?.id||newEmailId;
+  const emailDraft={commitContent:hasCondition('commit')?commitContent:undefined,architecturePaths:editingJob?.architecturePaths,architectureProducerId:editingJob?.architectureProducerId,id:emailDraftId,title:name||'This automation',conditions:allConditions,repositoryIds:targets,includeFutureRepositories:includeFuture&&selectedAll,feedbackPath,feedbackFolder,emailRecipient,handoffName,commitBranch,commitAllExcept,conditionSets:[conditions,...otherSets]} as SavedPrompt;
+  const emailPeers=triggerPriorityGroup(emailDraft,jobs).slice(1);
+  const priorityRows=[{...emailDraft,emailPriority:editingJob?.emailPriority},...emailPeers];
+  const ranks=compactPriorities(priorityRows.map(row=>emailPriorities[row.id]??row.emailPriority??1));
+  const levels=Math.max(...ranks);
+  const groupKey=priorityRows.map(row=>row.id).sort().join(':');
+  const priorityError=emailPeers.length>0&&priorityRows.some(row=>row.emailPriority===undefined)&&confirmedPriorityGroup!==groupKey;
+  const emailError=hasCondition('feedback')&&!validEmailRecipient(emailRecipient.trim())?'Enter one valid recipient address.':priorityError?'Confirm priorities for overlapping automations.':'';
+  const conditionSetsUnchanged=!!editingJob&&JSON.stringify([conditions,...otherSets])===JSON.stringify(automationConditionSets(editingJob));
+  const invalidReason=(app&&(conditions.length!==1||conditions[0]!=='automationFailed'||otherSets.length>0)?'Choose Automation failed.':
+    app&&kind==='prompt'&&approval==='unattended'&&!confirmedApproval?'Confirm the risks of unattended corrections.':'')||emailError||
+    (hasCondition('feedback')&&/[\r\n\0]/.test(feedbackFolder)?'Enter a valid email folder.':'')||
+    inputDefinitionsError(manualInputs)||outputError||
+    (!validConditionSets([conditions,...otherSets],conditionSetsUnchanged)?'Add valid conditions to every set.':
+      !app&&!manualOnly&&!targets.length?'Select at least one local project.':
+      !name.trim()?'Name this automation.':
+      !prompt.trim()?(kind==='shell'?'Enter a script.':kind==='notification'?'Enter a notification message.':'Enter a prompt.'):
+      !app&&!manualOnly&&!validCommitBranchPatterns(commitBranch)?'Enter valid branch patterns separated by commas.':
+      hasCondition('handoff')&&!validHandoffName(incomingName)?'Enter a valid handoff name.':
+      hasCondition('handoff')&&!validHandoffVariables?'Enter valid flag names separated by commas.':
+      ciMissing.length?'Repository events and CI need a GitHub or Azure DevOps identity for each selected project.':
+      !app&&!manualOnly&&missing.length?(provider==='copilot'?'Assign a GitHub account to every selected project for Copilot.':`Connect and assign a ${provider} account for every selected project.`):'');
+  const trySave=(job:SavedPrompt,priorities?:Record<string,number>)=>{try{savePrompt(job,priorities);setNotice('');return true;}catch(error){setNotice(`Automation was not saved: ${String(error)}`);return false;}};
+  const paste=async()=>{try{setPrompt(await navigator.clipboard.readText());setNotice('');}catch(error){setNotice(`Could not paste: ${String(error)}`);}};
+
+  const save=(keepOpen=false)=>{
+    if(invalidReason){setNotice(invalidReason);return;}
+    if(kind==='shell'&&runtimeError(scriptRuntime)){setNotice(runtimeError(scriptRuntime));return;}
+    const duration=Math.max(1,Math.min(10080,Math.floor(minutes)||60));
+    const currentEditingJob=editingJob?jobs.find(item=>item.id===editingJob.id)||editingJob:undefined;
+    const original=editingJob?.declaredOutputs||[];
+    const live=currentEditingJob?.declaredOutputs||[];
+    const originalCommit=original.some(output=>output.kind==='commit');
+    const liveMailMoves=live.filter(output=>output.kind==='mail-move');
+    const originalMailMoves=original.flatMap(output=>output.kind==='mail-move'?[output.destination]:[]);
+    const mailChanged=JSON.stringify(mailMoves)!==JSON.stringify(originalMailMoves);
+    if(mailChanged&&JSON.stringify(liveMailMoves.map(output=>output.destination))!==JSON.stringify(originalMailMoves)){
+      setNotice('Mail destinations changed while this editor was open. Reopen the automation to edit them.');
+      return;
+    }
+    const declaredOutputs=[
+      ...(mayCommit===originalCommit?live.filter(output=>output.kind==='commit'):mayCommit?[{kind:'commit'} as const]:[]),
+      ...(mailChanged?mailMoves.map(destination=>({kind:'mail-move' as const,destination})):liveMailMoves),
+    ];
+    if(app&&kind==='prompt'&&approval==='unattended'&&editingJob?.approval==='unattended'&&currentEditingJob?.approval!=='unattended'){
+      setConfirmedApproval(false);
+      setNotice('Approval settings changed while this editor was open. Confirm unattended mode again.');
+      return;
+    }
+    const base={...currentEditingJob,scope:app?'app' as const:undefined,approval:app&&kind==='prompt'?approval:undefined,resumeInterrupted:kind==='prompt'?resumeInterrupted:undefined,commitContent:emailDraft.commitContent,requiresMailbox:requiresMailbox||hasCondition('feedback'),feedbackPath:hasCondition('feedback')?feedbackPath:undefined,feedbackFolder:hasCondition('feedback')&&feedbackPath===undefined?feedbackFolder.trim():undefined,feedbackSince:hasCondition('feedback')?((editingJob?.feedbackFolder||'')===feedbackFolder.trim()&&JSON.stringify(editingJob?.feedbackPath??(editingJob?.feedbackFolder?undefined:[]))===JSON.stringify(feedbackPath)?editingJob?.feedbackSince||Date.now():Date.now()):undefined,manualInputs,id:emailDraftId,emailRecipient:hasCondition('feedback')?emailRecipient.trim().toLowerCase()||undefined:undefined,emailPriority:currentEditingJob?.emailPriority,title:name.trim(),repositoryId:app||manualOnly?'':targets[0],repositoryIds:app||manualOnly?[]:targets,repositoryLabels:Object.fromEntries(localRepositories.filter(item=>!manualOnly&&targets.includes(item.id)).map(item=>[item.id,item.displayName])),includeFutureRepositories:!app&&(manualOnly||(includeFuture&&selectedAll)),runtimeTarget:!app&&manualOnly,provider,threadId:'',prompt:prompt.trim(),trigger:[conditions,...otherSets].flat()[0]||trigger,conditions,conditionSets:otherSets.length?[conditions,...otherSets]:undefined,model:kind==='prompt'&&supportsModel?(effectiveModel||(!modelOptions&&model?model:undefined)):undefined,reasoningEffort:kind==='prompt'&&modelProvider==='codex'&&effectiveModel?reasoningEffort||undefined:undefined,minutes:duration,debounceSeconds:Math.max(1,Math.min(86400,Math.floor(debounceSeconds)||300)),changeThreshold:Math.max(1,Math.min(1000000,Math.floor(changeThreshold)||10)),commitBranch:manualOnly?'*':commitBranch.trim(),commitAllExcept:!manualOnly&&commitAllExcept,ciSince:githubTrigger&&editingJob?.trigger===trigger&&editingJob.commitBranch===commitBranch.trim()&&!!editingJob.commitAllExcept===commitAllExcept?editingJob.ciSince:githubTrigger?Date.now():undefined,handoffName:hasCondition('handoff')?incomingName:undefined,handoffVariables:hasCondition('handoff')?handoffVariables:undefined,emitsHandoffs,declaredOutputs:declaredOutputs.length?declaredOutputs:undefined,editor:editingJob?.editor||'vscode' as const,enabled:currentEditingJob?currentEditingJob.enabled:!manualOnly,nextAt:Date.now()+duration*60_000};
+    const job:SavedPrompt=kind==='notification'?{...base,kind:'notification'}:kind==='shell'?{...base,kind:'shell',scriptRuntime,title:name.trim()}:{...base,kind:'prompt',target:'new',title:name.trim(),mode:editingJob?.kind==='prompt'?editingJob.mode||'edit':'edit',accountsByRepository:Object.fromEntries((app||manualOnly?[]:targets).filter(id=>routes[id]).map(id=>[id,routes[id]!]))};
+    if(!trySave(job,emailPeers.length?Object.fromEntries(priorityRows.map((row,index)=>[row.id,ranks[index]])):undefined))return;
+    const message=editingJob?'Automation updated.':'Automation saved.';
+    if(keepOpen)setNotice(message);
+    else {setEditingJob(null);resetActionTexts();onClose(message);}
+    return true;
+  };
+  useLayoutEffect(()=>{
+    if(!dialogOpen){
+      const origin=editorOrigin.current;
+      editorOrigin.current=undefined;
+      if(origin?.isConnected)origin.focus({preventScroll:true});
+      else if(origin)onReturnFocus?.();
+      setEditorTarget(undefined);
+      return;
+    }
+    if(!editorTarget||!editingJob)return;
+    const root=editorRoot.current;
+    if(!root)return;
+    let control: HTMLElement|null = null;
+    if(editorTarget.side==='event'){
+      const {setIndex,condition}=editorTarget.event;
+      control=root.querySelector(`[data-editor-set="${setIndex}"] [data-condition="${condition}"] .automation-condition-edit`);
+    }else{
+      const {edge}=editorTarget;
+      if(editorTarget.side==='trigger'){
+        const set=matchingConditionSets(editingJob,edge.trigger).find(item=>item.id===edge.input.id);
+        if(set)control=root.querySelector(`[data-editor-set="${set.setIndex}"] [data-condition="${edge.trigger}"] .automation-condition-edit`);
+      }else if(edge.output.kind==='commit'){
+        control=root.querySelector('[data-editor-output="commit"] .app-select');
+      }else if(edge.output.kind==='mail-move'){
+        control=Array.from(root.querySelectorAll<HTMLElement>('[data-editor-mail]')).find(button=>
+          button.dataset.editorMail===JSON.stringify(edge.output.kind==='mail-move'?edge.output.destination:[]))||null;
+      }else if(edge.output.declarationIndex!==undefined){
+        const input=root.querySelector<HTMLInputElement>(`[data-editor-handoff="${edge.output.declarationIndex}"] input`);
+        if(input)control=input;
+      }else{
+        control=root.querySelector('[data-editor-output="generated"]');
+      }
+    }
+    if(!control)return;
+    const target=control;
+    let reveal=0;
+    const frame=requestAnimationFrame(()=>{
+      reveal=requestAnimationFrame(()=>{
+        if(!target.isConnected)return;
+        target.focus({preventScroll:true});
+        if(target instanceof HTMLInputElement && editorTarget.side==='output' && editorTarget.edge.output.kind==='handoff')target.select();
+        const pane=root.querySelector<HTMLElement>('.automation-dialog-content');
+        if(!pane)return;
+        const bounds=pane.getBoundingClientRect(), rect=target.getBoundingClientRect();
+        const zoom=parseFloat(getComputedStyle(document.body).zoom)||1;
+        if(rect.top<bounds.top)pane.scrollTop+=(rect.top-bounds.top-8)/zoom;
+        else if(rect.bottom>bounds.bottom)pane.scrollTop+=(rect.bottom-bounds.bottom+8)/zoom;
+      });
+    });
+    return ()=>{cancelAnimationFrame(frame);cancelAnimationFrame(reveal);};
+  },[dialogOpen,editingJob,editorTarget,onReturnFocus]);
+
+  const editJob=(job:SavedPrompt,target?:GraphEditorTarget,origin?:HTMLElement|SVGElement)=>{
+    setEditorTarget(target);
+    setApproval(job.approval||'required');setConfirmedApproval(job.approval==='unattended');
+    if(origin)editorOrigin.current=origin;
+    loadRuntimeDefault();
+    setScriptRuntime(job.scriptRuntime||{preset:job.kind==='shell'||job.kind==='git'?'bash':'auto'});
+    setEmailRecipient(job.emailRecipient||'');setEmailPriorities({});setConfirmedPriorityGroup('');
+    setEditingJob(job);setManualInputs((job.manualInputs||[]).map(unifyInput));
+    setOtherSets(automationConditionSets(job).slice(1));
+    setName(job.title);
+    setKind(job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'shell':'prompt');
+    setProvider(job.provider);
+    setResumeInterrupted(job.resumeInterrupted??job.mode==='analyze');
+    setSelectedIds(job.includeFutureRepositories&&job.trigger!=='manual'?localRepositories.map(item=>item.id):job.repositoryIds?.length?job.repositoryIds:job.repositoryId?[job.repositoryId]:[]);
+    setIncludeFuture(!!job.includeFutureRepositories&&job.trigger!=='manual');setRequiresMailbox(!!job.requiresMailbox);
+    const savedConditions=automationConditionSets(job)[0];
+    setTrigger(savedConditions[0]==='afterIdle'?'manual':savedConditions[0]);setMoreConditions(savedConditions.slice(1));setConditionEmpty(false);setEditingCondition(null);
+    setMinutes(job.minutes);
+    setDebounceSeconds(job.debounceSeconds||300);
+    setFeedbackFolder(job.feedbackFolder||'');setFeedbackPath(job.feedbackPath??(job.feedbackFolder?undefined:automationConditions(job).includes('feedback')?[]:[mailboxFolderScope,'INBOX']));setChangeThreshold(job.changeThreshold||10);setCommitContent(job.commitContent);setCommitBranch(job.commitBranch||'*');setCommitAllExcept(!!job.commitAllExcept);setModel(job.model||'');setReasoningEffort(job.reasoningEffort||'');
+    setHandoffName(job.handoffName||'');setHandoffVariablesText((job.handoffVariables||[]).join(', '));setOutputRows([
+      ...(job.emitsHandoffs||[]).map(name=>({id:++outputId.current,kind:'handoff' as const,name})),
+      ...(job.declaredOutputs||[]).map(output=>({...output,id:++outputId.current})),
+    ]);
+    resetActionTexts(job.kind==='git'?legacyGitScript(job):job.prompt,job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'shell':'prompt');
+    setNotice(job.kind==='git'?'This older Git action will be saved as a Script automation.':job.trigger==='afterIdle'?'This older trigger no longer runs automatically. Choose an interval or save it as manual.':job.target!=='new'&&job.kind!=='shell'&&job.kind!=='notification'?'This older conversation target will be saved as a new in-app conversation.':'');
+  };
+  const editIndex=jobs.findIndex(job=>job.id===editingJob?.id);
+  const adjacentJob=(offset:number)=>editIndex>=0&&jobs.length>1?jobs[(editIndex+offset+jobs.length)%jobs.length]:undefined;
+  const navigateEdit=(offset:number)=>{const next=adjacentJob(offset);if(!next||editingCondition)return;if(save(true))editJob(next);};
+
+  useLayoutEffect(()=>{
+    if(!request)return;
+    if(request.kind==='edit')editJob(request.job,request.target,request.origin);
+    else {
+      const draft=request.draft;
+      setEditorTarget(undefined);
+      if(!draft){
+        setApproval('required');
+        setConfirmedApproval(false);
+        loadRuntimeDefault();
+      }
+      setEditingJob(null);
+      setResumeInterrupted(false);
+      setNewEmailId(crypto.randomUUID());
+      setEmailRecipient('');
+      setEmailPriorities({});
+      setConfirmedPriorityGroup('');
+      setScriptRuntime({preset:'auto'});
+      setManualInputs([]);
+      setKind('prompt');
+      setName(draft?.title||'');
+      setSelectedIds(localRepositories.map(item=>item.id));
+      setProvider(draft?.provider||(draft?'codex':app?(appAccount?.provider as Provider)||'codex':'codex'));
+      resetActionTexts(draft?.prompt);
+      setTrigger('manual');
+      setMoreConditions([]);
+      setConditionEmpty(true);
+      setOtherSets([]);
+      setEditingCondition(null);
+      setModel('');
+      setReasoningEffort('');
+      setMinutes(60);
+      setDebounceSeconds(300);
+      setFeedbackFolder('');
+      setFeedbackPath([mailboxFolderScope,'INBOX']);
+      setChangeThreshold(10);
+      setCommitContent(undefined);
+      setCommitBranch('*');
+      setCommitAllExcept(false);
+      setHandoffName('');
+      setHandoffVariablesText('');
+      setOutputRows([]);
+      setIncludeFuture(true);
+      setRequiresMailbox(false);
+      setNotice('');
+    }
+    // A request initializes the draft once. Catalog and definition refreshes
+    // must not overwrite edits while this request is open.
+  },[request]);
+
+  if(!dialogOpen)return null;
+  const dismissal=dialogDismissal(()=>onClose(notice));
+  return <div className="automation-dialog-backdrop automation-editor-backdrop" onMouseDown={dismissal.onBackdropMouseDown}><section className="automation-dialog automation-edit-dialog" role="dialog" aria-modal={editingCondition?undefined:true} aria-label={editingJob?'Edit automation':'New automation'} ref={node=>{editorRoot.current=node;if(node)node.inert=!!editingCondition;}} onKeyDown={event=>{if(event.altKey&&(event.key==='ArrowLeft'||event.key==='ArrowRight')){event.preventDefault();navigateEdit(event.key==='ArrowLeft'?-1:1);}dismissal.onEscape(event);}}><header>{editingJob&&<><button type="button" aria-label="Previous automation" title="Previous automation (Alt+Left); saves changes" disabled={!adjacentJob(-1)} onClick={()=>navigateEdit(-1)}><ChevronLeft size={17}/></button><button type="button" aria-label="Next automation" title="Next automation (Alt+Right); saves changes" disabled={!adjacentJob(1)} onClick={()=>navigateEdit(1)}><ChevronRight size={17}/></button></>}<h2>{editingJob?'Edit automation':'New automation'}</h2><input className="automation-header-name" aria-label="Automation name" value={name} onChange={event=>setName(event.target.value)} placeholder="Name this automation" maxLength={120}/><button type="button" aria-label={editingJob?'Close edit automation':'Close new automation'} onClick={()=>onClose(notice)}><X size={17}/></button></header><div className="automation-dialog-content"><div className="saved-prompt-form">
       <div className="automation-type" role="group" aria-label="Automation type"><button type="button" className={kind==='prompt'?'active':''} aria-pressed={kind==='prompt'} onClick={()=>{setKind('prompt');}}>Agent</button><button type="button" className={kind==='shell'?'active':''} aria-pressed={kind==='shell'} onClick={()=>{setKind('shell');}}>Script</button><button type="button" className={kind==='notification'?'active':''} aria-pressed={kind==='notification'} onClick={()=>{setKind('notification');}}>Notification</button></div>
       <div className="automation-conditions" data-editor-set="0" aria-label="Conditions"><strong>Conditions{otherSets.length?' · Set 1':''}</strong><div className="automation-condition-list">{conditions.map((condition,conditionIndex)=><span className={`automation-condition-chip ${editingCondition===condition?'active':''}`} data-condition={condition} key={condition}>{conditionIndex>0&&<small>AND</small>}<button type="button" className="automation-condition-edit" aria-label={`Edit ${conditionLabel(condition)}`} title={parameterConditions.includes(condition)?'Edit condition settings':'No additional settings'} onClick={()=>{if(parameterConditions.includes(condition))setEditingCondition(current=>current===condition?null:condition);}}>{conditionLabel(condition)}</button><button type="button" className="automation-condition-remove" aria-label={`Remove ${conditionLabel(condition)}`} onClick={()=>removeCondition(condition)}><X size={13}/></button></span>)}<Select label="Add condition" value="" onChange={value=>addCondition(value as Trigger)} triggerContent={<Plus size={16}/>} options={conditionChoices.filter(option=>(!app||conditionEmpty)&&(option.value!=='manual'||!otherSets.length)&&(conditionEmpty||conditionsCompatible(conditions,option.value)))} className="automation-condition-add" title="Add condition"/><button type="button" className="automation-add-set" disabled={app||allConditions.includes('manual')} onClick={()=>setOtherSets(current=>[...current,[]])}><Plus size={14}/> Add condition set (OR)</button></div></div>
       {otherSets.map((set,index)=><div className="automation-conditions automation-alternative-set" data-editor-set={index+1} style={{borderColor:`hsl(${(index+1)*67+200} 55% 55%)`,background:`hsl(${(index+1)*67+200} 55% 55% / .08)`}} key={index}><strong>OR · Set {index+2}</strong><div className="automation-condition-list">{set.map((condition,conditionIndex)=><span className="automation-condition-chip" data-condition={condition} key={condition}>{conditionIndex>0&&<small>AND</small>}<button type="button" className="automation-condition-edit" onClick={()=>{selectConditionSet(index+1);if(parameterConditions.includes(condition))setEditingCondition(condition);}}>{conditionLabel(condition)}</button><button type="button" aria-label={`Remove ${condition} from set ${index+2}`} onClick={()=>setOtherSets(current=>current.map((item,itemIndex)=>itemIndex===index?item.filter(value=>value!==condition):item))}><X size={13}/></button></span>)}<Select label={`Add condition to set ${index+2}`} value="" onChange={value=>setOtherSets(current=>current.map((item,itemIndex)=>itemIndex===index?[...item,value as Trigger]:item))} triggerContent={<Plus size={16}/>} options={conditionChoices.filter(option=>option.value!=='manual'&&(!set.length||conditionsCompatible(set,option.value)))} className="automation-condition-add"/></div><button type="button" aria-label={`Remove condition set ${index+2}`} onClick={()=>setOtherSets(current=>current.filter((_,itemIndex)=>itemIndex!==index))}><Trash2 size={14}/></button></div>)}
