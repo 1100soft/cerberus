@@ -16,11 +16,12 @@ pub struct Branch {
     pub cleanup_note: Option<String>,
 }
 pub(crate) fn temporary(name: &str) -> bool {
-    [
+    matches!(name, "cleanup-temp" | "publish-merge-candidate" | "publish-reconcile-tmp" | "temp-reconcile") || [
         "private/",
         "correction/",
         "integration/",
         "revision/",
+        "reconcile/",
         "temp/",
         "tmp/",
     ]

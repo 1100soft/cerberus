@@ -186,7 +186,7 @@ fn advance_inner(repo: &Path, branch: &str, fetch: bool) -> Result<Status, Strin
     }
     status(repo, branch)
 }
-/// Inspect every local branch, including branches checked out in linked worktrees.
+/// Inspect persistent branches, including branches checked out in linked worktrees.
 /// Use already-fetched upstream state: no network calls while holding the idle lease.
 pub fn advance_behind(repo: &Path) -> Result<Vec<String>, String> {
     let Some(_idle) = crate::awake::try_sync() else {
@@ -197,7 +197,7 @@ pub fn advance_behind(repo: &Path) -> Result<Vec<String>, String> {
         &["for-each-ref", "--format=%(refname:strip=2)", "refs/heads/"],
     )?;
     let mut updated = Vec::new();
-    for branch in branches.lines() {
+    for branch in branches.lines().filter(|branch| !crate::branch_listing::temporary(branch)) {
         if status(repo, branch).is_ok_and(|state| state.safe) {
             // Repeat all checks immediately before updating; failures leave this branch alone.
             if advance_inner(repo, branch, false).is_ok() {
@@ -222,7 +222,7 @@ mod tests {
         git(repo, &["config", "user.name", "Test"]).unwrap();
         git(repo, &["config", "user.email", "test@example.test"]).unwrap();
         git(repo, &["commit", "--allow-empty", "-m", "base"]).unwrap();
-        for branch in ["clean", "dirty", "diverged", "idle"] {
+        for branch in ["clean", "dirty", "diverged", "idle", "reconcile/candidate", "correction/review-candidate", "publish-merge-candidate"] {
             git(repo, &["branch", branch]).unwrap();
             git(repo, &["branch", "--set-upstream-to=source", branch]).unwrap();
         }
@@ -264,6 +264,9 @@ mod tests {
             git(repo, &["rev-parse", "source"]).unwrap()
         );
         assert!(dirty.join("pending").exists());
+        for branch in ["reconcile/candidate", "correction/review-candidate", "publish-merge-candidate"] {
+            assert!(status(repo, branch).unwrap().safe);
+        }
         assert!(status(repo, "diverged").unwrap().ahead > 0);
         assert!(advance_behind(repo).unwrap().is_empty());
     }
