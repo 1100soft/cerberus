@@ -168,3 +168,17 @@ Each fixture keeps its assertions, viewport, and ephemeral-context setting.
 The saved-prompts and configuration fixtures report their last stage on
 timeout. The saved-prompts fixture allows 55 seconds for the longer editor
 flow. Each script remains runnable directly.
+
+### Verification results
+
+- The production build and the automation configuration, input, maintenance,
+  account, conversation, and mailbox Node checks passed.
+- The WebKit automation editor, workflow, runtime actions, CI, handoff,
+  repository history, identity, Email, folder organization, and issue fixtures
+  passed. The saved-prompts fixture exited successfully with both the shared
+  and original runners. On one passing run a WebKit subprocess reported a heap
+  error during teardown.
+- The Rust library suite passed with 256 tests and 6 ignored. The mailbox
+  wire tests and issue scope tests ran through their existing entry points.
+- The application schemas, stored keys, CLI request formats, and registered
+  Tauri command names were preserved. No migrations are required.
