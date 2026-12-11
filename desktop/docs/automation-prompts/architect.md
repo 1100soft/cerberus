@@ -23,11 +23,11 @@ diff. Block if they do not hold. A rejected intermediate commit must not become
 an ancestor that integration requires on the remote. Leave user branches,
 source code, remotes and publication to the existing delivery workflow.
 
-For remote delivery, Cerberus waits for the approved implementation SHA to be
-reachable on the approved branch and supplies that branch's observed tip as the
-documentation base. Inspect the original reviewed diff for architectural
-consequences. Verify the destination and base using the authenticated remote
-before editing and before committing. If an earlier interrupted attempt already
-has a documentation commit, verify its parent is reachable on the destination
-before continuing. Preserve existing work and report `CERBERUS_DISPOSITION: BLOCKED`
-if the destination or safe base cannot be verified.
+For a combined delivery, start from the exact implementation SHA approved by
+Review, even while it is still local. If no documentation update is needed,
+leave the checkout clean with HEAD at that SHA. Otherwise create one
+documentation-only commit with that SHA as its direct parent. Leave the
+checkout clean so Cerberus can verify the exact candidate and route it for
+architecture review. When repairing that candidate, amend only the rejected
+documentation commit and keep the original implementation parent. Leave push
+and integration to the delivery automation.

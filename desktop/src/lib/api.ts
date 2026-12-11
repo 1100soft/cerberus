@@ -23,7 +23,7 @@ export const inTauri = () => "__TAURI_INTERNALS__" in window;
 export type BranchListEntry={name:string;latestTag?:string;kind:'permanent'|'used'|'retained';worktree?:string;cleanupAt?:number;cleanupNote?:string};
 export type BranchSyncStatus={upstream?:string;ahead:number;behind:number;safe:boolean;reason:string};
 export type AutomationLogEvent={at:number;stream:'stdout'|'stderr'|'response'|'activity'|'status';text:string};
-export type AutomationLog={triage?:{checkedAt:number;diagnosis:string};architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
+export type AutomationLog={triage?:{checkedAt:number;diagnosis:string};architectureStaged?:boolean;architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
 export type AutomationLogSummary=Pick<AutomationLog,'triage'|'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
 export type GithubCiRun={id:number;runAttempt:number;name:string;headBranch?:string|null;headSha:string;conclusion?:string|null;updatedAt:string;htmlUrl:string};
 export type GithubRepositoryEvent={id:string;kind:'push'|'pullRequest';branch:string;sha?:string|null;action?:string|null;createdAt:string;htmlUrl:string};
@@ -213,11 +213,15 @@ export const api = {
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
   },
-  async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
+  async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval|null>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
   async architectureDeliveryBase(repositoryId:string,id:string,claimed=false):Promise<string|null>{
     if(!inTauri())return null;
     return invoke('architecture_delivery_base',{repositoryId,id,claimed});
   },
+  async stageArchitectureApproval(repositoryId:string,name:string,runId:string,reviewedSha:string):Promise<boolean>{
+    return invoke('stage_architecture_approval',{repositoryId,name,runId,reviewedSha});
+  },
+  async architectureCheckoutHead(repositoryId:string,runId:string):Promise<string>{return invoke('architecture_checkout_head',{repositoryId,runId});},
   async architectureHandoffTarget(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_handoff_target',{repositoryId,name,id});},
   async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
   async inspectAutomationCommit(repositoryId:string,sha:string,includeDiff=false):Promise<{paths:string[];diagnostics:string;parentSha?:string;diff?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha,includeDiff});},

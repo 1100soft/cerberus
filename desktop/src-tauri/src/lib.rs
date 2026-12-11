@@ -1224,14 +1224,33 @@ async fn project_item_activity(repository_id: String, run_ids: Vec<String>, stat
     tauri::async_runtime::spawn_blocking(move|| {db.repository_path(&repository_id)?;item_activity::read(&root,&repository_id,&run_ids)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+async fn stage_architecture_approval(repository_id: String, name: String, run_id: String, reviewed_sha: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handoffs::stage_architecture_approval(&db.repository_path(&repository_id)?, &name, &run_id, &reviewed_sha)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn architecture_checkout_head(repository_id: String, run_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let path = state.db.repository_path(&repository_id)?;
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let checkout = automation_worktrees::existing(&root, &path, &repository_id, &run_id)?;
+        automation_worktrees::clean_head(&checkout)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
 async fn architecture_delivery_base(repository_id:String,id:String,claimed:bool,state:State<'_,AppState>)->Result<Option<String>,String>{
     let db=state.db.clone();
     tauri::async_runtime::spawn_blocking(move||handoffs::architecture_delivery_base(&db.repository_path(&repository_id)?,&id,claimed)).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
-async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
+async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<Option<handoffs::ArchitectureApproval>,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||{
+        let repository = db.repository_path(&repository_id)?;
+        handoffs::outgoing_architecture_approval(&repository, &name, &id)
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn architecture_handoff_target(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
@@ -1719,7 +1738,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base, architecture_checkout_head, stage_architecture_approval,
             feedback_commands::sync_email_senders,
             project_item_activity,
             feedback_commands::issue_feedback_settings,

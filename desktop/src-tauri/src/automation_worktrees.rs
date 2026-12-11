@@ -181,6 +181,13 @@ pub fn existing(
     }
     Ok(path)
 }
+pub fn clean_head(checkout: &Path) -> Result<String, String> {
+    if !git(checkout, &["status", "--porcelain", "--untracked-files=normal"])?.is_empty() {
+        return Err("The architecture checkout contains uncommitted changes.".into());
+    }
+    git(checkout, &["rev-parse", "--verify", "HEAD"])
+}
+
 pub fn prepare(
     root: &Path,
     repository: &Path,

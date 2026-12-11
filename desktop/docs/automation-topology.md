@@ -112,14 +112,17 @@ Show one arrow for each output reaching a destination.
 The generated `architecture-reviewed` handoff is one output regardless
 of which approval produced it.
 
-Review can record architectural consequences while approving the implementation.
-For remote approvals, Architect waits to write until the exact reviewed SHA is
-reachable on the approved remote branch and starts from its observed tip. If
-delivery rewrites the implementation, route the new SHA through Review for fresh
-approval. Local-only approvals use the reviewed revision. A delivery agent that
-cannot proceed reports `CERBERUS_DISPOSITION: BLOCKED` as a standalone line so
-Cerberus records a recoverable error and suppresses downstream approval handoffs.
-
+For ordinary approved work, Review holds the chosen Publish or Integrate
+approval and sends it to Architect. A clean checkout still at the approved
+implementation releases the original approval immediately. A documentation
+update must be one architecture-only commit directly on the approved
+implementation. Cerberus checks the Git diff, sends the commit to Architect
+review, and routes required fixes back to Architect repair. The approved
+candidate goes to the original delivery route and destination. Local-only,
+legacy approvals already in flight, and release contracts keep their existing
+semantics. If a staged architecture step is disabled or absent, ordinary
+approvals deliver directly. A delivery agent that cannot proceed reports
+`CERBERUS_DISPOSITION: BLOCKED` as a standalone line so the run enters recovery.
 
 Click a graph node to open its editor. Clicking an edge near its source opens
 that automation's matching output. Clicking near its destination opens the
