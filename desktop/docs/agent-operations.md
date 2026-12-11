@@ -312,3 +312,11 @@ same checkout and acquire one of four permits before allocating blocking workers
 or Git subprocess pipes. Pending async callers therefore cannot exhaust native
 threads/descriptors during continuous log, build or agent edits. Scheduler cleanup
 cancels queued checks and ignores late responses; failed reads remain retryable.
+
+A correction that keeps the original failed run records **Reviewed · blocked**
+on that run with the diagnosis. Retry inputs and the original failure remain
+available. The corrector receives the triggering branch's observed local tip
+when available. Local state alone does not verify remote delivery. Startup
+resume is enabled by default for analyze-mode runs. Edit-mode automations
+must opt in. Resume also requires a retained provider session and excludes
+runs with an existing automatic attempt or recorded side effects.

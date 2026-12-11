@@ -313,6 +313,15 @@ export async function runAppAutomationOnFailures(workflowId:string, failures:Par
  if(failed)throw Error(`${failed} of ${failures.length} runs could not complete. ${firstError}`);
 }
 
+async function markFailureKept(failure: AutomationLog, diagnosis: string){
+ const entry=await api.readAutomationLog(failure.automationId,failure.repositoryId,failure.runId);
+ if(entry.status!=='error'||runDeletionProtected(entry))return;
+ const triaged={...entry,triage:{checkedAt:Date.now(),diagnosis:diagnosis.trim().slice(0,4000)}};
+ await checkpointAutomationLog(triaged);
+ if(blockedRuns.has(retryKey(entry)))blockedRuns.set(retryKey(entry),triaged);
+ notifyAutomationSubscribers();
+}
+
 async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationLog, values:AutomationInputValues, manual=false){
  const inputValues=manual?resolveInputValues(workflow.manualInputs||[],values):{};
  const run=async(performAgent?:()=>Promise<string>)=>{
@@ -331,15 +340,30 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
  const ruleRevision=automationConfigurationRevision([workflow]);
  const outputs=(workflow.emitsHandoffs||[]).map(emittedHandoff);
  const comparable=!!(failure.commitSha||failure.handoffId||failure.feedback);
- const superseded=comparable&&(await api.listAutomationLogs(failure.automationId)).some(log=>
+ const laterCompletedSameContext=comparable&&(await api.listAutomationLogs(failure.automationId)).some(log=>
    log.status==='completed'&&log.createdAt>failure.createdAt&&log.repositoryId===failure.repositoryId&&
    log.commitSha===failure.commitSha&&log.handoffId===failure.handoffId&&log.branch===failure.branch&&
    (log.feedback?mailKey(log.feedback):undefined)===(failure.feedback?mailKey(failure.feedback):undefined));
+ const branch=failure.branch||failure.retry?.eventBranch;
+ const project=branch&&failure.repositoryId!==appAutomationRepository
+   ? await Promise.allSettled([
+       api.repositoryCommitState(failure.repositoryId),
+       api.branchSyncStatus(failure.repositoryId,branch),
+     ]).then(([snapshot,tracking])=>({
+       branch,failedCommit:failure.commitSha,
+       ...(snapshot.status==='fulfilled'
+         ? {observedLocalTip:commitRefs(snapshot.value).find(ref=>ref.branch===branch)?.head??null}
+         : {localStateUnavailable:true}),
+       ...(tracking.status==='fulfilled' ? {cachedUpstream:tracking.value.upstream
+         ? {ref:tracking.value.upstream,ahead:tracking.value.ahead,behind:tracking.value.behind}
+         : null} : {}),
+     }))
+   : undefined;
  await queueAutomationDiagnosis(failure,revision,action,failed?.kind||failure.kind,!!failure.retry?.cerberusCorrection,
    {id:workflow.id,title:workflow.title,prompt:workflow.prompt,approval:workflow.approval||'required',provider:workflow.provider,model:workflow.model,effort:workflow.reasoningEffort,outputs,values:inputValues},
    ()=>jobs.some(job=>job.id===workflow.id&&(manual||job.enabled)&&automationConfigurationRevision([job])===ruleRevision),
    run,proposal=>applyCerberusCorrection(proposal,true),manual,
-   {canRetry:!!failure.retry&&!failure.dismissed&&!expiredRuns.has(retryKey(failure)),canResume:canResumeInterruptedAutomation(failure),emittedHandoffs:failure.emittedHandoffs||[],superseded});
+   {canRetry:!!failure.retry&&!failure.dismissed&&!expiredRuns.has(retryKey(failure)),canResume:canResumeInterruptedAutomation(failure),emittedHandoffs:failure.emittedHandoffs||[],laterCompletedSameContext,project},diagnosis=>markFailureKept(failure,diagnosis));
 }
 
 function diagnoseFailedAutomation(log:AutomationLog,failed:SavedPrompt){
@@ -1081,7 +1105,7 @@ async function resumeInterruptedAutomations(){
     if(job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.chatId&&getAgentChat(retry.chatId)?.stopRequested)continue;
-    void retryBlockedAutomation(log,true).catch(error=>console.warn('Could not resume interrupted automation:',error));
+    void retryBlockedAutomation(log,true,undefined,true).catch(error=>console.warn('Could not resume interrupted automation:',error));
   }
 }
 let feedbackPolling=false;
