@@ -490,6 +490,18 @@ script = r"""
   document.querySelector('[aria-label="Default ChatGPT account"]').click();await pause();
   assert(document.querySelector('[role=listbox]').getBoundingClientRect().bottom<=innerHeight+1,'Default account menu overflows viewport');
   key(document.activeElement,'Escape');await pause();
+  const copilotDefault=document.querySelector('[aria-label="Default Copilot account"]');
+  assert(copilotDefault && copilotDefault.closest('.identity-defaults'),'Copilot default must share the default agent account settings');
+  copilotDefault.click();await pause();
+  const copilotMenu=document.querySelector('[role=listbox]');
+  assert(copilotMenu && copilotMenu.getBoundingClientRect().bottom<=innerHeight+1,'Copilot account menu overflows viewport');
+  const githubAccount=copilotMenu.querySelector('[data-value]:not([data-value=""])');
+  assert(githubAccount,'Copilot default is missing a connected GitHub account');
+  const githubAccountId=githubAccount.dataset.value;
+  key(document.activeElement,'Escape');await pause();
+  copilotDefault.click();await pause();
+  document.querySelector('[role=listbox] [data-value]:not([data-value=""])').click();await pause();await pause();
+  assert(externalSettings.defaultAccounts.copilot===githubAccountId,'Copilot default was not saved');
   document.querySelector('[aria-label="Default Cursor account"]').click();await pause();
   document.querySelector('[role=listbox] [data-value="cursor:fixture"]').click();await pause();await pause();
   document.querySelector('[aria-label="Default Claude account"]').click();await pause();
