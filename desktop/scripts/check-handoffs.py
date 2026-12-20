@@ -339,6 +339,22 @@ script = r"""
  const {outgoingHandoffs}=await import(apiPath.replace('/lib/api.ts','/lib/handoffNames.ts'));
  assert(outgoingHandoffs(stages[0]).some(item=>item.name==='architecture-check')&&
    outgoingHandoffs(stages[1]).some(item=>item.name==='publish'),'Generated architecture delivery edges are missing');
+ // Automatic agent runs with explicit project scopes still need live project identities.
+ const githubIdentity={id:'expense-github',label:'Expense GitHub',providerUsername:'fixture',connected:true};
+ api.repositories=async()=>[{...repoList[0],identity:githubIdentity},repoList[1]];
+ api.identities=async()=>[githubIdentity];
+ let copilotAccount;
+ api.runNewAgentConversation=async(repo,provider,identity)=>{
+   copilotAccount={repo,provider,identity};
+   return {text:'Completed fixture',sessionId:'expense-session'};
+ };
+ const scopedAgent={...base,id:'scoped-copilot',title:'Scoped Copilot fixture',kind:'prompt',
+   provider:'copilot',target:'new',trigger:'commit',conditions:['commit'],includeFutureRepositories:false,
+   prompt:'Review fixture',mode:'analyze'};
+ module.savePrompt(scopedAgent);
+ await module.runSavedPrompt(scopedAgent.id,false,'1',undefined,undefined,'wip','fixture-commit');
+ assert(copilotAccount?.repo==='1'&&copilotAccount.provider==='copilot'&&copilotAccount.identity===githubIdentity.id,
+   'Explicit automatic project scope dropped its configured Copilot identity');
  window.__handoffCheck={passed:true,claims,finishes,calls:calls.length};
 })().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
 """

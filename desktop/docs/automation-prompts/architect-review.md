@@ -2,7 +2,9 @@ Check the exact architecture update selected by Cerberus. The scheduler
 has already checked its provenance, changed paths and Git diff diagnostics.
 Check the complete parent-to-commit diff for critical documentation problems
 such as broken local links, contradictions with established project rules, or
-unsafe instructions. Keep this inspection read only.
+unsafe instructions. Keep this inspection read only. For long diffs Cerberus
+may omit unchanged context lines while retaining every changed line. Read
+the relevant files when additional context is needed.
 
 Return only one JSON object, with no prose and no code fence. Its shape is
 {"disposition":"approved","findings":""} or the same fields with disposition

@@ -577,7 +577,9 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     change(id,{state:'running',lastResult:'Running automation…'});
     if(job.kind!=='git'&&job.kind!=='shell'&&job.kind!=='notification'&&job.target!=='new')throw new Error('Existing-conversation delivery was retired. Create a new in-app automation from this prompt.');
     const useLiveRepositories=manual?usesLiveManualScope(job):job.includeFutureRepositories;
-    let repositories=!appContext&&(useLiveRepositories||job.kind==='shell')?await api.repositories():[];
+    // Explicit project scopes still require the live project metadata for account resolution.
+    const needsProjectMetadata=useLiveRepositories||job.kind==='shell'||job.kind==='prompt'||!job.kind;
+    let repositories=!appContext&&needsProjectMetadata?await api.repositories():[];
     if(job.includeFutureRepositories&&job.kind==='prompt'&&job.provider==='copilot'){
       try{await api.githubRepositories();repositories=await api.repositories();}
       catch{/* Explicit repository assignments can still run when catalog refresh fails. */}
@@ -713,13 +715,20 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           const repository=repositories.find(item=>item.id===repositoryId);
           const chatgpt=currentChatgptAccounts();
           const [identities]=await Promise.all([
-            repository?api.identities():Promise.resolve([]),
+            (repository||job.provider==='copilot')?api.identities():Promise.resolve([]),
             job.provider==='copilot'?refreshExternalIdentities():Promise.resolve(),
           ]);
           const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities,!!retry?.interrupted);
-          if(!account)throw new Error(job.provider==='copilot'
-            ?'Connect a GitHub account and choose a Copilot default in Identities.'
-            :`No account is available for the configured provider (${job.provider}) on this project.`);
+          if(!account){
+            if(job.provider==='copilot'){
+              const defaultId=currentExternalIdentities().settings.defaultAccounts.copilot;
+              const selected=identities.find(identity=>identity.id===defaultId)||
+                identities.find(identity=>identity.id===repository?.identity?.id&&identity.providerUsername&&!identity.azureOrganization);
+              if(selected)throw Error(selected.connectionError||`Copilot account "${selected.label}" is unavailable. Check its connection in Identities.`);
+              throw Error('Connect a GitHub account and choose a Copilot default in Identities.');
+            }
+            throw Error(`No account is available for the configured provider (${job.provider}) on this project.`);
+          }
           retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:account};
           agentStarted=true;incomingStarted=true;
           const retryConversation=retryChatId?getAgentChat(retryChatId):undefined;
