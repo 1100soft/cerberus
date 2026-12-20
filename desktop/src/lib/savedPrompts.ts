@@ -1,3 +1,4 @@
+import { CorrectionResponseError } from './automationCorrectionResponse';
 import { reportedAutomationBlock } from './automationDisposition';
 import { contextKey, currentAutomationRuns, hasAutomationRun, isAutomationContextRunning, isJobRunning, removeAutomationRun, setAutomationRun } from './automationRuns';
 export { currentAutomationRuns, isAutomationContextRunning, useAutomationRuns } from './automationRuns';
@@ -784,7 +785,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           }
           window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:job.provider}}));
         }
-      }catch(error){failure=String(error);failures++;if(agentStarted){const recent=agentChatId?getAgentChat(agentChatId):undefined;if(recent&&recent.updatedAt>=createdAt)activity=recent.activity||activity;}}
+      }catch(error){failure=String(error);failures++;if(error instanceof CorrectionResponseError)response=error.response.slice(-200_000);if(agentStarted){const recent=agentChatId?getAgentChat(agentChatId):undefined;if(recent&&recent.updatedAt>=createdAt)activity=recent.activity||activity;}}
       attachConversation();unsubscribeProgress();
       const architectEnabled=architectureReviewEnabled(job,repositoryId);
       const outputNames=[...new Set([...Object.keys(outgoing),...Object.keys(agentOutputs)])];
@@ -817,7 +818,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }catch(error){failure=`Could not route architecture review: ${String(error)}`;failures++;}
       }
       for(const name of outputNames){
-        if(blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
+        if((appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
           if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name])){

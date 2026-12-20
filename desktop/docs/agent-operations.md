@@ -345,3 +345,9 @@ the Copilot default in Identities. With one connected GitHub identity, Cerberus
 can select it automatically. With several, set a default for projects that
 have an Azure or other non-GitHub identity. This setting does not change the
 project's Git identity, remote, or hosting credentials.
+
+Correction agents return a structured diagnosis. Cerberus accepts a complete
+JSON object or a single JSON code block, and requests a new structured answer
+once if the response is invalid. If that also fails, inspect the agent's
+response in the correction run log. No correction or handoff is applied until
+the response passes validation.
