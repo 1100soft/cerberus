@@ -65,6 +65,11 @@ const event = {key:'ArrowDown',ctrlKey:true,shiftKey:false,altKey:false,metaKey:
 assert.equal(matchesShortcut(event,'conversation.next'),true);
 assert.equal(matchesShortcut(event,'repository.next'),false);
 assert.equal(matchesShortcut({...event,isComposing:true},'conversation.next'),false);
+const enter = {key:'Enter',ctrlKey:false,shiftKey:false,altKey:false,metaKey:false,isComposing:false};
+assert.equal(matchesShortcut(enter,'chat.send'),true);
+assert.equal(matchesShortcut({...enter,shiftKey:true},'chat.send'),false);
+assert.equal(matchesShortcut({...enter,isComposing:true},'chat.send'),false);
+
 console.log('Chat account isolation, context, streaming, cancellation, repository scope, and shortcut matching passed');
 
 const {eventEdits,agentFailure,mergeEdits} = await import(dataModule(await readFile(new URL('../src/lib/agentEdits.ts',import.meta.url),'utf8')));

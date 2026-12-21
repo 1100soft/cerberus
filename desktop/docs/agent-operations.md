@@ -7,8 +7,8 @@ From `desktop/`, run `npm run dev` for the browser demo or `npm run tauri dev` f
 The Project view lists local and GitHub repositories. Select a local checkout to
 read its enabled provider conversations in the Agent/Script pane. Codex
 conversations can be started and continued directly here: use the new-conversation
-icon, or select an existing Codex thread and type a follow-up. Ctrl+Enter sends;
-the square button stops the current task. Other providers remain history viewers
+icon, or select an existing Codex thread and type a follow-up. Enter sends the
+message, and Shift+Enter inserts a newline. The square button stops the current task. Other providers remain history viewers
 with links to their editors. The Agents view is for provider setup and accounts.
 
 Codex uses the project's assigned ChatGPT identity, or a selected connected Codex

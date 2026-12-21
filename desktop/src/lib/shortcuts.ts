@@ -21,7 +21,7 @@ export const shortcuts = {
   'message.last': { key:'End', ctrl:true, shift:true, label:'Ctrl+Shift+End', description:'End of conversation' },
   'message.previous': { key:'PageUp', ctrl:true, label:'Ctrl+PgUp', description:'Previous prompt or response' },
   'message.next': { key:'PageDown', ctrl:true, label:'Ctrl+PgDn', description:'Next prompt or response' },
-  'chat.send': { key: 'Enter', ctrl: true, label: 'Ctrl+Enter', description: 'Send message (Enter inserts a line)' },
+  'chat.send': { key: 'Enter', label: 'Enter', description: 'Send message (Shift+Enter inserts a line)' },
   'commit.previous': { key: 'ArrowUp', shift: true, label: 'Shift+↑', description: 'Previous commit' },
   'commit.next': { key: 'ArrowDown', shift: true, label: 'Shift+↓', description: 'Next commit' },
   'branch.previous': { key: 'ArrowLeft', shift: true, label: 'Shift+←', description: 'Previous branch' },

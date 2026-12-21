@@ -1,5 +1,5 @@
 import { useImperativeHandle, useLayoutEffect, useRef, type ComponentProps, type Ref } from 'react';
-import { matchesShortcut } from '../lib/shortcuts';
+import { matchesShortcut, shortcuts } from '../lib/shortcuts';
 import { ArrowUp, SquarePen } from 'lucide-react';
 import { Select } from './Select';
 import { chooseEffort, chooseModel, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
@@ -17,7 +17,7 @@ export function ConversationSend({ disabled, fresh, title, onClick }: {
   disabled: boolean; fresh?: boolean; title?: string; onClick?: () => void;
 }) {
   return <button className="chat-send" type={fresh ? 'button' : 'submit'} onClick={onClick} disabled={disabled}
-    aria-label={fresh ? 'Start new chat' : 'Send message'} title={title || 'Send message · Ctrl+Enter'}>
+    aria-label={fresh ? 'Start new chat' : 'Send message'} title={title || `Send message · ${shortcuts['chat.send'].label}`}>
     {fresh ? <SquarePen size={18}/> : <ArrowUp size={18}/>}
   </button>;
 }
