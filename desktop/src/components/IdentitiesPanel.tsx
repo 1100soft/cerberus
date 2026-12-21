@@ -227,7 +227,7 @@ export function IdentitiesPanel({ identities, inferredOwner, pendingRepositoryId
       })}
     </div></IdentityOrderContext.Provider>
     {azureDialog&&<AzureIdentityDialog identity={azureDialog===true?undefined:azureDialog} onClose={()=>setAzureDialog(undefined)} onChanged={onChanged}/>}
-    <ChatgptSettings/>
+    <ChatgptSettings identities={identities}/>
     {flow && <GithubDeviceDialog flow={flow} onCancel={() => { authAttempt.current++; reconnecting.current = undefined; setFlow(undefined); setMessage('GitHub sign-in was cancelled.'); }} />}
     {message && <p className="oauth-message" role="status">{message}</p>}
     {pendingRepositoryId && <button type="button" className="identity-back" onClick={onClose}>Back to projects</button>}

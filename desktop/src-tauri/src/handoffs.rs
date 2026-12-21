@@ -32,7 +32,7 @@ fn file(repository:&Path,area:&str,name:&str,id:&str)->Result<PathBuf,String>{
     Ok(folder(repository,area,name)?.join(format!("{id}.txt")))
 }
 pub fn architecture_revision(repository: &Path, name: &str, id: &str) -> Result<String, String> {
-    if !matches!(name, "architecture-reviewed" | "architecture-repair") {
+    if !matches!(name, "architecture-reviewed" | "architecture-check" | "architecture-repair") {
         return Err("Unknown architecture handoff".into());
     }
     let path = file(repository, "claimed", name, id)?;
@@ -49,6 +49,35 @@ pub struct ArchitectureApproval {
     upstream_ref: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     local_only: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    delivery: Option<serde_json::Value>,
+}
+
+pub fn outgoing_architecture_approval(repository: &Path, name: &str, id: &str) -> Result<Option<ArchitectureApproval>, String> {
+    let path = file(repository, "outgoing", name, id)?;
+    if path.symlink_metadata().is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound) {
+        return Ok(None);
+    }
+    let approval = architecture_approval(repository, name, id)?;
+    validate_release_plan(repository, name, &path)?;
+    Ok(Some(approval))
+}
+
+pub fn stage_architecture_approval(repository: &Path, name: &str, id: &str, reviewed_sha: &str) -> Result<bool, String> {
+    let approval = outgoing_architecture_approval(repository, name, id)?
+        .ok_or("The original Review approval is missing.")?;
+    if approval.reviewed_sha != reviewed_sha || approval.delivery.is_none() {
+        return Err("The original Review approval changed or is not eligible for combined delivery.".into());
+    }
+    let payload = serde_json::to_string(&approval).map_err(|error| error.to_string())?;
+    write_payload(repository, "architecture-reviewed", id, &payload)?;
+    if !publish(repository, "architecture-reviewed", id)? {
+        return Err("The architecture approval could not be staged.".into());
+    }
+    // The staged handoff now owns the complete approval. Remove the staging
+    // file only after persistence, so it cannot pin a checkout indefinitely.
+    let _ = fs::remove_file(file(repository, "outgoing", name, id)?);
+    Ok(true)
 }
 
 pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
@@ -58,7 +87,7 @@ pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<
     let value = architecture_payload(&file(repository, "outgoing", name, id)?)?;
     let reviewed_sha = checked_reviewed_sha(&value)?;
     if name == "architecture-local-approved" {
-        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true) });
+        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
     }
     let remote_name = if name == "integrate" {
         value["targetRemote"].as_str().or_else(|| value["remoteName"].as_str())
@@ -83,23 +112,57 @@ pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<
     }
     // The lightweight reviewer and Integrate re-check the remote and ancestry
     // at delivery time. Preserve the approved branch rather than guessing one.
-    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote_name.into()), upstream_ref: Some(upstream_ref), local_only: None })
+    let is_release = value.get("releasePlan").is_some()
+        || value.pointer("/release/releasePlan").is_some()
+        || value.pointer("/variables/release").and_then(serde_json::Value::as_bool) == Some(true);
+    let delivery = (!is_release).then(|| serde_json::json!({"route": name, "approval": value}));
+    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote_name.into()), upstream_ref: Some(upstream_ref), local_only: None, delivery })
 }
 
 pub fn architecture_target(repository: &Path, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
-    if !matches!(name, "architecture-reviewed" | "architecture-repair") {
+    if !matches!(name, "architecture-reviewed" | "architecture-check" | "architecture-repair") {
         return Err("Unknown architecture handoff".into());
     }
-    let value = architecture_payload(&file(repository, "claimed", name, id)?)?;
+    architecture_target_at(repository, "claimed", name, id)
+}
+
+fn architecture_target_at(repository: &Path, area: &str, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
+    let value = architecture_payload(&file(repository, area, name, id)?)?;
     let reviewed_sha = checked_reviewed_sha(&value)?;
     if value["localOnly"] == true {
-        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true) });
+        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
     }
     let remote = value["remoteName"].as_str().filter(|remote| valid_architecture_remote(remote))
         .ok_or("Architecture handoff has no verified remote")?;
     let reference = value["upstreamRef"].as_str().filter(|reference| reference.starts_with("refs/heads/"))
         .ok_or("Architecture handoff has no verified branch")?;
-    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None })
+    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None, delivery: value.get("delivery").cloned() })
+}
+
+/// Return a delivered base for an architecture approval. Only the exact
+/// configured target's observed remote tip can provide delivery evidence.
+pub fn architecture_delivery_base(repository: &Path, id: &str, claimed: bool) -> Result<Option<String>, String> {
+    let area = if claimed { "claimed" } else { "pending" };
+    let approved = architecture_target_at(repository, area, "architecture-reviewed", id)?;
+    if approved.delivery.is_some() || approved.local_only == Some(true) {
+        return Ok(Some(approved.reviewed_sha));
+    }
+    let remote = approved.remote_name.ok_or("Architecture approval has no remote")?;
+    let upstream = approved.upstream_ref.ok_or("Architecture approval has no destination")?;
+    let branch = upstream.strip_prefix("refs/heads/").ok_or("Invalid architecture destination")?;
+    let tracking_ref = format!("refs/remotes/{remote}/{branch}");
+    let configured = Command::new("git").current_dir(repository)
+        .args(["remote", "get-url", "--", &remote]).output().map_err(|error| error.to_string())?;
+    if !configured.status.success() { return Err("The approved architecture remote is unavailable.".into()); }
+    let tip = Command::new("git").current_dir(repository)
+        .args(["rev-parse", "--verify", "--end-of-options", &format!("{tracking_ref}^{{commit}}")])
+        .output().map_err(|error| error.to_string())?;
+    if !tip.status.success() { return Ok(None); }
+    let tip = String::from_utf8_lossy(&tip.stdout).trim().to_owned();
+    let delivered = Command::new("git").current_dir(repository)
+        .args(["merge-base", "--is-ancestor", &approved.reviewed_sha, &tip])
+        .output().map_err(|error| error.to_string())?;
+    Ok(delivered.status.success().then_some(tip))
 }
 
 fn valid_architecture_remote(remote: &str) -> bool {
@@ -226,6 +289,47 @@ pub fn cleanup_with_retention(repository:&Path,hours:u64)->Result<usize,String>{
     }
     Ok(removed)
 }
+/// Collect payloads still available to downstream automations when checking
+/// whether a dormant checkout can be moved out of the branch namespace.
+pub(crate) fn checkout_protection(repository: &Path, retention: Duration) -> Result<Vec<String>, String> {
+    let directory = root(repository)?;
+    let mut payloads = Vec::new();
+    let mut total = 0;
+    for area in ["outgoing", "pending", "claimed", "consumed", "archived"] {
+        let path = directory.join(area);
+        let entries = match fs::symlink_metadata(&path) {
+            Ok(meta) if meta.is_dir() => fs::read_dir(path).map_err(|error| error.to_string())?,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            _ => return Err("Cannot verify handoff storage for checkout cleanup.".into()),
+        };
+        for namespace in entries {
+            let namespace = namespace.map_err(|error| error.to_string())?;
+            if !namespace.file_type().map_err(|error| error.to_string())?.is_dir() { continue; }
+            for item in fs::read_dir(namespace.path()).map_err(|error| error.to_string())? {
+                let item = item.map_err(|error| error.to_string())?;
+                if !item.file_type().map_err(|error| error.to_string())?.is_file() { continue; }
+                let path = item.path();
+                if path.extension().is_none_or(|value| value != "txt") { continue; }
+                let meta = item.metadata().map_err(|error| error.to_string())?;
+                if matches!(area, "consumed" | "archived")
+                    && meta.modified().ok().and_then(|time| time.elapsed().ok()).is_some_and(|age| age > retention)
+                { continue; }
+                total += meta.len();
+                // If this inventory is incomplete, defer archival.
+                if meta.len() > 2_000_000 || total > 16_000_000 {
+                    return Err("Handoff inventory exceeds the checkout cleanup scan limit.".into());
+                }
+                let data = fs::read(&path).map_err(|error| error.to_string())?;
+                payloads.push(String::from_utf8_lossy(&data).into_owned());
+                if let Some(id) = path.file_stem().and_then(|id| id.to_str()) {
+                    payloads.push(id.to_owned());
+                }
+            }
+        }
+    }
+    Ok(payloads)
+}
+
 fn matches_variables(path: &Path, variables: &[String]) -> bool {
     if variables.is_empty() {
         return true;
@@ -396,6 +500,59 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         approval["releasePlan"] = plan;
         write_payload(root.path(), "integrate", "verified", &approval.to_string()).unwrap();
         assert!(publish(root.path(), "integrate", "verified").unwrap());
+    }
+
+    #[test]
+    fn architecture_delivery_requires_the_exact_approved_destination() {
+        let root = tempfile::tempdir().unwrap();
+        let repo = root.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git").current_dir(repo).args(args).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["remote", "add", "origin", "."]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let previous = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "reviewed"]);
+        let reviewed = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "later"]);
+        let tip = git(&["rev-parse", "HEAD"]);
+        let payload = serde_json::json!({
+            "reviewedSha": reviewed, "remoteName": "origin", "upstreamRef": "refs/heads/wip"
+        });
+        write_payload(repo, "architecture-reviewed", "approval", &payload.to_string()).unwrap();
+        assert!(publish(repo, "architecture-reviewed", "approval").unwrap());
+
+        let source = serde_json::json!({
+            "reviewedSha": reviewed, "remoteName": "origin", "upstreamRef": "refs/heads/wip",
+            "sourceBranch": "wip"
+        });
+        write_payload(repo, "publish", "staged", &source.to_string()).unwrap();
+        assert!(stage_architecture_approval(repo, "publish", "staged", &reviewed).unwrap());
+        assert!(!has_pending(repo, "publish").unwrap());
+        assert!(outgoing_architecture_approval(repo, "publish", "staged").unwrap().is_none());
+        assert_eq!(architecture_delivery_base(repo, "staged", false).unwrap(), Some(reviewed.clone()));
+        claim_selected(repo, "architecture-reviewed", "staged", &[]).unwrap();
+        let claimed = architecture_target(repo, "architecture-reviewed", "staged").unwrap();
+        assert_eq!(claimed.delivery.unwrap()["approval"], source);
+
+        git(&["update-ref", "refs/remotes/origin/main", &tip]);
+        assert_eq!(architecture_delivery_base(repo, "approval", false).unwrap(), None);
+        git(&["update-ref", "refs/remotes/origin/wip", &previous]);
+        assert_eq!(architecture_delivery_base(repo, "approval", false).unwrap(), None);
+        git(&["update-ref", "refs/remotes/origin/wip", &tip]);
+        assert_eq!(architecture_delivery_base(repo, "approval", false).unwrap(), Some(tip.clone()));
+        claim_selected(repo, "architecture-reviewed", "approval", &[]).unwrap();
+        assert_eq!(architecture_delivery_base(repo, "approval", true).unwrap(), Some(tip));
+
+        let local = serde_json::json!({"reviewedSha": reviewed, "localOnly": true});
+        write_payload(repo, "architecture-reviewed", "local", &local.to_string()).unwrap();
+        assert!(publish(repo, "architecture-reviewed", "local").unwrap());
+        assert_eq!(architecture_delivery_base(repo, "local", false).unwrap(), Some(reviewed));
     }
 
     #[test]

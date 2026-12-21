@@ -1,5 +1,21 @@
 export type ArchitectureTarget = {remoteName:string; upstreamRef:string; localOnly?:false} | {localOnly:true};
-export type ArchitectureApproval = ArchitectureTarget & {reviewedSha:string};
+export type ArchitectureDelivery = {
+  route:'publish'|'integrate';
+  approval:Record<string,unknown> & {reviewedSha:string};
+};
+export type ArchitectureApproval = ArchitectureTarget & {reviewedSha:string;delivery?:ArchitectureDelivery};
+
+export function architectureDeliveryOutput(delivery:ArchitectureDelivery, sha:string, review?:{runId:string;paths:string[]}) {
+  return {...delivery.approval, deliverySha:sha,
+    ...(review ? {architectureReviewRun:review.runId, architecturePaths:review.paths} : {}),
+  };
+}
+
+export function verifyArchitectureChild(change:{paths:string[];parentSha?:string}, implementation:string, paths?:string[]) {
+  if(change.parentSha!==implementation||!architectureOnly(change.paths,paths)) {
+    throw Error('Expected one architecture-only commit directly on the approved implementation.');
+  }
+}
 
 export function isArchitecturePath(path:string, paths?:string[]) {
   if (paths?.length) return paths.includes(path);
@@ -13,7 +29,7 @@ export function architectureOnly(changes:string[], paths?:string[]) {
 
 
 export type CommitRoute = 'ordinary'|'architecture'|'architectureInvalid';
-export type ReviewedCommitChange = {paths:string[];diagnostics:string;producerIds?:string[]};
+export type ReviewedCommitChange = {paths:string[];diagnostics:string;producerIds?:string[];stagedArchitecture?:boolean};
 
 export const commitRouteLabel:Record<CommitRoute,string> = {
   ordinary:'On ordinary commit',

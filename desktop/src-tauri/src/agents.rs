@@ -226,6 +226,7 @@ impl Agents {
             }
             if let (Some(repo), Some(run_id)) = (repo, tracking_run) {let env=crate::commit_provenance::environment(&root,&path,&repo.id,run_id)?;crate::commit_provenance::configure(&mut command,&env,profile.provider=="codex");}
             let mut mail_env=repo.map(|repo| crate::feedback::environment(root,&repo.id,mode=="analyze")).transpose()?.unwrap_or_default();
+            let _attachments = crate::feedback::attachment_workspace(&mut mail_env)?;
             mail_env.extend(issue_env);crate::commit_provenance::configure(&mut command,&mail_env,profile.provider=="codex");
             let root = root.to_path_buf();
             let template = crate::agent_sessions::SessionRecord {session_id:String::new(), provider:profile.provider.clone(), profile_id:profile.id.clone(), repository:path.clone(), home:if resume.is_some() {source_home.clone()} else {home.clone()}};

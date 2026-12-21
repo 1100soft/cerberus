@@ -7,8 +7,8 @@ From `desktop/`, run `npm run dev` for the browser demo or `npm run tauri dev` f
 The Project view lists local and GitHub repositories. Select a local checkout to
 read its enabled provider conversations in the Agent/Script pane. Codex
 conversations can be started and continued directly here: use the new-conversation
-icon, or select an existing Codex thread and type a follow-up. Ctrl+Enter sends;
-the square button stops the current task. Other providers remain history viewers
+icon, or select an existing Codex thread and type a follow-up. Enter sends the
+message, and Shift+Enter inserts a newline. The square button stops the current task. Other providers remain history viewers
 with links to their editors. The Agents view is for provider setup and accounts.
 
 Codex uses the project's assigned ChatGPT identity, or a selected connected Codex
@@ -312,3 +312,42 @@ same checkout and acquire one of four permits before allocating blocking workers
 or Git subprocess pipes. Pending async callers therefore cannot exhaust native
 threads/descriptors during continuous log, build or agent edits. Scheduler cleanup
 cancels queued checks and ignores late responses; failed reads remain retryable.
+
+A correction that keeps the original failed run records **Reviewed · blocked**
+on that run with the diagnosis. Retry inputs and the original failure remain
+available. The corrector receives the triggering branch's observed local tip
+when available. Local state alone does not verify remote delivery. Startup
+resume is enabled by default for analyze-mode runs. Edit-mode automations
+must opt in. Resume also requires a retained provider session and excludes
+runs with an existing automatic attempt or recorded side effects.
+
+Periodic checkout maintenance also scans unchecked app-generated automation
+and checkpoint refs. After the retention window, it removes an orphan only
+when a durable branch already contains its exact tip and no current run or
+retained retry protects it. A detached checkout can be cleaned separately
+from its original branch. Dirty worktrees are preserved. Clean app-managed
+temporary checkouts and app-generated orphan refs with unpublished commits
+are moved out of the branch list after seven days, or the configured retention
+window if longer. The latest ref update also has to be old enough.
+Active runs, pending handoffs, and retained retries protect their checkout,
+branch, and commit. A failed protection scan defers archival.
+
+Archives stay in the local repository under
+`refs/cerberus/archive/<commit>/<original-branch>`. List them with
+`git for-each-ref refs/cerberus/archive`. To restore a branch, run
+`git branch <name> <archive-ref>`. Cerberus can also reconstruct an archived
+worktree from its saved revision. Archiving does not publish refs or expire
+the archived Git objects.
+
+Copilot uses a connected GitHub account to authenticate and runs in the local
+project checkout. A project's connected GitHub identity takes precedence over
+the Copilot default in Identities. With one connected GitHub identity, Cerberus
+can select it automatically. With several, set a default for projects that
+have an Azure or other non-GitHub identity. This setting does not change the
+project's Git identity, remote, or hosting credentials.
+
+Correction agents return a structured diagnosis. Cerberus accepts a complete
+JSON object or a single JSON code block, and requests a new structured answer
+once if the response is invalid. If that also fails, inspect the agent's
+response in the correction run log. No correction or handoff is applied until
+the response passes validation.

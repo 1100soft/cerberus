@@ -295,6 +295,66 @@ script = r"""
  const projectTwo=deriveAutomationTopology([reviewJob,consumer],repoList,'2',new Map());
  const flagged=deriveAutomationTopology([reviewJob,{...consumer,handoffVariables:['approved']}],repoList,'1',new Map());
  assert(projectOne.edges.length===1&&!projectTwo.edges.length&&!flagged.edges.length,'Review topology disagrees with the runner');
+ // The ordinary approval must remain held until the architecture path completes.
+ const stagedConsumer=(id,role,handoffName)=>({...base,id,title:id,kind:'prompt',prompt:'Architecture',
+   trigger:'handoff',handoffName,architectureRole:role});
+ const stages=[stagedConsumer('staged-maintain','maintain','architecture-reviewed'),
+   stagedConsumer('staged-review','review','architecture-check'),
+   stagedConsumer('staged-repair','repair','architecture-repair')];
+ stages.forEach(module.savePrompt);
+ const approval={reviewedSha:'a'.repeat(40),remoteName:'origin',upstreamRef:'refs/heads/wip',sourceBranch:'wip'};
+ const delivery={route:'publish',approval};
+ const stagedOutputs=[];
+ api.architectureApprovalRevision=async()=>({...approval,delivery});
+ api.inspectAutomationCommit=async()=>({paths:['src/main.ts']});
+ api.stageArchitectureApproval=async(repo,name,id,sha)=>{
+   assert(name==='publish'&&sha===approval.reviewedSha,'Unexpected staged route or SHA');
+   stagedOutputs.push({name:'architecture-reviewed',payload:{delivery}});
+   return true;
+ };
+ api.publishHandoff=async(repo,name,id,payload)=>{
+   stagedOutputs.push({name,payload:payload?JSON.parse(payload):null});
+   return true;
+ };
+ await module.runSavedPrompt(reviewJob.id,true,'1');
+ assert(stagedOutputs.length===1&&stagedOutputs[0].name==='architecture-reviewed'&&
+   stagedOutputs[0].payload.delivery.approval.upstreamRef===approval.upstreamRef,'Review published before Architect or lost the target');
+ const stagedSource={...reviewJob,emitsHandoffs:['(publish)','(integrate)','(revise)','(architecture-local-approved)']};
+ const receivers=['revise','publish','integrate'].map(name=>({...consumer,id:name,title:name,handoffName:name}));
+ const graphJobs=[stagedSource,...stages,...receivers];
+ const targets=graph=>graph.edges.filter(edge=>edge.from===stagedSource.id).map(edge=>edge.to).sort().join(',');
+ assert(targets(deriveAutomationTopology(graphJobs,repoList,'1',new Map()))==='revise,staged-maintain','Staged Review graph shows raw delivery outputs');
+ assert(targets(deriveAutomationTopology(graphJobs.filter(job=>job.id!=='staged-repair'),repoList,'1',new Map())).includes('publish'),'Direct route disappeared with an incomplete Architect workflow');
+ const {architectureDeliveryOutput,verifyArchitectureChild}=await import(apiPath.replace('/lib/api.ts','/lib/architectureWorkflow.ts'));
+ const sha='b'.repeat(40);
+ assert(architectureDeliveryOutput(delivery,approval.reviewedSha).deliverySha===approval.reviewedSha,'No-change path must retain the implementation SHA');
+ const next=architectureDeliveryOutput(delivery,sha,{runId:'docs-review',paths:['AGENTS.md']});
+ assert(next.reviewedSha===approval.reviewedSha&&next.deliverySha===sha&&next.upstreamRef===approval.upstreamRef&&next.architectureReviewRun==='docs-review','Combined approval changed source provenance or destination');
+ verifyArchitectureChild({paths:['AGENTS.md'],parentSha:approval.reviewedSha},approval.reviewedSha);
+ for(const change of [{paths:['src/main.ts'],parentSha:approval.reviewedSha},{paths:['AGENTS.md'],parentSha:sha}]){
+   let refused=false;
+   try{verifyArchitectureChild(change,approval.reviewedSha);}catch{refused=true;}
+   assert(refused,'Combined approval accepted an invalid architecture commit');
+ }
+ const {outgoingHandoffs}=await import(apiPath.replace('/lib/api.ts','/lib/handoffNames.ts'));
+ assert(outgoingHandoffs(stages[0]).some(item=>item.name==='architecture-check')&&
+   outgoingHandoffs(stages[1]).some(item=>item.name==='publish'),'Generated architecture delivery edges are missing');
+ // Automatic agent runs with explicit project scopes still need live project identities.
+ const githubIdentity={id:'expense-github',label:'Expense GitHub',providerUsername:'fixture',connected:true};
+ api.repositories=async()=>[{...repoList[0],identity:githubIdentity},repoList[1]];
+ api.identities=async()=>[githubIdentity];
+ let copilotAccount;
+ api.runNewAgentConversation=async(repo,provider,identity)=>{
+   copilotAccount={repo,provider,identity};
+   return {text:'Completed fixture',sessionId:'expense-session'};
+ };
+ const scopedAgent={...base,id:'scoped-copilot',title:'Scoped Copilot fixture',kind:'prompt',
+   provider:'copilot',target:'new',trigger:'commit',conditions:['commit'],includeFutureRepositories:false,
+   prompt:'Review fixture',mode:'analyze'};
+ module.savePrompt(scopedAgent);
+ await module.runSavedPrompt(scopedAgent.id,false,'1',undefined,undefined,'wip','fixture-commit');
+ assert(copilotAccount?.repo==='1'&&copilotAccount.provider==='copilot'&&copilotAccount.identity===githubIdentity.id,
+   'Explicit automatic project scope dropped its configured Copilot identity');
  window.__handoffCheck={passed:true,claims,finishes,calls:calls.length};
 })().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
 """

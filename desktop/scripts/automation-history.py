@@ -22,7 +22,7 @@ def default_data_dir():
 
 def history(root):
     fields = ("automationId", "repositoryId", "runId", "title", "createdAt",
-              "branch", "commitSha", "handoffName", "dismissed", "status")
+              "branch", "commitSha", "handoffName", "dismissed", "status", "triage")
     for path in (root / "automation-logs").glob("*/*/*.json"):
         try:
             entry = json.loads(path.read_text(encoding="utf-8"))

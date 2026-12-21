@@ -8,13 +8,17 @@ export type HandoffOutput = {
   conditional: boolean;
   flags?: string[];
   declarationIndex?: number;
-  generated?: 'reviewed' | 'repair' | 'integrate';
+  generated?: 'reviewed' | 'repair' | 'integrate' | 'check' | 'publish';
 };
 
 export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): HandoffOutput[] {
   if (job.kind !== 'notification' && job.architectureRole === 'review') {
     if (job.kind === 'shell' || job.kind === 'git') return [];
     return [
+      ...(job.handoffName==='architecture-check'? [
+        {id:'review:publish',name:'publish',conditional:true,generated:'publish' as const},
+        {id:'review:combined',name:'integrate',conditional:true,generated:'integrate' as const},
+      ]:[]),
       { id: 'review:repair', name: 'architecture-repair', conditional: true, flags: [], generated: 'repair' },
       { id: 'review:integrate', name: 'integrate', conditional: true, flags: ['architectureOnly'], generated: 'integrate' },
     ];
@@ -31,6 +35,15 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
   if (job.kind !== 'notification' && architectureReviewEnabled(job, repositoryId) &&
     !names.has('architecture-reviewed') && outputs.some(output => isArchitectureApprovalOutput(output.name))) {
     outputs.push({id: 'architecture-reviewed', name: 'architecture-reviewed', conditional: true, flags: [], generated: 'reviewed'});
+  }
+  if ((job.architectureRole==='maintain'||job.architectureRole==='repair') &&
+      job.kind!=='notification'&&job.kind!=='git'&&job.kind!=='shell') {
+    outputs.push(
+      {id:'architecture:check',name:'architecture-check',conditional:true,generated:'check'},
+      {id:'architecture:repair',name:'architecture-repair',conditional:true,generated:'repair'},
+      {id:'architecture:publish',name:'publish',conditional:true,generated:'publish'},
+      {id:'architecture:integrate',name:'integrate',conditional:true,generated:'integrate'},
+    );
   }
   return outputs;
 }

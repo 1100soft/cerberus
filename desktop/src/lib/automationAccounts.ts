@@ -16,16 +16,11 @@ export function automationAccount(repository:Repository|undefined,provider:Provi
     return candidates.length===1?{profile:candidates[0],route:'profile'}:undefined;
   }
   if(provider==='copilot'){
-    if(!repository){
-      const connected=identities.filter(item=>item.connected===true&&item.providerUsername);
-      if(connected.length!==1)return undefined;
-      const {id,label}=connected[0];
-      return {profile:{id,label,provider},route:'identity'};
-    }
-    const id=repository.identity?.id;
-    if(!id||repository.identity?.azureOrganization)return undefined;
-    const identity=identities.find(item=>item.id===id)||repository.identity;
-    return {profile:{id,label:identity?.label||id,provider},route:'identity'};
+    const github = identities.filter(item=>item.connected===true && !!item.providerUsername && !item.azureOrganization);
+    const assigned = github.find(item=>item.id===repository?.identity?.id);
+    const defaultId = external.settings.defaultAccounts.copilot;
+    const identity = assigned || (defaultId ? github.find(item=>item.id===defaultId) : github.length===1 ? github[0] : undefined);
+    return identity ? {profile:{id:identity.id,label:identity.label,provider},route:'identity'} : undefined;
   }
   const id=key===undefined?external.settings.defaultAccounts[provider]:assignedExternalIdentity(external.settings,provider,key);
   const identity=external.identities.find(item=>item.id===id&&item.provider===provider&&item.connected);
@@ -42,13 +37,17 @@ export function automationAccount(repository:Repository|undefined,provider:Provi
 
 export function resolveAutomationRunAccount(
   job: import('./savedPrompts').SavedPrompt, repositoryId: string, repository: Repository | undefined,
-  profiles: AgentProfile[], settings: AccountSettings, external: {identities: ExternalIdentity[]; settings: Settings}, identities: Identity[],
+  profiles: AgentProfile[], settings: AccountSettings, external: {identities: ExternalIdentity[]; settings: Settings}, identities: Identity[], preserveAccount=false,
 ): AutomationAccount | undefined {
-  const resolve = (provider: Provider) => repository && automationAccount(repository, provider, profiles, settings, external, identities);
-  const saved = job.accountsByRepository?.[repositoryId] || resolve(job.provider) ||
-    (job.profile && job.route ? {profile: job.profile, route: job.route} : undefined);
-  if (saved || (!job.architectureRole && !job.architectureReview)) return saved;
-  const assigned = (['codex', 'cursor', 'claude', 'copilot'] as const).map(resolve).find(Boolean);
-  const unassigned = profiles.filter(profile => !profile.disconnected && (profile.provider === 'codex' || profile.provider === 'cursor'));
-  return assigned || (unassigned.length === 1 ? {profile: unassigned[0], route: 'profile'} : undefined);
+  const saved = job.accountsByRepository?.[repositoryId];
+  if (job.provider === 'copilot') {
+    if (preserveAccount && saved?.profile.provider === 'copilot' &&
+        identities.some(identity=>identity.id===saved.profile.id&&identity.connected&&identity.providerUsername&&!identity.azureOrganization)) return saved;
+    return automationAccount(repository, job.provider, profiles, settings, external, identities);
+  }
+  if (saved?.profile.provider === job.provider) return saved;
+  const assigned = repository && automationAccount(repository, job.provider, profiles, settings, external, identities);
+  if (assigned) return assigned;
+  if (job.profile?.provider === job.provider && job.route) return {profile: job.profile, route: job.route};
+  return undefined;
 }

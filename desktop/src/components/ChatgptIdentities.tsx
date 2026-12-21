@@ -7,6 +7,7 @@ import { useEffect,useRef,useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { Select } from './Select';
 import { assignChatgpt,refreshChatgptAccounts,useChatgptAccounts } from '../lib/chatgptAccounts';
+import type { Identity } from '../types';
 import type { AgentProfile } from '../lib/agentChats';
 import { useChatgptCapabilities, usageCredits, usageWindows } from '../lib/chatgptCapabilities';
 export const openChatgptLogin=(id?:string)=>window.dispatchEvent(new CustomEvent('chatgpt-login',{detail:id}));
@@ -22,11 +23,17 @@ export function ChatgptIdentityCards(){
  const {profiles,settings}=useChatgptAccounts();const [error,setError]=useState('');
  return <>{profiles.filter(account=>account.subscription).map(account=><ChatgptIdentityCard key={account.id} account={account} isDefault={settings.defaultAccount===account.id} onError={setError}/>)}{error && <p role="alert">{error}</p>}</>;
 }
-export function ChatgptSettings(){
+export function ChatgptSettings({identities}:{identities:Identity[]}){
  const {profiles,settings}=useChatgptAccounts();const external=useExternalIdentities();const [error,setError]=useState('');
+ const copilotDefault=external.settings.defaultAccounts.copilot||'';
+ const providers=[
+  {id:'copilot',label:'Copilot',options:[{value:'',label:'Automatic'},...identities.filter(item=>item.providerUsername&&!item.azureOrganization&&
+    (item.connected===true||item.id===copilotDefault)).map(item=>({value:item.id,label:item.label+(item.connected===true?'':' (disconnected)')}))]},
+  ...externalProviders.map(provider=>({...provider,options:[{value:'',label:'None'},...external.identities.filter(item=>item.provider===provider.id).map(item=>({value:item.id,label:item.label}))]})),
+ ];
  return <details className="identity-settings"><summary>Default agent accounts</summary><p>New and unassigned projects use these accounts automatically.</p><div className="identity-defaults">
  <label>ChatGPT<Select label="Default ChatGPT account" value={settings.defaultAccount||''} options={[{value:'',label:'None'},...profiles.filter(p=>p.subscription && !p.disconnected).map(p=>({value:p.id,label:p.label}))]} onChange={id=>void assignChatgpt(null,id||null).catch(error=>setError(String(error)))}/></label>
- {externalProviders.map(provider=><label key={provider.id}>{provider.label}<Select label={`Default ${provider.label} account`} value={external.settings.defaultAccounts[provider.id]||''} options={[{value:'',label:'None'},...external.identities.filter(item=>item.provider===provider.id).map(item=>({value:item.id,label:item.label}))]} onChange={id=>void defaultExternalIdentity(provider.id,id||null).catch(error=>setError(String(error)))}/></label>)}
+ {providers.map(provider=><label key={provider.id}>{provider.label}<Select label={`Default ${provider.label} account`} value={external.settings.defaultAccounts[provider.id]||''} options={provider.options} onChange={id=>void defaultExternalIdentity(provider.id,id||null).catch(error=>setError(String(error)))}/></label>)}
  </div>{error && <p role="alert">{error}</p>}</details>;
 }
 export function ChatgptLoginDialog({onSetup}:{onSetup:()=>void}){

@@ -16,11 +16,12 @@ pub struct Branch {
     pub cleanup_note: Option<String>,
 }
 pub(crate) fn temporary(name: &str) -> bool {
-    [
+    matches!(name, "cleanup-temp" | "publish-merge-candidate" | "publish-reconcile-tmp" | "temp-reconcile") || [
         "private/",
         "correction/",
         "integration/",
         "revision/",
+        "reconcile/",
         "temp/",
         "tmp/",
     ]
@@ -80,7 +81,7 @@ pub fn list(root: &Path, repo: &Path, id: &str, names: Vec<String>) -> Result<Ve
                 });
             let kind = kind(&name, worktree.as_deref(), &managed, active);
             let cleanup_at=if kind=="retained"{worktree.as_deref().filter(|path|path.starts_with(&managed)).and_then(|path|crate::automation_worktrees::cleanup_at(root,path))}else{None};
-            let cleanup_note=if kind=="retained"{Some(if cleanup_at.is_some(){"Automatic cleanup after this time, when the app is running. Active or retry-protected runs, dirty worktrees, and unique commits are preserved."}else{"No automatic deletion scheduled: this branch has no app-managed worktree. Remove it manually when no longer needed."}.into())}else{None};
+            let cleanup_note=if kind=="retained"{Some(if cleanup_at.is_some(){"Automatic cleanup after this time, when the app is running. Active runs, handoffs, retained retries, and dirty checkouts are protected. Unpublished commits may be archived after seven days or the longer retention setting."}else if name.starts_with("private/automation-"){"App-owned orphan refs are eligible for scheduled cleanup. Unpublished commits may be archived after seven days or the longer retention setting."}else{"No automatic deletion scheduled: this branch has no app-managed worktree. Remove it manually when no longer needed."}.into())}else{None};
             Branch {
                 latest_tag: crate::git_tags::latest(repo,&name),
                 cleanup_at,cleanup_note,

@@ -22,3 +22,12 @@ only after verifying those conditions and the complete staged documentation
 diff. Block if they do not hold. A rejected intermediate commit must not become
 an ancestor that integration requires on the remote. Leave user branches,
 source code, remotes and publication to the existing delivery workflow.
+
+For a combined delivery, start from the exact implementation SHA approved by
+Review, even while it is still local. If no documentation update is needed,
+leave the checkout clean with HEAD at that SHA. Otherwise create one
+documentation-only commit with that SHA as its direct parent. Leave the
+checkout clean so Cerberus can verify the exact candidate and route it for
+architecture review. When repairing that candidate, amend only the rejected
+documentation commit and keep the original implementation parent. Leave push
+and integration to the delivery automation.

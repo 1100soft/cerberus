@@ -89,13 +89,22 @@ for (const zoom of [1, 1.4, 1.5]) {
   const edge1 = cerberus.getBoundingClientRect(), edge2 = architect.getBoundingClientRect();
   const closed = main.getBoundingClientRect();
   cerberus.remove();
-  shell.insertAdjacentHTML('beforeend', '<section class="agent-card cerberus-agent-panel"><header>Hide Cerberus</header><div class="cerberus-panel-content">Conversation</div></section>');
+  shell.insertAdjacentHTML('beforeend', '<section class="codex-panel chat-message-column cerberus-agent-panel"><header>Hide Cerberus</header><div class="message-display"><div class="codex-messages"><div class="conversation-content">'+Array.from({length:12},(_,i)=>'<article class="codex-message '+(i%2?'assistant':'user')+'"><div>'+('Message '+i+' with a long response. ').repeat(12)+'</div></article>').join('')+'</div></div></div><form class="chat-composer provider-codex"><textarea></textarea><div class="chat-composer-actions"><button>Codex · User account</button><button>App configuration</button><button>GPT model</button><button class="chat-send">↑</button></div></form></section>');
   const panel = shell.querySelector('.cerberus-agent-panel');
   const open = main.getBoundingClientRect(), bounds = panel.getBoundingClientRect();
   const headerTop = panel.querySelector('header').getBoundingClientRect().top;
+  const transcript = panel.querySelector('.codex-messages');
+  const messages = [...transcript.querySelectorAll('.codex-message')].map(node=>node.getBoundingClientRect());
+  const composer = panel.querySelector('.chat-composer').getBoundingClientRect();
+  const send = panel.querySelector('.chat-send').getBoundingClientRect();
+  const reader = transcript.getBoundingClientRect();
+  const messagesStacked = messages.every((message,index)=>!index||message.top>=messages[index-1].bottom-1);
+  const readerFits = reader.height>20&&reader.bottom<=composer.top+2&&transcript.scrollHeight>transcript.clientHeight&&transcript.scrollWidth<=transcript.clientWidth+2;
+  const composerFits = composer.bottom<=bounds.bottom&&composer.width<=bounds.width&&send.right<=composer.right&&send.top>=composer.top;
+
   cerberusChecks.push({zoom, sidebar, edgesAligned:Math.abs(edge1.right-edge2.right)<2 && edge2.top>=edge1.bottom,
     closedFills:Math.abs(closed.right-innerWidth)<2, reserved:open.width<closed.width && Math.abs(open.right-bounds.left)<2,
-    panelFills:Math.abs(bounds.right-innerWidth)<2 && Math.abs(bounds.bottom-innerHeight)<2, headerTop});
+    panelFills:Math.abs(bounds.right-innerWidth)<2 && Math.abs(bounds.bottom-innerHeight)<2, messagesStacked,readerFits,composerFits,headerTop});
   panel.remove();
   architect.remove();
  }
@@ -117,7 +126,7 @@ def finished(webview, result):
         for architect in checks["architectChecks"]:
             assert architect["controlsFit"] and architect["formOverflow"] <= 2 and architect["paneOverflow"] <= 2, architect
         for row in checks["cerberusChecks"]:
-            assert all(row[key] for key in ["edgesAligned", "closedFills", "reserved", "panelFills"]), row
+            assert all(row[key] for key in ["edgesAligned", "closedFills", "reserved", "panelFills", "messagesStacked", "readerFits", "composerFits"]), row
             assert row["headerTop"] >= 49, row
         reference = {}
         for sidebar in checks["sidebarChecks"]:

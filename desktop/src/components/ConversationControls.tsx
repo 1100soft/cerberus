@@ -1,5 +1,5 @@
-import type { ComponentProps, Ref } from 'react';
-import { matchesShortcut } from '../lib/shortcuts';
+import { useImperativeHandle, useLayoutEffect, useRef, type ComponentProps, type Ref } from 'react';
+import { matchesShortcut, shortcuts } from '../lib/shortcuts';
 import { ArrowUp, SquarePen } from 'lucide-react';
 import { Select } from './Select';
 import { chooseEffort, chooseModel, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
@@ -17,7 +17,7 @@ export function ConversationSend({ disabled, fresh, title, onClick }: {
   disabled: boolean; fresh?: boolean; title?: string; onClick?: () => void;
 }) {
   return <button className="chat-send" type={fresh ? 'button' : 'submit'} onClick={onClick} disabled={disabled}
-    aria-label={fresh ? 'Start new chat' : 'Send message'} title={title || 'Send message · Ctrl+Enter'}>
+    aria-label={fresh ? 'Start new chat' : 'Send message'} title={title || `Send message · ${shortcuts['chat.send'].label}`}>
     {fresh ? <SquarePen size={18}/> : <ArrowUp size={18}/>}
   </button>;
 }
@@ -56,7 +56,24 @@ export function ConversationAccountPicker(props: ComponentProps<typeof Select>) 
 export function ConversationInput({ inputRef, onSend, ...props }: ComponentProps<'textarea'> & {
   inputRef?: Ref<HTMLTextAreaElement>; onSend: () => void;
 }) {
-  return <textarea {...props} ref={inputRef} onKeyDown={event => {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(inputRef, () => textarea.current!, []);
+  useLayoutEffect(() => {
+    const input = textarea.current;
+    if (!input) return;
+    const column = input.closest('.chat-message-column');
+    const resize = () => {
+      input.style.height = 'auto';
+      const available = column?.clientHeight ?? 180;
+      input.style.height = `${Math.min(input.scrollHeight, Math.max(50, available - 65))}px`;
+    };
+    resize();
+    if (!column) return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [props.value]);
+  return <textarea {...props} ref={textarea} onKeyDown={event => {
     if (matchesShortcut(event.nativeEvent, 'chat.send')) {
       event.preventDefault();
       onSend();

@@ -8,7 +8,7 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 export function isInteractiveArchitect(chat:AgentChat, architectId?:string|null) {
   // Earlier versions identified the Architect by its per-project preference
   // and by its hidden role instructions. Automated Architect runs use a checkout.
@@ -184,10 +184,11 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   const architectSessionKeys=interactiveArchitect
     ? [...new Set([...(original?.architectSessionKeys||[]),...(original?.session ? [`${original.session.provider}:${original.session.sessionId}`] : [])])]
     : undefined;
-  const record: AgentChat = {interactiveArchitect:interactiveArchitect||undefined,architectSessionKeys,externalAutomation:externalIdentity,initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
+  const externalRequestId=externalIdentity?crypto.randomUUID():undefined;
+  const record: AgentChat = {externalRequestId,interactiveArchitect:interactiveArchitect||undefined,architectSessionKeys,externalAutomation:externalIdentity,initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
   chats = existing ? chats.map(chat => chat.id === id ? record : chat) : [record, ...chats]; persist(id); emit();
   if (externalIdentity) {
-    void api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,task,target?.sessionId,id,event=>{
+    void api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,task,target?.sessionId,externalRequestId,event=>{
       const current=getAgentChat(id);
       if(current)updateAgentChat(id,externalEventPatch(event,current));
     },automationContext,trackingRunId||automationContext?.runId||id).then(result=>{
@@ -239,7 +240,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
   const chat=chatId?getAgentChat(chatId):undefined;
   if(chat?.running)updateAgentChat(chat.id,{stopRequested:true});
-  if(chat?.externalAutomation)return api.cancelDraft(chat.automationContext?.runId||chat.id);
+  if(chat?.externalAutomation)return api.cancelDraft(chat.externalRequestId||chat.automationContext?.runId||chat.id);
   return invoke('cancel_agent',{repositoryId,automationRunId:chat?.automationContext?.runId||null});
 };
 
@@ -259,9 +260,10 @@ export async function runExternalAutomation(repositoryId:string,profile:AgentPro
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new Error('A task is already running in this checkout.');
   const id=existing?.id||crypto.randomUUID();
   const messages:CodexMessage[]=[{id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];
-  const record:AgentChat={externalAutomation:true,automationContext,model,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
+  const externalRequestId=crypto.randomUUID();
+  const record:AgentChat={externalRequestId,externalAutomation:true,automationContext,model,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
   try{
-    const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,automationContext?.runId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id,model);
+    const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,externalRequestId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id,model);
     updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:existing?.session,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
     window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:profile.provider}}));
     return {text:result.text||'Completed',chatId:id};

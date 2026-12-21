@@ -192,7 +192,22 @@ fn external_identity_settings(state:State<AppState>) -> Result<external_identiti
 #[tauri::command]
 fn assign_external_identity(provider:String,repository:String,account:Option<String>,inherit:bool,state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::assign(&state.data_dir,&provider,&repository,account,inherit) }
 #[tauri::command]
-fn default_external_identity(provider:String,account:Option<String>,state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::set_default(&state.data_dir,&provider,account) }
+async fn default_external_identity(provider:String,account:Option<String>,state:State<'_,AppState>) -> Result<external_identities::ProviderAccounts,String> {
+    let root = state.data_dir.clone();
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        if provider != "copilot" {
+            return external_identities::set_default(&root, &provider, account);
+        }
+        if let Some(id) = account.as_deref() {
+            if !db.identities()?.iter().any(|identity| identity.id == id && identity.provider_username.is_some() && identity.azure_organization.is_none()) {
+                return Err("Select a saved GitHub identity for Copilot.".into());
+            }
+            oauth::github_token(id)?;
+        }
+        external_identities::store_default(&root, &provider, account)
+    }).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 fn login_external_identity(provider:String,state:State<AppState>) -> Result<(),String> { external_identities::login(&state.data_dir,&provider) }
 #[tauri::command]
@@ -360,11 +375,17 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let db = state.db.clone();
     let root = state.data_dir.clone();
     let environment_root = root.clone();
+    let provider_for_account = provider.clone();
+    let selected_account = identity_id.clone();
     let read_only = mode == "analyze";
-    let (repo, key, identity, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
+    let (repo, key, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
         let record = db.list()?.into_iter().find(|item| item.id == repository_id).ok_or("Repository not found")?;
         let mut repo = db.repository_path(&repository_id)?;
         let key = prompt_repository_key(&record);
+        if provider_for_account == "copilot" &&
+            !db.identities()?.iter().any(|identity| identity.id == selected_account && identity.provider_username.is_some() && identity.azure_organization.is_none()) {
+            return Err("Select a saved GitHub identity for Copilot.".into());
+        }
         if let Some(run_id) = automation_run_id.as_deref() {
             repo = automation_worktrees::prepare(&environment_root, &repo, &repository_id, run_id, automation_commit.as_deref())?;
             if refresh_checkout == Some(true) {
@@ -378,8 +399,9 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             .transpose()?;
         let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
-        Ok::<_, String>((repo, key, record.identity, tracking, mail_env, issue_env))
+        Ok::<_, String>((repo, key, tracking, mail_env, issue_env))
     }).await.map_err(|error| error.to_string())??;
+    let _attachments = feedback::attachment_workspace(&mut mail_env)?;
     let has_mail = !mail_env.is_empty();
     let has_issues = !issue_env.is_empty();
     mail_env.extend(issue_env);
@@ -399,9 +421,6 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let registration = request_id.map(|id| state.drafts.register(id)).transpose()?;
     let cancelled = registration.as_ref().map(|item| item.cancelled.clone());
     if provider == "copilot" {
-        if identity.as_ref().map(|item| item.id.as_str()) != Some(identity_id.as_str()) {
-            return Err("Assign the selected GitHub identity to this repository first".into());
-        }
         return copilot::new_conversation(
             &root,
             &identity_id,
@@ -570,6 +589,7 @@ async fn run_automation_shell(
             context.extend(feedback::environment(&root, repository_id, false)?);
             context.extend(issue_feedback::environment(&root, repository_id, false)?);
         }
+        let _attachments = feedback::attachment_workspace(&mut context)?;
         shell_automation::run_stream_with_runtime(
             &repository,
             &script,
@@ -1224,9 +1244,33 @@ async fn project_item_activity(repository_id: String, run_ids: Vec<String>, stat
     tauri::async_runtime::spawn_blocking(move|| {db.repository_path(&repository_id)?;item_activity::read(&root,&repository_id,&run_ids)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
+async fn stage_architecture_approval(repository_id: String, name: String, run_id: String, reviewed_sha: String, state: State<'_, AppState>) -> Result<bool, String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        handoffs::stage_architecture_approval(&db.repository_path(&repository_id)?, &name, &run_id, &reviewed_sha)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn architecture_checkout_head(repository_id: String, run_id: String, state: State<'_, AppState>) -> Result<String, String> {
+    let path = state.db.repository_path(&repository_id)?;
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let checkout = automation_worktrees::existing(&root, &path, &repository_id, &run_id)?;
+        automation_worktrees::clean_head(&checkout)
+    }).await.map_err(|error| error.to_string())?
+}
+#[tauri::command]
+async fn architecture_delivery_base(repository_id:String,id:String,claimed:bool,state:State<'_,AppState>)->Result<Option<String>,String>{
     let db=state.db.clone();
-    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_approval(&db.repository_path(&repository_id)?,&name,&id)).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||handoffs::architecture_delivery_base(&db.repository_path(&repository_id)?,&id,claimed)).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn architecture_approval_revision(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<Option<handoffs::ArchitectureApproval>,String>{
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let repository = db.repository_path(&repository_id)?;
+        handoffs::outgoing_architecture_approval(&repository, &name, &id)
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn architecture_handoff_target(repository_id:String,name:String,id:String,state:State<'_,AppState>)->Result<handoffs::ArchitectureApproval,String>{
@@ -1610,7 +1654,7 @@ fn show_dashboard(app: &tauri::AppHandle) {
 
 pub fn run() {
     commit_provenance::detach_inherited_tracking();
-    for key in ["CERBERUS_EMAIL_DATA_DIR","CERBERUS_EMAIL_ROOT_FOLDER","CERBERUS_PROJECT_ID","CERBERUS_PROJECT_NAME","CERBERUS_PROJECT_PATH","CERBERUS_EMAIL_PROJECT","CERBERUS_EMAIL_TOOL","CERBERUS_EMAIL_READ_ONLY","CERBERUS_FEEDBACK_ROOT","CERBERUS_FEEDBACK_REPOSITORY","CERBERUS_FEEDBACK_TOOL","CERBERUS_FEEDBACK_READ_ONLY"] {std::env::remove_var(key);}
+    for key in ["CERBERUS_EMAIL_ATTACHMENT_DIR","CERBERUS_EMAIL_DATA_DIR","CERBERUS_EMAIL_ROOT_FOLDER","CERBERUS_PROJECT_ID","CERBERUS_PROJECT_NAME","CERBERUS_PROJECT_PATH","CERBERUS_EMAIL_PROJECT","CERBERUS_EMAIL_TOOL","CERBERUS_EMAIL_READ_ONLY","CERBERUS_FEEDBACK_ROOT","CERBERUS_FEEDBACK_REPOSITORY","CERBERUS_FEEDBACK_TOOL","CERBERUS_FEEDBACK_READ_ONLY"] {std::env::remove_var(key);}
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())
@@ -1714,7 +1758,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target,
+            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base, architecture_checkout_head, stage_architecture_approval,
             feedback_commands::sync_email_senders,
             project_item_activity,
             feedback_commands::issue_feedback_settings,

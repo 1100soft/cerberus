@@ -1,7 +1,7 @@
 import {folderPathLabel, mailboxFolderScope, resolveFeedbackFolder} from './feedbackFolderPaths';
 import {preemptsEmailAtPoll, preemptsSharedTrigger, triggerCompetitors, triggerConflict} from './emailPrecedence';
 import type {MailboxConfig, MailFolder} from './feedback';
-import { automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
+import { architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, automationConditionSets, automationRequiresMailbox, localAutomationProjects, matchesArchitectureProducer, matchingConditionSets, targetsProject } from './automationDefinition';
 import { handoffCompatibility, incomingHandoffs, outgoingHandoffs, type HandoffOutput } from './handoffNames';
 import type { SavedPrompt, Trigger } from './automationTypes';
 import type { Repository } from '../types';
@@ -122,15 +122,19 @@ export function deriveAutomationTopology(
   const consumers = new Map<string, Consumer[]>();
   const commitConsumers: Consumer[] = [];
   const emailConsumers: (Consumer & {folder: string | null | undefined})[] = [];
+  const stagedArchitecture = hasStagedArchitectureReview(definitions, job => inTopologyProject(job, project));
   const jobsById = new Map(definitions.map(job => [job.id,job]));
   for (const job of definitions) {
     const eligibility = job.trigger === 'manual' ? manual.get(job.id) || 'pending' : undefined;
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
     const entrySets = externalConditionSets(job);
+    const stagedReview = stagedArchitecture && architectureReviewEnabled(job, project.id);
+    const handoffOutputs = outgoingHandoffs(job, project.id).filter(output =>
+      !stagedReview || !isArchitectureApprovalOutput(output.name));
     const node: TopologyNode = { id: job.id, title: job.title,
       automationType: job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'script':'agent', enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
-      outputs: outgoingHandoffs(job, projectId).map(output => ({ ...output, kind: 'handoff', matched: false })) };
+      outputs: handoffOutputs.map(output => ({ ...output, kind: 'handoff', matched: false })) };
     for (const output of job.declaredOutputs || []) {
       if (output.kind === 'commit') {
         node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});

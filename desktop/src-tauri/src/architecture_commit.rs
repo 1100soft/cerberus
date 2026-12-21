@@ -68,20 +68,31 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
         }
     };
     let diff = if include_diff {
-        let patch = git(&[
+        let patch_at_context = |context: &str| git(&[
             "diff",
             "--no-ext-diff",
             "--no-textconv",
             "--no-color",
             "--no-renames",
+            context,
             parent,
             sha,
             "--",
-        ])?;
-        if !patch.status.success() || patch.stdout.len() > 48_000 {
-            return Err("The exact commit diff is unavailable or too large for automatic architecture review.".into());
+        ]);
+        let mut patch = patch_at_context("--unified=3")?;
+        if patch.status.success() && patch.stdout.len() > 48_000 {
+            // Long Markdown lines in surrounding context can dwarf the actual
+            // changes. Keep every changed line while omitting that context.
+            patch = patch_at_context("--unified=0")?;
         }
-        Some(String::from_utf8(patch.stdout).map_err(|_| "The commit diff is not valid UTF-8.")?)
+        if !patch.status.success() {
+            return Err("The exact commit diff could not be read for architecture review.".into());
+        }
+        let diff = String::from_utf8(patch.stdout).map_err(|_| "The commit diff is not valid UTF-8.")?;
+        if serde_json::to_string(&diff).map_err(|error| error.to_string())?.len() > 80_000 {
+            return Err("The complete architecture change exceeds the automatic review prompt budget.".into());
+        }
+        Some(diff)
     } else {
         None
     };
@@ -129,5 +140,19 @@ mod tests {
         assert!(report.diagnostics.contains("trailing whitespace"));
         assert!(report.diff.as_deref().unwrap().contains("+Changed"));
         assert!(inspect(repo, "--all", true).is_err());
+
+        let context = "unchanged context ".repeat(4_000);
+        std::fs::write(repo.join("AGENTS.md"), format!("{context}\nOriginal\n")).unwrap();
+        git(&["add", "AGENTS.md"]);
+        git(&["commit", "-qm", "Long surrounding context"]);
+        std::fs::write(repo.join("AGENTS.md"), format!("{context}\nUpdated\n")).unwrap();
+        git(&["add", "AGENTS.md"]);
+        git(&["commit", "-qm", "Small documentation change"]);
+        let report = inspect(repo, &git(&["rev-parse", "HEAD"]), true).unwrap();
+        let diff = report.diff.unwrap();
+        assert!(diff.contains("-Original") && diff.contains("+Updated"));
+        assert!(!diff.lines().any(|line| line.starts_with(" unchanged context")));
+        assert!(diff.len() < 48_000);
+
     }
 }

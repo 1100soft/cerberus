@@ -572,7 +572,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, .repo-row:foc
 .codex-thread-list b { font-weight: 500; font-size: 11px; }
 .codex-thread-list .codex-archive { margin: 0; font-size: 10px; }
 .chat-message-column { display: flex; flex-direction: column; min-width: 0; min-height: 0; overflow: hidden; }
-.codex-body .chat-message-column .codex-messages { flex: 1; height: auto; min-height: 0; overflow: auto; }
+.chat-message-column .codex-messages { flex: 1; height: auto; min-height: 0; max-height: none; overflow: auto; }
 .chat-composer { position: relative; flex: 0 1 auto; min-height: 0; overflow: auto; border: 1px solid var(--color-655172); border-radius: 8px; padding: 5px; margin-top: 4px; min-width: 0; background: var(--color-25202c); }
 .chat-composer:focus-within { border-color: var(--composer-provider, var(--color-d3b5ff)); box-shadow: 0 0 0 1px var(--composer-provider, var(--color-d3b5ff)); }
 .chat-composer textarea { display: block; width: 100%; min-width: 0; height: 32px; min-height: 24px; max-height: 180px; overflow-y: auto; resize: none; padding: 3px 35px 3px 5px; border: 0; background: var(--color-transparent); color: inherit; font: inherit; font-size: 12px; }
@@ -607,6 +607,7 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, .repo-row:foc
 .codex-actions .workspace-permission input { margin: 0; }
 .chat-composer.provider-codex { --composer-provider: var(--provider-codex); }
 .chat-composer.provider-cursor { --composer-provider: var(--provider-cursor); }
+.chat-composer.provider-copilot { --composer-provider: var(--provider-copilot); }
 .chat-composer[class*="provider-"] button { border-color: color-mix(in srgb, var(--composer-provider), var(--color-423b4e) 45%); color: color-mix(in srgb, var(--composer-provider), var(--color-white) 30%); background: color-mix(in srgb, var(--composer-provider), var(--color-292430) 82%); }
 .chat-composer[class*="provider-"] button:hover:not(:disabled) { border-color: var(--composer-provider); background: color-mix(in srgb, var(--composer-provider), var(--color-292430) 70%); }
 .chat-composer[class*="provider-"] button:focus-visible { outline-color: var(--composer-provider); }
@@ -656,8 +657,8 @@ button:focus-visible, textarea:focus-visible, input:focus-visible, .repo-row:foc
 .conversation-search-results button span { display: block; font-size: 10px; white-space: normal; overflow-wrap: anywhere; color: var(--color-c8bcd5); }
 .conversation-markdown mark { color: var(--color-fff0bf); background: var(--color-685019); border-radius: 2px; }
 .chat-composer-actions { position: static; background: var(--color-25202c); padding-top: 3px; }
-.codex-panel .chat-send { position: absolute; top: 3px; right: 3px; width: 24px; height: 22px; min-width: 24px; padding: 0; display: grid; place-items: center; font-weight: 600; }
-.codex-panel .chat-send svg { width: 15px; height: 15px; }
+.chat-composer .chat-send { position: absolute; top: 3px; right: 3px; width: 24px; height: 22px; min-width: 24px; padding: 0; display: grid; place-items: center; font-weight: 600; }
+.chat-composer .chat-send svg { width: 15px; height: 15px; }
 @media (max-height: 700px) { .conversation-navigation { display: none; } }
 .edit-review nav button span { margin: 0; padding: 0; background: none; }
 .codex-thread-list > button.search-hit { box-shadow: inset 3px 0 var(--accent, var(--color-e7bc63)); background-color: var(--color-b18b2522); }
@@ -1544,15 +1545,10 @@ input[type="number"] { text-align: right; }
   overflow: hidden;
   margin: 0;
   padding: 52px 10px 10px;
+  gap: 4px;
   border-radius: 0;
 }
 .cerberus-agent-panel > header { flex: none; }
-.cerberus-panel-content { min-height: 0; overflow: auto; flex: 1; padding: .3rem; }
-.cerberus-chat-transcript .codex-message { margin-block: .5rem; }
-.cerberus-agent-panel .chat-composer { flex: none; max-height: none; }
-.cerberus-agent-controls { display: flex; align-items: center; gap: 1rem; flex-wrap: wrap; }
-.cerberus-agent-controls input[type="checkbox"] { width: auto; margin-inline-end: .45rem; }
-.cerberus-agent-response { white-space: pre-wrap; overflow-wrap: anywhere; }
 .cerberus-correction { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 26rem), 1fr)); gap: .75rem; }
 .cerberus-correction > div { min-width: 0; }
 .cerberus-correction pre { max-height: 18rem; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
@@ -1563,4 +1559,3 @@ input[type="number"] { text-align: right; }
 .automation-scope-controls { display: flex; gap: .35rem; margin-bottom: .5rem; }
 .automation-scope-controls button[aria-pressed="true"] { border-color: var(--accent-codex-border); }
 .automation-panes.app-automation-panes { grid-template-columns: minmax(0, 1fr); }
-.cerberus-agent-panel .chat-composer textarea { min-height: 48px; height: auto; }

@@ -90,6 +90,16 @@ export function architectureReviewEnabled(job: SavedPrompt, repositoryId?: strin
   return !!job.architectureReview && (!repositoryId || !job.architectureProjectIds || job.architectureProjectIds.includes(repositoryId));
 }
 
+export function hasStagedArchitectureReview(
+  jobs: SavedPrompt[], inProject: (job: SavedPrompt) => boolean,
+) {
+  const hasStage = (role: SavedPrompt['architectureRole'], handoff: string) => jobs.some(job =>
+    job.enabled && job.architectureRole === role && job.handoffName === handoff &&
+    automationConditions(job).includes('handoff') && inProject(job));
+  return hasStage('maintain', 'architecture-reviewed') &&
+    hasStage('review', 'architecture-check') && hasStage('repair', 'architecture-repair');
+}
+
 export function isArchitectureApprovalOutput(name: string) {
   return name === 'publish' || name === 'integrate' || name === 'architecture-local-approved';
 }
