@@ -160,9 +160,12 @@ script = r"""
  };
  typeDraft(document.querySelector('.chat-message-column textarea[aria-label="Message agent"]'),'Agent draft');
 
+ // Architect shares the fixed window-edge toggle lane with Cerberus (not the conversations pane).
  const edge=await wait(()=>document.querySelector('.architect-edge-toggle'));
- assert(Math.abs(edge.getBoundingClientRect().right-document.querySelector('.codex-conversations').getBoundingClientRect().right)<2,'Architect tab is away from right edge');
- assert(edge.querySelector('svg').getBoundingClientRect().right<=document.querySelector('.codex-conversations').getBoundingClientRect().right,'Architect chevrons are clipped');
+ assert(Math.abs(edge.getBoundingClientRect().right-innerWidth)<2,'Architect tab is away from right edge');
+ assert(edge.querySelector('svg').getBoundingClientRect().right<=innerWidth+1,'Architect chevrons are clipped');
+ const cerberusEdge=document.querySelector('.cerberus-edge-toggle');
+ if(cerberusEdge)assert(edge.getBoundingClientRect().top>=cerberusEdge.getBoundingClientRect().bottom-1,'Architect overlaps Cerberus edge toggle');
  const accent=getComputedStyle(edge).borderTopColor;
  const findArchitect=()=>document.querySelector('.architect-reader [data-message-id="architect-one-0"]')?.closest('.codex-messages');
  edge.click();
