@@ -1,10 +1,11 @@
+import { ConversationComposer } from './ConversationLayout';
 import { loadAgentProfiles } from '../lib/agentProfiles';
 import { ConversationPermissions, ConversationModelControls, ConversationSend, ConversationAccountPicker, ConversationInput } from './ConversationControls';
 import {ChatgptConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
 import { retryConversationAction } from '../lib/savedPrompts';
 import { Square } from 'lucide-react';
 import { assignedChatgpt,useChatgptAccounts } from '../lib/chatgptAccounts';
-import { useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { assignedExternalIdentity, useExternalIdentities } from '../lib/externalIdentities';
 import { api, inTauri } from '../lib/api';
@@ -70,7 +71,6 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   const showAccountPicker = !architect && !!profile && matchingProfiles.length > 0 && (allowCursor||!(assignedId && (!provider || provider === 'codex')));
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(()=>{if(!chatId&&!imported)input.current?.focus({preventScroll:true});},[draftKey]);
-  useLayoutEffect(() => { if (input.current) { input.current.style.height = 'auto'; const available=input.current.closest('.chat-message-column')?.clientHeight ?? 180; input.current.style.height = `${Math.min(input.current.scrollHeight,Math.max(50,available-65))}px`; } }, [draft, draftKey]);
   const target = chat?.session || historyResumeTarget(conversationKey);
   const targetKey = target ? `${target.source}:${target.provider}:${target.sessionId}` : '';
   const continuing = !!chat || imported;
@@ -96,7 +96,19 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }
   const activeProvider = profile?.provider || provider;
-  return <form className={`chat-composer${activeProvider ? ` provider-${activeProvider}` : ''}`} onSubmit={event => { event.preventDefault(); void send(); }}>
+  return <ConversationComposer provider={activeProvider} onSend={()=>void send()} actions={<>
+      {architect && profile && <ConversationAccountPicker label="Architect provider and account" value={accountValue(profile)} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))}/>}
+      <ConversationPermissions label={architect?'Architect permissions':'Codex permissions'} value={mode} onChange={changeMode} disabled={!!active||sending}/>
+      <ConversationModelControls profile={profile} capabilities={capabilities} model={model} effort={effort} disabled={!!active||sending}
+        onModelChange={architect&&profile ? value=>setArchitectModel({profileId:profile.id,model:value}) : undefined}/>
+      {showAccountPicker && <ConversationAccountPicker label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
+      {!architect&&chat?.profile.subscription&&chat.profile.id!==profile?.id
+        ? !chat.profile.disconnected&&<StoredChatgptConversationUsage accountId={chat.profile.id}/>
+        : <ChatgptConversationUsage data={capabilities.data}/>}
+      {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <ConversationSend fresh={needsNew} onClick={needsNew ? () => { void send(true); } : undefined}
+        disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume}
+        title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : undefined}/>}
+    </>}>
     <ConversationInput inputRef={input} aria-label="Message agent" placeholder={needsNew ? 'Start a new chat with this conversation as context…' : continuing ? 'Continue this conversation…' : 'Ask the agent about this project…'} value={draft} onChange={event => { setDraft(event.target.value); drafts.set(draftKey,event.target.value); }} onSend={()=>void send()} />
     {!architect && assignedId && (!assignedProfile || assignedProfile.disconnected) && (!provider || provider==='codex') && <small role="alert">The assigned ChatGPT identity is disconnected. Reconnect it in Identities or assign another account.</small>}
     {switchingSession && <small role="status">The selected agent will receive the conversation history. It won’t have access to the previous model’s internal reasoning.</small>}
@@ -111,18 +123,5 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     {error && <p role="alert">{error}</p>}
     {!profile&&<small>{allowCursor?'No connected Architect account for this project.':'No connected Codex account for this project.'} <button type="button" onClick={()=>onSetup('codex')}>Set up Codex</button></small>}
     {(capabilities.error||capabilities.data?.modelsError)&&<small role="status">Models unavailable: {capabilities.error||capabilities.data?.modelsError}. The provider default will be used.</small>}
-    <div className="chat-composer-actions">
-      {architect && profile && <ConversationAccountPicker label="Architect provider and account" value={accountValue(profile)} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))}/>}
-      <ConversationPermissions label={architect?'Architect permissions':'Codex permissions'} value={mode} onChange={changeMode} disabled={!!active||sending}/>
-      <ConversationModelControls profile={profile} capabilities={capabilities} model={model} effort={effort} disabled={!!active||sending}
-        onModelChange={architect&&profile ? value=>setArchitectModel({profileId:profile.id,model:value}) : undefined}/>
-      {showAccountPicker && <ConversationAccountPicker label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
-      {!architect&&chat?.profile.subscription&&chat.profile.id!==profile?.id
-        ? !chat.profile.disconnected&&<StoredChatgptConversationUsage accountId={chat.profile.id}/>
-        : <ChatgptConversationUsage data={capabilities.data}/>}
-      {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <ConversationSend fresh={needsNew} onClick={needsNew ? () => { void send(true); } : undefined}
-        disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume}
-        title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : undefined}/>}
-    </div>
-  </form>;
+  </ConversationComposer>;
 }

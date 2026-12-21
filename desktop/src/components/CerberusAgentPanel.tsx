@@ -1,3 +1,6 @@
+import { ConversationComposer, ConversationTranscript } from './ConversationLayout';
+import { ConversationMarkdown } from './ConversationMarkdown';
+import {ChatgptConversationUsage} from './ConversationUsage';
 import { distanceFromConversationEnd } from '../lib/conversationScroll';
 import { loadAgentProfiles } from '../lib/agentProfiles';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
@@ -104,18 +107,17 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
   if (!open) return <button type="button" className="cerberus-edge-toggle" title="Talk to Cerberus" aria-label="Talk to Cerberus"
     aria-expanded={false} onClick={() => { stickToEnd.current = true; setOpen(true); }}><ChevronsLeft size={19}/><ShieldCheck size={16}/></button>;
 
-  return <section className="agent-card cerberus-agent-panel" id="cerberus-panel" aria-labelledby="cerberus-agent-heading">
+  return <section className="codex-panel chat-message-column cerberus-agent-panel" id="cerberus-panel" aria-labelledby="cerberus-agent-heading">
     <header><h2 id="cerberus-agent-heading">Cerberus</h2>
       <button type="button" aria-label="Hide Cerberus" title="Hide Cerberus" onClick={() => setOpen(false)}><ChevronsRight size={19}/></button>
     </header>
-    <div ref={messagePane} className="cerberus-panel-content message-display" aria-label="Cerberus conversation" onScroll={event => {
-      const pane = event.currentTarget;
-      stickToEnd.current = distanceFromConversationEnd(pane) < 40;
-    }}>
+    <ConversationTranscript paneRef={messagePane} viewport={{"aria-label":"Cerberus conversation", onScroll:event => {
+      stickToEnd.current = distanceFromConversationEnd(event.currentTarget) < 40;
+    }}}>
       {state.messages.map(message => <ConversationMessage key={message.id} message={message} repositoryId=""/>)}
       {state.request && <h3>{state.request}</h3>}
       {state.busy && <p role="status">Working…</p>}
-      {state.response && <p className="cerberus-agent-response">{state.response}</p>}
+      {state.response && <article className="codex-message assistant"><ConversationMarkdown repositoryId="" text={state.response} agent/></article>}
       {state.correction && <div className="cerberus-correction">
         {state.correction.replacement!==state.correction.before&&<><div><h3>Current action</h3><pre>{state.correction.before}</pre></div>
         <div><h3>Proposed action</h3><pre>{state.correction.replacement}</pre></div></>}
@@ -128,11 +130,8 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
       </div>}
       {(state.error || accountError) && <p role="alert">{state.error || accountError}</p>}
       {result && <p role="status">{result}</p>}
-    </div>
-    <form className={`chat-composer provider-${account?.provider || 'codex'}`} onSubmit={event => { event.preventDefault(); send(); }}>
-      <ConversationInput aria-label="Message Cerberus" placeholder="Tell Cerberus what to change…" maxLength={8000} value={request}
-        onChange={event => setRequest(event.target.value)} onSend={send}/>
-      <div className="chat-composer-actions">
+    </ConversationTranscript>
+    <ConversationComposer provider={account?.provider || 'codex'} onSend={send} actions={<>
         <ConversationAccountPicker label="Cerberus provider and account" value={state.account ? accountKey(state.account) : ''} disabled={locked}
           options={[
             { value: '', label: 'Off' },
@@ -141,8 +140,11 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
           ]} onChange={selectAccount}/>
         <ConversationPermissions app label="Cerberus permissions" value={mode} onChange={setMode} disabled={locked}/>
         <ConversationModelControls profile={account} capabilities={capabilities} model={model} effort={effort} disabled={locked}/>
+        <ChatgptConversationUsage data={capabilities.data}/>
         <ConversationSend disabled={locked || !account || !request.trim()}/>
-      </div>
-    </form>
+      </>}>
+      <ConversationInput aria-label="Message Cerberus" placeholder="Tell Cerberus what to change…" maxLength={8000} value={request}
+        onChange={event => setRequest(event.target.value)} onSend={send}/>
+    </ConversationComposer>
   </section>;
 }

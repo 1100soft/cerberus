@@ -401,6 +401,7 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
         Ok::<_, String>((repo, key, tracking, mail_env, issue_env))
     }).await.map_err(|error| error.to_string())??;
+    let _attachments = feedback::attachment_workspace(&mut mail_env)?;
     let has_mail = !mail_env.is_empty();
     let has_issues = !issue_env.is_empty();
     mail_env.extend(issue_env);
@@ -588,6 +589,7 @@ async fn run_automation_shell(
             context.extend(feedback::environment(&root, repository_id, false)?);
             context.extend(issue_feedback::environment(&root, repository_id, false)?);
         }
+        let _attachments = feedback::attachment_workspace(&mut context)?;
         shell_automation::run_stream_with_runtime(
             &repository,
             &script,
@@ -1652,7 +1654,7 @@ fn show_dashboard(app: &tauri::AppHandle) {
 
 pub fn run() {
     commit_provenance::detach_inherited_tracking();
-    for key in ["CERBERUS_EMAIL_DATA_DIR","CERBERUS_EMAIL_ROOT_FOLDER","CERBERUS_PROJECT_ID","CERBERUS_PROJECT_NAME","CERBERUS_PROJECT_PATH","CERBERUS_EMAIL_PROJECT","CERBERUS_EMAIL_TOOL","CERBERUS_EMAIL_READ_ONLY","CERBERUS_FEEDBACK_ROOT","CERBERUS_FEEDBACK_REPOSITORY","CERBERUS_FEEDBACK_TOOL","CERBERUS_FEEDBACK_READ_ONLY"] {std::env::remove_var(key);}
+    for key in ["CERBERUS_EMAIL_ATTACHMENT_DIR","CERBERUS_EMAIL_DATA_DIR","CERBERUS_EMAIL_ROOT_FOLDER","CERBERUS_PROJECT_ID","CERBERUS_PROJECT_NAME","CERBERUS_PROJECT_PATH","CERBERUS_EMAIL_PROJECT","CERBERUS_EMAIL_TOOL","CERBERUS_EMAIL_READ_ONLY","CERBERUS_FEEDBACK_ROOT","CERBERUS_FEEDBACK_REPOSITORY","CERBERUS_FEEDBACK_TOOL","CERBERUS_FEEDBACK_READ_ONLY"] {std::env::remove_var(key);}
     tauri::Builder::default()
         .plugin(tauri_plugin_opener::init())
         .plugin(tauri_plugin_dialog::init())

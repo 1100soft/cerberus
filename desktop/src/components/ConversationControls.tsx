@@ -1,4 +1,4 @@
-import type { ComponentProps, Ref } from 'react';
+import { useImperativeHandle, useLayoutEffect, useRef, type ComponentProps, type Ref } from 'react';
 import { matchesShortcut } from '../lib/shortcuts';
 import { ArrowUp, SquarePen } from 'lucide-react';
 import { Select } from './Select';
@@ -56,7 +56,24 @@ export function ConversationAccountPicker(props: ComponentProps<typeof Select>) 
 export function ConversationInput({ inputRef, onSend, ...props }: ComponentProps<'textarea'> & {
   inputRef?: Ref<HTMLTextAreaElement>; onSend: () => void;
 }) {
-  return <textarea {...props} ref={inputRef} onKeyDown={event => {
+  const textarea = useRef<HTMLTextAreaElement>(null);
+  useImperativeHandle(inputRef, () => textarea.current!, []);
+  useLayoutEffect(() => {
+    const input = textarea.current;
+    if (!input) return;
+    const column = input.closest('.chat-message-column');
+    const resize = () => {
+      input.style.height = 'auto';
+      const available = column?.clientHeight ?? 180;
+      input.style.height = `${Math.min(input.scrollHeight, Math.max(50, available - 65))}px`;
+    };
+    resize();
+    if (!column) return;
+    const observer = new ResizeObserver(resize);
+    observer.observe(column);
+    return () => observer.disconnect();
+  }, [props.value]);
+  return <textarea {...props} ref={textarea} onKeyDown={event => {
     if (matchesShortcut(event.nativeEvent, 'chat.send')) {
       event.preventDefault();
       onSend();

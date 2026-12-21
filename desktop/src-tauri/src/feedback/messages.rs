@@ -1,11 +1,35 @@
 use super::*;
 
+fn attachment_name(mail: &mailparse::ParsedMail<'_>) -> Option<String> {
+    let disposition = mail.get_content_disposition();
+    let filename = disposition.params.get("filename").or_else(|| mail.ctype.params.get("name"));
+    if disposition.disposition != mailparse::DispositionType::Attachment &&
+        matches!(mail.ctype.mimetype.as_str(), "image/png" | "image/jpeg" | "image/gif" | "image/webp") &&
+        mail.headers.get_first_value("Content-ID").is_some_and(|id| !id.trim().trim_matches(['<', '>']).is_empty()) {
+        return None;
+    }
+    if disposition.disposition == mailparse::DispositionType::Attachment || filename.is_some() ||
+        mail.ctype.mimetype == "application/pdf" {
+        return Some(filename.cloned().unwrap_or_else(|| "Attachment".into()));
+    }
+    None
+}
+
+fn attachment_parts<'a, 'b>(mail: &'a mailparse::ParsedMail<'b>, parts: &mut Vec<(&'a mailparse::ParsedMail<'b>, String)>) {
+    if let Some(name) = attachment_name(mail) {
+        parts.push((mail, name));
+        return;
+    }
+    for part in &mail.subparts {
+        attachment_parts(part, parts);
+    }
+}
+
 fn text_parts(
     mail: &mailparse::ParsedMail<'_>,
     body: &mut String,
     html: &mut String,
     images: &mut std::collections::HashMap<String, String>,
-    attachments: &mut Vec<String>,
 ) {
     let disposition = mail.get_content_disposition();
     let mime = mail.ctype.mimetype.as_str();
@@ -32,17 +56,7 @@ fn text_parts(
         }
         return;
     }
-    if disposition.disposition == mailparse::DispositionType::Attachment
-        || disposition.params.contains_key("filename")
-    {
-        attachments.push(
-            disposition
-                .params
-                .get("filename")
-                .cloned()
-                .or_else(|| mail.ctype.params.get("name").cloned())
-                .unwrap_or_else(|| "Attachment".into()),
-        );
+    if attachment_name(mail).is_some() {
         return;
     }
     if mime == "text/plain" {
@@ -56,7 +70,7 @@ fn text_parts(
         }
     }
     for part in &mail.subparts {
-        text_parts(part, body, html, images, attachments);
+        text_parts(part, body, html, images);
     }
 }
 pub(super) fn parse(
@@ -71,7 +85,10 @@ pub(super) fn parse(
     let mut html = String::new();
     let mut images = std::collections::HashMap::new();
     if include_body {
-        text_parts(&mail, &mut body, &mut html, &mut images, &mut attachments);
+        text_parts(&mail, &mut body, &mut html, &mut images);
+        let mut parts = Vec::new();
+        attachment_parts(&mail, &mut parts);
+        attachments = parts.into_iter().map(|(_, name)| name).collect();
     }
     let message_id = mail
         .headers
@@ -230,6 +247,70 @@ pub(super) fn read(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
     mail.starred = row.flags().contains(&imap::types::Flag::Flagged);
     Ok(mail)
 }
+const MAX_ATTACHMENT: usize = 10_000_000;
+const MAX_ATTACHMENT_MESSAGE: u32 = 16_000_000;
+
+fn save_attachment(bytes: &[u8], reference: &MailRef, index: usize, directory: &Path) -> Result<serde_json::Value, String> {
+    use std::io::Write;
+    let mail = mailparse::parse_mail(bytes).map_err(|_| "Cannot parse this email")?;
+    if mail.headers.get_first_value("Message-ID").as_deref().unwrap_or_default() != reference.message_id {
+        return Err("Message identity changed; refresh the mailbox".into());
+    }
+    let mut parts = Vec::new();
+    attachment_parts(&mail, &mut parts);
+    let (part, filename) = parts.get(index).ok_or("Attachment index is out of range")?;
+    let data = part.get_body_raw().map_err(|_| "Cannot decode this attachment")?;
+    if data.len() > MAX_ATTACHMENT {
+        return Err("Attachment exceeds the 10 MB download limit".into());
+    }
+    let extension = if data.starts_with(b"%PDF-") { ".pdf" } else { ".attachment" };
+    let mut file = tempfile::Builder::new().prefix("attachment-").suffix(extension)
+        .tempfile_in(directory).map_err(|_| "Cannot create temporary attachment file")?;
+    file.write_all(&data).map_err(|_| "Cannot save temporary attachment")?;
+    let (_, path) = file.keep().map_err(|_| "Cannot retain temporary attachment")?;
+    Ok(serde_json::json!({"path":path,"filename":filename,"mimeType":part.ctype.mimetype,"size":data.len()}))
+}
+
+fn attachment_message(s: &mut Session, reference: &MailRef) -> Result<Vec<u8>, String> {
+    if reference.message_id.is_empty() {
+        return Err("Use the complete message reference returned by the mailbox".into());
+    }
+    select(s, &reference.folder, Some(reference.validity))?;
+    let sizes = s.uid_fetch(reference.uid.to_string(), "(UID RFC822.SIZE)")
+        .map_err(|_| "Cannot read message size")?;
+    let size = sizes.iter().find(|row| row.uid == Some(reference.uid))
+        .ok_or("This message was moved or removed; refresh the mailbox")?
+        .size.unwrap_or(MAX_ATTACHMENT_MESSAGE + 1);
+    if size > MAX_ATTACHMENT_MESSAGE {
+        return Err("Message exceeds the 16 MB attachment retrieval limit".into());
+    }
+    let rows = s.uid_fetch(reference.uid.to_string(), "(UID BODY.PEEK[])")
+        .map_err(|_| "Cannot read email attachment")?;
+    let bytes = rows.iter().find(|row| row.uid == Some(reference.uid))
+        .and_then(|row| row.body()).ok_or("Message body is unavailable; refresh the mailbox")?;
+    if bytes.len() > MAX_ATTACHMENT_MESSAGE as usize {
+        return Err("Message exceeds the 16 MB attachment retrieval limit".into());
+    }
+    Ok(bytes.to_vec())
+}
+
+pub(super) fn download_attachment(s: &mut Session, reference: &MailRef, index: usize, directory: &Path) -> Result<serde_json::Value, String> {
+    save_attachment(&attachment_message(s, reference)?, reference, index, directory)
+}
+
+pub(super) fn list_attachments(s: &mut Session, reference: &MailRef) -> Result<serde_json::Value, String> {
+    let bytes = attachment_message(s, reference)?;
+    let mail = mailparse::parse_mail(&bytes).map_err(|_| "Cannot parse this email")?;
+    if mail.headers.get_first_value("Message-ID").as_deref().unwrap_or_default() != reference.message_id {
+        return Err("Message identity changed; refresh the mailbox".into());
+    }
+    let mut parts = Vec::new();
+    attachment_parts(&mail, &mut parts);
+    Ok(serde_json::json!(parts.into_iter().enumerate().map(|(index, (part, filename))|
+        serde_json::json!({"attachmentIndex":index,"filename":filename,"mimeType":part.ctype.mimetype})).collect::<Vec<_>>()))
+}
+
+
 pub(super) fn email(
     c: &Config,
     to: &str,
@@ -372,4 +453,27 @@ pub(super) fn update_flag(s: &mut Session, r: &MailRef, flag: &str) -> Result<se
     s.uid_store(r.uid.to_string(), command)
         .map_err(|_| "Cannot update email flags")?;
     Ok(serde_json::json!({"updated":true}))
+}
+
+#[cfg(test)]
+mod attachment_tests {
+    use super::*;
+
+    #[test]
+    fn download_preserves_bytes_and_checks_identity_and_index() {
+        let message = b"Message-ID: <receipt@example.org>\r\nContent-Type: multipart/mixed; boundary=test\r\n\r\n--test\r\nContent-Type: text/plain\r\n\r\nReceipt\r\n--test\r\nContent-Type: application/pdf; name=receipt.pdf\r\nContent-Disposition: attachment; filename=../../receipt.pdf\r\nContent-Transfer-Encoding: base64\r\n\r\nJVBERi0xLjQK\r\n--test--\r\n";
+        let reference = MailRef { message_id: "<receipt@example.org>".into(), ..Default::default() };
+        let directory = tempfile::tempdir().unwrap();
+        let parsed = parse(message, reference.clone(), 0, true).unwrap();
+        assert_eq!(parsed.attachments.len(), 1);
+        let downloaded = save_attachment(message, &reference, 0, directory.path()).unwrap();
+        let path = Path::new(downloaded["path"].as_str().unwrap());
+        assert_eq!(path.parent(), Some(directory.path()));
+        assert_eq!(path.extension().unwrap(), "pdf");
+        assert_eq!(std::fs::read(path).unwrap(), b"%PDF-1.4\n");
+        assert_eq!(downloaded["filename"], parsed.attachments[0]);
+        assert!(save_attachment(message, &reference, 1, directory.path()).is_err());
+        let wrong = MailRef { message_id: "<different@example.org>".into(), ..reference };
+        assert!(save_attachment(message, &wrong, 0, directory.path()).is_err());
+    }
 }
