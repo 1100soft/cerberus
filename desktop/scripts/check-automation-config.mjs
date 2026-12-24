@@ -490,7 +490,7 @@ try{
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
  assert(triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff','idleTime'],handoffName:'ready'}]));
  assert(!triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff'],handoffName:'other'}]));
- const {architectureOnly,classifyCommit,readArchitectureReview}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
+ const {architectureOnly,classifyCommit,readArchitectureReview,architectureReviewEvidence,architectureReviewFirstTurnPrompt,architectureReviewFollowUpPrompt,splitArchitectureReviewDiff,architectureReviewChunkBudget,architecturePromptBytes,planArchitectureReviewChunks}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
  const reviewRoutes=['ordinary','architecture','architectureInvalid'].map((commitContent,index)=>({...job,id:`route-${index}`,trigger:'commit',conditions:['commit'],commitContent,architectureProducerId:'architect'}));
  assert(reviewRoutes.every(rule=>!triggerConflict(rule,reviewRoutes)),'Disjoint commit routes must not request priorities');
  const owned={paths:['AGENTS.md'],diagnostics:'',producerIds:['architect']};
@@ -510,5 +510,26 @@ try{
  assert.equal(readArchitectureReview(approved+'\nWorktree retained.').disposition,'approved');
  assert.equal(readArchitectureReview('{"disposition":"approved","findings":{"summary":"Links verified"}}').findings,'Links verified');
  assert.throws(()=>readArchitectureReview('{"disposition":"repair"}'));
+ const largeDiff=`diff --git a/AGENTS.md b/AGENTS.md\n${'+architecture note\n'.repeat(8_000)}`;
+ const reviewChunks=splitArchitectureReviewDiff(largeDiff,4_000);
+ assert(reviewChunks.length>1);
+ assert.equal(reviewChunks.join(''),largeDiff);
+ assert(reviewChunks.every(chunk=>architecturePromptBytes(JSON.stringify(chunk))<=4_000));
+ assert.match(architectureReviewEvidence('abc',reviewChunks[0],0,reviewChunks.length),/Do not return a disposition/);
+ assert.match(architectureReviewEvidence('abc',reviewChunks.at(-1),reviewChunks.length-1,reviewChunks.length),/final chunk/);
+ assert.match(architectureReviewEvidence('abc','small',0,1),/complete diff/);
+ assert.match(architectureReviewFirstTurnPrompt('Review this.',false),/Do not return a verdict/);
+ assert.equal(architectureReviewFirstTurnPrompt('Review this.',true),'Review this.');
+ assert.match(architectureReviewFollowUpPrompt('chunk',false),/Acknowledge this chunk/);
+ assert.match(architectureReviewFollowUpPrompt('chunk',true),/final JSON verdict/);
+ assert.match(architectureReviewFollowUpPrompt('chunk',false,true),/Continue the interrupted/);
+ assert.match(architectureReviewFollowUpPrompt('chunk',false,true),/chunk/);
+ const planned=planArchitectureReviewChunks(largeDiff,(chunk,index,total)=>architecturePromptBytes(architectureReviewEvidence('abc',chunk,index,total))+8_000);
+ assert(planned.length>1);
+ assert.equal(planned.join(''),largeDiff);
+ assert(planned.every((chunk,index)=>architecturePromptBytes(architectureReviewEvidence('abc',chunk,index,planned.length))+8_000<=99_000));
+ assert.deepEqual(planArchitectureReviewChunks('small',()=>100),['small']);
+ assert.throws(()=>architectureReviewChunkBudget(99_000),/no room/);
+ assert.throws(()=>planArchitectureReviewChunks(largeDiff,()=>99_001),/no room/);
  console.log('Workflow configuration checks passed: create/update/delete, runtime/account preservation, malformed proposals, stale revisions and concurrent edits.');
 }finally{await rm(dir,{recursive:true,force:true});}

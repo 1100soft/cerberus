@@ -150,7 +150,10 @@ fn scan(git: &GitService, mut repository: Repository) -> Result<Repository, Stri
 }
 
 #[tauri::command]
-fn provider_setup_status(provider: String, state: State<AppState>) -> Result<Vec<provider_paths::ToolStatus>, String> { provider_paths::status(&state.data_dir, &provider) }
+async fn provider_setup_status(provider: String, state: State<'_, AppState>) -> Result<Vec<provider_paths::ToolStatus>, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || provider_paths::status(&root, &provider)).await.map_err(|e| e.to_string())?
+}
 #[tauri::command]
 async fn set_provider_path(tool: String, path: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
     let (file, _, _) = provider_paths::specification(&tool)?;
@@ -168,11 +171,15 @@ async fn set_provider_path(tool: String, path: Option<String>, state: State<'_, 
 }
 
 #[tauri::command]
-fn chatgpt_settings(state:State<AppState>)->Result<chatgpt_accounts::AccountSettings,String>{
-    state.chatgpt.ensure_default(&state.data_dir,&state.agents)
+async fn chatgpt_settings(state:State<'_,AppState>)->Result<chatgpt_accounts::AccountSettings,String>{
+    let service=state.chatgpt.clone();let agents=state.agents.clone();let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||service.ensure_default(&root,&agents)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn external_identities(state:State<AppState>) -> Vec<external_identities::ExternalIdentity> { external_identities::identities(&state.data_dir) }
+async fn external_identities(state:State<'_,AppState>) -> Result<Vec<external_identities::ExternalIdentity>, String> {
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||Ok(external_identities::identities(&root))).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 async fn copilot_repository_snapshot(identity_id:String,repository:String,state:State<'_,AppState>) -> Result<Value,String> {
     let data_dir = state.data_dir.clone();
@@ -188,9 +195,15 @@ async fn external_identity_snapshot(state:State<'_,AppState>)->Result<Value,Stri
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn external_identity_settings(state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::settings(&state.data_dir) }
+async fn external_identity_settings(state:State<'_,AppState>) -> Result<external_identities::ProviderAccounts,String> {
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||external_identities::settings(&root)).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
-fn assign_external_identity(provider:String,repository:String,account:Option<String>,inherit:bool,state:State<AppState>) -> Result<external_identities::ProviderAccounts,String> { external_identities::assign(&state.data_dir,&provider,&repository,account,inherit) }
+async fn assign_external_identity(provider:String,repository:String,account:Option<String>,inherit:bool,state:State<'_,AppState>) -> Result<external_identities::ProviderAccounts,String> {
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||external_identities::assign(&root,&provider,&repository,account,inherit)).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
 async fn default_external_identity(provider:String,account:Option<String>,state:State<'_,AppState>) -> Result<external_identities::ProviderAccounts,String> {
     let root = state.data_dir.clone();
@@ -209,12 +222,19 @@ async fn default_external_identity(provider:String,account:Option<String>,state:
     }).await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
-fn login_external_identity(provider:String,state:State<AppState>) -> Result<(),String> { external_identities::login(&state.data_dir,&provider) }
+async fn login_external_identity(provider:String,state:State<'_,AppState>) -> Result<(),String> {
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||external_identities::login(&root,&provider)).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
-fn logout_external_identity(provider:String,state:State<AppState>) -> Result<(),String> { external_identities::logout(&state.data_dir,&provider) }
+async fn logout_external_identity(provider:String,state:State<'_,AppState>) -> Result<(),String> {
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||external_identities::logout(&root,&provider)).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
-fn assign_chatgpt_account(repository:Option<String>,account:Option<String>,inherit:bool,state:State<AppState>)->Result<chatgpt_accounts::AccountSettings,String>{
- if inherit {state.chatgpt.inherit(&state.data_dir,repository.as_deref().ok_or("Repository required")?)}else{state.chatgpt.assign(&state.data_dir,&state.agents,repository,account)}
+async fn assign_chatgpt_account(repository:Option<String>,account:Option<String>,inherit:bool,state:State<'_,AppState>)->Result<chatgpt_accounts::AccountSettings,String>{
+    let service=state.chatgpt.clone();let agents=state.agents.clone();let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||if inherit {service.inherit(&root,repository.as_deref().ok_or("Repository required")?)}else{service.assign(&root,&agents,repository,account)}).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn begin_chatgpt_login(id:Option<String>,state:State<'_,AppState>)->Result<String,String>{let service=state.chatgpt.clone();let agents=state.agents.clone();let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||service.begin(&root,&agents,id)).await.map_err(|e|e.to_string())?}
@@ -356,16 +376,22 @@ async fn agent_resume_status(profile_id: String, repository_id: String, target: 
 
 #[tauri::command]
 async fn prompt_capability(repository_id:String,provider:String,thread_id:String,state:State<'_,AppState>)->Result<prompt_delivery::Capability,String>{
-    let record=state.db.list()?.into_iter().find(|item|item.id==repository_id).ok_or("Repository not found")?;
-    let repo=state.db.repository_path(&repository_id)?;let key=prompt_repository_key(&record);let root=state.data_dir.clone();let codex=state.codex.clone();let cursor=state.cursor.clone();
-    tauri::async_runtime::spawn_blocking(move||prompt_delivery::capability(&root,&repo,&key,&provider,&thread_id,&codex,&cursor)).await.map_err(|e|e.to_string())
+    let db=state.db.clone();let root=state.data_dir.clone();let codex=state.codex.clone();let cursor=state.cursor.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let record=db.list()?.into_iter().find(|item|item.id==repository_id).ok_or("Repository not found")?;
+        let repo=db.repository_path(&repository_id)?;let key=prompt_repository_key(&record);
+        Ok(prompt_delivery::capability(&root,&repo,&key,&provider,&thread_id,&codex,&cursor))
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
 async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:String,prompt:String,state:State<'_,AppState>)->Result<String,String>{
-    let record=state.db.list()?.into_iter().find(|item|item.id==repository_id).ok_or("Repository not found")?;
-    let repo=state.db.repository_path(&repository_id)?;let key=prompt_repository_key(&record);let root=state.data_dir.clone();let codex=state.codex.clone();let cursor=state.cursor.clone();
-    tauri::async_runtime::spawn_blocking(move||prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)).await.map_err(|e|e.to_string())?
+    let db=state.db.clone();let root=state.data_dir.clone();let codex=state.codex.clone();let cursor=state.cursor.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let record=db.list()?.into_iter().find(|item|item.id==repository_id).ok_or("Repository not found")?;
+        let repo=db.repository_path(&repository_id)?;let key=prompt_repository_key(&record);
+        prompt_delivery::submit(&root,&repo,&key,&provider,&thread_id,&prompt,&codex,&cursor)
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
@@ -820,10 +846,13 @@ fn prompt_repository_key(repository:&Repository)->String{
     repository.canonical_remote.as_deref().and_then(|remote|url::Url::parse(remote).ok()).map(|url|format!("{}{}",url.host_str().unwrap_or_default(),url.path().trim_end_matches('/').trim_end_matches(".git")).to_lowercase()).filter(|value|!value.is_empty()).unwrap_or_else(||repository.id.clone())
 }
 #[tauri::command]
-fn cancel_agent(repository_id: String, automation_run_id:Option<String>, state: State<AppState>) -> Result<(), String> {
-    let primary=state.db.repository_path(&repository_id)?;
-    let path=if let Some(run_id)=automation_run_id{automation_worktrees::existing(&state.data_dir,&primary,&repository_id,&run_id)?}else{primary};
-    state.agents.cancel_checkout(&repository_id,&path)
+async fn cancel_agent(repository_id: String, automation_run_id:Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let db=state.db.clone();let root=state.data_dir.clone();let agents=state.agents.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        let primary=db.repository_path(&repository_id)?;
+        let path=if let Some(run_id)=automation_run_id{automation_worktrees::existing(&root,&primary,&repository_id,&run_id)?}else{primary};
+        agents.cancel_checkout(&repository_id,&path)
+    }).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
@@ -840,8 +869,8 @@ async fn azure_connect(identity_id: Option<String>, organization: String, token:
 }
 
 #[tauri::command]
-fn open_azure_token_settings(organization: String) -> Result<(), String> {
-    open_url::that(azure::token_settings_url(&organization)?.into()).map_err(|error| error.to_string())
+async fn open_azure_token_settings(organization: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || open_url::that(azure::token_settings_url(&organization)?.into()).map_err(|error| error.to_string())).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -909,18 +938,21 @@ async fn clone_github_repository(identity_id: String, full_name: String, parent:
     tauri::async_runtime::spawn_blocking(move || github::clone_repository(&db, &git, &identity_id, &full_name, Path::new(&parent))).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
-fn open_in_cursor(repository_id: String, conversation_id: Option<String>, state: State<AppState>) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
-    let steps = cursor_launch::plan(&path, conversation_id.as_deref());
-    launch_cursor(&steps[0])?;
-    let later = steps.into_iter().skip(1).collect::<Vec<_>>();
-    std::thread::spawn(move || {
-        for step in later {
-            std::thread::sleep(std::time::Duration::from_millis(800));
-            let _ = launch_cursor(&step);
-        }
-    });
-    Ok(())
+async fn open_in_cursor(repository_id: String, conversation_id: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db.repository_path(&repository_id)?;
+        let steps = cursor_launch::plan(&path, conversation_id.as_deref());
+        launch_cursor(&steps[0])?;
+        let later = steps.into_iter().skip(1).collect::<Vec<_>>();
+        std::thread::spawn(move || {
+            for step in later {
+                std::thread::sleep(std::time::Duration::from_millis(800));
+                let _ = launch_cursor(&step);
+            }
+        });
+        Ok(())
+    }).await.map_err(|e| e.to_string())?
 }
 fn launch_cursor(args: &[String]) -> Result<(), String> {
     Command::new("cursor").args(args).spawn().map(|_| ()).map_err(|e| format!("Could not launch Cursor: {e}. Install the cursor shell command and make it available on PATH."))
@@ -975,9 +1007,10 @@ async fn configure_cursor(path: String, state: State<'_, AppState>) -> Result<()
 }
 #[tauri::command]
 async fn cursor_threads(repository_id: String, cursor: Option<String>, archived: bool, state: State<'_, AppState>) -> Result<codex::ThreadPage, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.cursor.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let path = db.repository_path(&repository_id)?;
         let editor = cursor_editor::threads(&path, archived);
         match service.threads(&path, cursor.clone(), archived) {
             Ok(mut page) => { if cursor.is_none() { if let Ok(editor) = editor { page.data.extend(editor.data); } } Ok(page) }
@@ -987,15 +1020,15 @@ async fn cursor_threads(repository_id: String, cursor: Option<String>, archived:
 }
 #[tauri::command]
 async fn cursor_messages(repository_id: String, thread_id: String, state: State<'_, AppState>) -> Result<codex::MessagePage, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.cursor.clone();
-    tauri::async_runtime::spawn_blocking(move || if let Some(id) = thread_id.strip_prefix("editor:") { cursor_editor::messages(&path, id) } else { service.messages(&path, thread_id) }).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || { let path = db.repository_path(&repository_id)?; if let Some(id) = thread_id.strip_prefix("editor:") { cursor_editor::messages(&path, id) } else { service.messages(&path, thread_id) } }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
 async fn cursor_archive_thread(repository_id: String, thread_id: String, archived: bool, state: State<'_, AppState>) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.cursor.clone();
-    tauri::async_runtime::spawn_blocking(move || service.archive_thread(&path, &thread_id, archived)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || { let path = db.repository_path(&repository_id)?; service.archive_thread(&path, &thread_id, archived) }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1027,45 +1060,45 @@ async fn codex_cancel_login(login_id: String, state: State<'_, AppState>) -> Res
 
 #[tauri::command]
 async fn copilot_threads(repository_id:String,archived:bool,state:State<'_,AppState>)->Result<codex::ThreadPage,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||copilot_history::threads(&path,archived)).await.map_err(|e|e.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||copilot_history::threads(&db.repository_path(&repository_id)?,archived)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn copilot_messages(repository_id:String,thread_id:String,state:State<'_,AppState>)->Result<codex::MessagePage,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||copilot_history::messages(&path,&thread_id)).await.map_err(|e|e.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||copilot_history::messages(&db.repository_path(&repository_id)?,&thread_id)).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
 async fn claude_threads(repository_id:String, archived:bool, state:State<'_,AppState>)->Result<codex::ThreadPage,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||claude_history::threads(&path,archived)).await.map_err(|e|e.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||claude_history::threads(&db.repository_path(&repository_id)?,archived)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
 async fn claude_messages(repository_id:String,thread_id:String,state:State<'_,AppState>)->Result<codex::MessagePage,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||claude_history::messages(&path,&thread_id)).await.map_err(|e|e.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||claude_history::messages(&db.repository_path(&repository_id)?,&thread_id)).await.map_err(|e|e.to_string())?
 }
 
 #[tauri::command]
 async fn codex_threads(repository_id: String, cursor: Option<String>, archived: bool, state: State<'_, AppState>) -> Result<codex::ThreadPage, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.codex.clone();
-    tauri::async_runtime::spawn_blocking(move || service.threads(&path, cursor, archived)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || service.threads(&db.repository_path(&repository_id)?, cursor, archived)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn codex_messages(repository_id: String, thread_id: String, cursor: Option<String>, state: State<'_, AppState>) -> Result<codex::MessagePage, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.codex.clone();
-    tauri::async_runtime::spawn_blocking(move || service.messages(&path, thread_id, cursor)).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || service.messages(&db.repository_path(&repository_id)?, thread_id, cursor)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
 async fn codex_update_thread(repository_id: String, thread_id: String, action: String, name: Option<String>, state: State<'_, AppState>) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let service = state.codex.clone();
-    tauri::async_runtime::spawn_blocking(move || service.update_thread(&path, &thread_id, &action, name.as_deref())).await.map_err(|e| e.to_string())?
+    tauri::async_runtime::spawn_blocking(move || service.update_thread(&db.repository_path(&repository_id)?, &thread_id, &action, name.as_deref())).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1221,19 +1254,19 @@ async fn list_branches(
     repository_id: String,
     state: State<'_, AppState>,
 ) -> Result<Vec<String>, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let git = state.git.clone();
-    tauri::async_runtime::spawn_blocking(move || git.branches(&path).map_err(|e| e.to_string()))
+    tauri::async_runtime::spawn_blocking(move || git.branches(&db.repository_path(&repository_id)?).map_err(|e| e.to_string()))
         .await
         .map_err(|error| error.to_string())?
 }
 
 #[tauri::command]
-async fn branch_listing(repository_id:String,state:State<'_,AppState>)->Result<Vec<branch_listing::Branch>,String>{let path=state.db.repository_path(&repository_id)?;let root=state.data_dir.clone();let git=state.git.clone();tauri::async_runtime::spawn_blocking(move||{let names=git.branches(&path).map_err(|e|e.to_string())?;branch_listing::list(&root,&path,&repository_id,names)}).await.map_err(|e|e.to_string())?}
+async fn branch_listing(repository_id:String,state:State<'_,AppState>)->Result<Vec<branch_listing::Branch>,String>{let db=state.db.clone();let root=state.data_dir.clone();let git=state.git.clone();tauri::async_runtime::spawn_blocking(move||{let path=db.repository_path(&repository_id)?;let names=git.branches(&path).map_err(|e|e.to_string())?;branch_listing::list(&root,&path,&repository_id,names)}).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 async fn auto_fast_forward(repository_id:String,app:tauri::AppHandle,state:State<'_,AppState>)->Result<Vec<String>,String>{
- let path=state.db.repository_path(&repository_id)?;
- let updated=tauri::async_runtime::spawn_blocking(move||branch_sync::advance_behind(&path)).await.map_err(|e|e.to_string())??;
+ let db=state.db.clone();let id=repository_id.clone();
+ let updated=tauri::async_runtime::spawn_blocking(move||branch_sync::advance_behind(&db.repository_path(&id)?)).await.map_err(|e|e.to_string())??;
  if !updated.is_empty(){let _=app.emit("automation-git-change",serde_json::json!({"repositoryId":repository_id}));}
  Ok(updated)
 }
@@ -1252,9 +1285,10 @@ async fn stage_architecture_approval(repository_id: String, name: String, run_id
 }
 #[tauri::command]
 async fn architecture_checkout_head(repository_id: String, run_id: String, state: State<'_, AppState>) -> Result<String, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let root = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let path = db.repository_path(&repository_id)?;
         let checkout = automation_worktrees::existing(&root, &path, &repository_id, &run_id)?;
         automation_worktrees::clean_head(&checkout)
     }).await.map_err(|error| error.to_string())?
@@ -1294,7 +1328,7 @@ async fn repository_automation_logs(repository_id:String,state:State<'_,AppState
  let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::list_repository(&root,&repository_id)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn branch_sync_status(repository_id:String,branch:String,state:State<'_,AppState>)->Result<branch_sync::Status,String>{let path=state.db.repository_path(&repository_id)?;tauri::async_runtime::spawn_blocking(move||branch_sync::status(&path,&branch)).await.map_err(|e|e.to_string())?}
+async fn branch_sync_status(repository_id:String,branch:String,state:State<'_,AppState>)->Result<branch_sync::Status,String>{let db=state.db.clone();tauri::async_runtime::spawn_blocking(move||branch_sync::status(&db.repository_path(&repository_id)?,&branch)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 async fn change_branch(repository_id:String,branch:String,create:bool,base:String,app:tauri::AppHandle,state:State<'_,AppState>)->Result<(),String>{
     let _project_activity=repository_activity::change(&repository_id)?;
@@ -1303,29 +1337,30 @@ async fn change_branch(repository_id:String,branch:String,create:bool,base:Strin
     let _=app.emit("automation-git-change",serde_json::json!({"repositoryId":repository_id}));Ok(())
 }
 #[tauri::command]
-async fn fast_forward_branch(repository_id:String,branch:String,app:tauri::AppHandle,state:State<'_,AppState>)->Result<branch_sync::Status,String>{let path=state.db.repository_path(&repository_id)?;let result=tauri::async_runtime::spawn_blocking(move||branch_sync::advance(&path,&branch)).await.map_err(|e|e.to_string())?;let _=app.emit("automation-git-change",serde_json::json!({"repositoryId":repository_id}));result}
+async fn fast_forward_branch(repository_id:String,branch:String,app:tauri::AppHandle,state:State<'_,AppState>)->Result<branch_sync::Status,String>{let db=state.db.clone();let id=repository_id.clone();let result=tauri::async_runtime::spawn_blocking(move||branch_sync::advance(&db.repository_path(&id)?,&branch)).await.map_err(|e|e.to_string())?;let _=app.emit("automation-git-change",serde_json::json!({"repositoryId":repository_id}));result}
 #[tauri::command]
 async fn branch_removal_plan(repository_id:String,branch:String,state:State<'_,AppState>)->Result<branch_removal::Plan,String>{
-    let path=state.db.repository_path(&repository_id)?;
+    let db=state.db.clone();
     let remote=std::env::var("REMOTE").ok().filter(|value|!value.is_empty()).unwrap_or_else(||"origin".into());
-    tauri::async_runtime::spawn_blocking(move||branch_removal::plan(&path,&branch,Some(&remote))).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||branch_removal::plan(&db.repository_path(&repository_id)?,&branch,Some(&remote))).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn remove_branch(repository_id:String,plan:branch_removal::Plan,confirmed_unmerged_head:Option<String>,state:State<'_,AppState>)->Result<branch_removal::ResultDetails,String>{
-    let path=state.db.repository_path(&repository_id)?;
-    tauri::async_runtime::spawn_blocking(move||branch_removal::remove(&path,plan,confirmed_unmerged_head.as_deref())).await.map_err(|error|error.to_string())?
+    let db=state.db.clone();
+    tauri::async_runtime::spawn_blocking(move||branch_removal::remove(&db.repository_path(&repository_id)?,plan,confirmed_unmerged_head.as_deref())).await.map_err(|error|error.to_string())?
 }
 
 #[tauri::command]
 async fn commit_history(repository_id: String, branch: Option<String>, skip: u32, state: State<'_,AppState>) -> Result<Vec<models::Commit>, String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let git=state.git.clone();
-    tauri::async_runtime::spawn_blocking(move||git.history(&path, branch.as_deref(), skip).map_err(|e| e.to_string())).await.map_err(|error|error.to_string())?
+    tauri::async_runtime::spawn_blocking(move||git.history(&db.repository_path(&repository_id)?, branch.as_deref(), skip).map_err(|e| e.to_string())).await.map_err(|error|error.to_string())?
 }
 
 #[tauri::command]
-fn reorder_repositories(repository_ids: Vec<String>, state: State<AppState>) -> Result<(), String> {
-    state.db.reorder(&repository_ids)
+async fn reorder_repositories(repository_ids: Vec<String>, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.reorder(&repository_ids)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1335,8 +1370,9 @@ async fn update_repository(repository_id:String,update:RepositoryUpdate,state:St
 }
 
 #[tauri::command]
-fn remove_repository(repository_id: String, state: State<AppState>) -> Result<(), String> {
-    state.db.remove(&repository_id)
+async fn remove_repository(repository_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || db.remove(&repository_id)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -1352,7 +1388,7 @@ async fn run_git_action(
     args: Value,
     state: State<'_, AppState>,
 ) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
+    let db = state.db.clone();
     let owned: Vec<String> = match operation.as_str() {
         "fetch" => vec!["fetch".into(), "--prune".into()],
         "pull" => vec!["pull".into(), "--ff-only".into()],
@@ -1386,6 +1422,7 @@ async fn run_git_action(
     };
     let git = state.git.clone();
     tauri::async_runtime::spawn_blocking(move || {
+        let path = db.repository_path(&repository_id)?;
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
         git.mutate(&path, &refs).map_err(|e| e.to_string())
     })
@@ -1463,23 +1500,22 @@ async fn open_in_editor(
 }
 
 #[tauri::command]
-fn open_hosted_repository(repository_id: String, state: State<AppState>) -> Result<(), String> {
-    let repo = state
-        .db
-        .list()?
-        .into_iter()
-        .find(|r| r.id == repository_id)
-        .ok_or("Repository not found")?;
-    let url = repo
-        .canonical_remote
-        .ok_or("This repository has no hosted remote")?;
-    open_url::that(url).map_err(|e| e.to_string())
+async fn open_hosted_repository(repository_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let repo = db.list()?.into_iter().find(|r| r.id == repository_id).ok_or("Repository not found")?;
+        let url = repo.canonical_remote.ok_or("This repository has no hosted remote")?;
+        open_url::that(url).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
-fn open_local_folder(repository_id: String, state: State<AppState>) -> Result<(), String> {
-    let path = state.db.repository_path(&repository_id)?;
-    open_url::that(path.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+async fn open_local_folder(repository_id: String, state: State<'_, AppState>) -> Result<(), String> {
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let path = db.repository_path(&repository_id)?;
+        open_url::that(path.to_string_lossy().into_owned()).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn permitted_email_link(value:&str)->bool {
@@ -1488,19 +1524,26 @@ fn permitted_email_link(value:&str)->bool {
  matches!(url.scheme(),"http"|"https")&&url.host_str().is_some() || url.scheme()=="mailto"
 }
 #[tauri::command]
-fn open_project_webmail(repository_id:String,state:State<AppState>)->Result<(),String>{
- state.db.repository_path(&repository_id)?;
- let config=feedback::config(&state.data_dir,&repository_id)?.ok_or("Configure email for this project first")?;
- open_url::that(feedback::webmail_url(&config)?).map_err(|error|error.to_string())
+async fn open_project_webmail(repository_id:String,state:State<'_,AppState>)->Result<(),String>{
+    let db=state.db.clone();let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||{
+        db.repository_path(&repository_id)?;
+        let config=feedback::config(&root,&repository_id)?.ok_or("Configure email for this project first")?;
+        open_url::that(feedback::webmail_url(&config)?).map_err(|error|error.to_string())
+    }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-fn open_email_link(url:String)->Result<(),String>{if !permitted_email_link(&url){return Err("Email link protocol is not permitted".into());}open_url::that(url).map_err(|error|error.to_string())}
+async fn open_email_link(url:String)->Result<(),String>{
+    tauri::async_runtime::spawn_blocking(move||{if !permitted_email_link(&url){return Err("Email link protocol is not permitted".into());}open_url::that(url).map_err(|error|error.to_string())}).await.map_err(|e|e.to_string())?
+}
 #[tauri::command]
-fn open_external_url(url: String) -> Result<(), String> {
-    if !permitted_external_url(&url) {
-        return Err("External URL is not permitted".into());
-    }
-    open_url::that(url).map_err(|e| e.to_string())
+async fn open_external_url(url: String) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || {
+        if !permitted_external_url(&url) {
+            return Err("External URL is not permitted".into());
+        }
+        open_url::that(url).map_err(|e| e.to_string())
+    }).await.map_err(|e| e.to_string())?
 }
 
 fn permitted_external_url(url:&str)->bool{
