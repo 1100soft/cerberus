@@ -77,7 +77,7 @@ export function ProviderSetup({ provider, onClose }: { provider: Provider; onClo
     let active = true;
     const timer = window.setInterval(() => {
       invoke<Tool[]>('provider_setup_status', { provider }).then(next => { if (active) setTools(next); }).catch(() => {});
-    }, 5000);
+    }, 30000);
     return () => { active = false; window.clearInterval(timer); };
   }, [provider, installing]);
   async function change(tool: ToolName, reset = false) {

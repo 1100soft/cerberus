@@ -1,5 +1,10 @@
 use serde::Serialize;
-use std::path::{Path, PathBuf};
+use std::{
+    collections::HashMap,
+    path::{Path, PathBuf},
+    sync::{Mutex, OnceLock},
+    time::{Duration, Instant, SystemTime},
+};
 
 pub fn specification(tool: &str) -> Result<(&'static str, &'static str, &'static str), String> {
     match tool {
@@ -65,11 +70,35 @@ fn find(value: &Path) -> Option<PathBuf> {
     }
     None
 }
+struct CachedCodexVersion {
+    modified: SystemTime,
+    version: Option<semver::Version>,
+    checked_at: Instant,
+}
+fn codex_version_cache() -> &'static Mutex<HashMap<PathBuf, CachedCodexVersion>> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, CachedCodexVersion>>> = OnceLock::new();
+    CACHE.get_or_init(|| Mutex::new(HashMap::new()))
+}
 pub fn codex_version(path: &Path) -> Option<semver::Version> {
+    let modified = path.metadata().and_then(|metadata| metadata.modified()).ok();
+    if let (Some(modified), Ok(cache)) = (modified, codex_version_cache().lock()) {
+        if let Some(entry) = cache.get(path) {
+            let ttl = if entry.version.is_some() { Duration::from_secs(60) } else { Duration::from_secs(15) };
+            if entry.modified == modified && entry.checked_at.elapsed() < ttl {
+                return entry.version.clone();
+            }
+        }
+    }
+    let version = probe_codex_version(path);
+    if let (Some(modified), Ok(mut cache)) = (modified, codex_version_cache().lock()) {
+        cache.insert(path.to_path_buf(), CachedCodexVersion { modified, version: version.clone(), checked_at: Instant::now() });
+    }
+    version
+}
+fn probe_codex_version(path: &Path) -> Option<semver::Version> {
     use std::{
         io::Read,
         process::{Command, Stdio},
-        time::{Duration, Instant},
     };
     let mut child = Command::new(path)
         .arg("--version")
@@ -319,6 +348,19 @@ mod tests {
         );
         save(root.path(), "codex", &old).unwrap();
         assert_eq!(resolve(root.path(), "codex").unwrap(), Some(old));
+    }
+    #[cfg(unix)]
+    #[test]
+    fn codex_version_reuses_a_recent_probe() {
+        use std::os::unix::fs::PermissionsExt;
+        let root = tempfile::tempdir().unwrap();
+        let path = root.path().join("codex");
+        let counter = root.path().join("count");
+        std::fs::write(&path, format!("#!/bin/sh\necho probe >> '{}'\necho codex-cli 1.2.3\n", counter.display())).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        assert_eq!(codex_version(&path).unwrap().to_string(), "1.2.3");
+        assert_eq!(codex_version(&path).unwrap().to_string(), "1.2.3");
+        assert_eq!(std::fs::read_to_string(&counter).unwrap().lines().count(), 1);
     }
     #[cfg(unix)]
     #[test]

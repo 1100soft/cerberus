@@ -28,15 +28,16 @@ export function AgentsPanel({ visible, identities, externalIdentities, onSetup }
         const next = await loadAgentProfiles();
         if (!active) return;
         setProfiles(next);
-        for (const agent of agents) {
+        const statuses = await Promise.all(agents.map(async agent => {
           const tools = await invoke<Array<{tool: string; path: string | null; error: string | null}>>('provider_setup_status', {provider: agent.id});
-          if (!active) return;
-          setInstallation(current => ({...current, [agent.id]: tools.find(tool => tool.tool === agent.tool) ?? { path: null, error: null }}));
-        }
+          return [agent.id, tools.find(tool => tool.tool === agent.tool) ?? { path: null, error: null }] as const;
+        }));
+        if (!active) return;
+        setInstallation(current => ({...current, ...Object.fromEntries(statuses)}));
       } catch(e) { if (active) setError(String(e)); }
     };
     void refresh(); window.addEventListener('agent-configuration-changed', refresh);
-    const timer = window.setInterval(refresh, 5000);
+    const timer = window.setInterval(refresh, 30000);
     return () => { active = false; window.clearInterval(timer); window.removeEventListener('agent-configuration-changed', refresh); };
   }, [visible]);
   const ready = agents.filter(agent => installation[agent.id]?.path).length;

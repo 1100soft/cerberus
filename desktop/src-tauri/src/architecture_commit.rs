@@ -88,11 +88,9 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
         if !patch.status.success() {
             return Err("The exact commit diff could not be read for architecture review.".into());
         }
-        let diff = String::from_utf8(patch.stdout).map_err(|_| "The commit diff is not valid UTF-8.")?;
-        if serde_json::to_string(&diff).map_err(|error| error.to_string())?.len() > 80_000 {
-            return Err("The complete architecture change exceeds the automatic review prompt budget.".into());
-        }
-        Some(diff)
+        // The review scheduler splits an oversized diff across turns. Returning
+        // the complete patch keeps that evidence exact instead of truncating it.
+        Some(String::from_utf8(patch.stdout).map_err(|_| "The commit diff is not valid UTF-8.")?)
     } else {
         None
     };
@@ -154,5 +152,13 @@ mod tests {
         assert!(!diff.lines().any(|line| line.starts_with(" unchanged context")));
         assert!(diff.len() < 48_000);
 
+        let large = "architecture note line\n".repeat(6_000);
+        std::fs::write(repo.join("AGENTS.md"), format!("{context}\n{large}")).unwrap();
+        git(&["add", "AGENTS.md"]);
+        git(&["commit", "-qm", "Large documentation change"]);
+        let report = inspect(repo, &git(&["rev-parse", "HEAD"]), true).unwrap();
+        let diff = report.diff.unwrap();
+        assert!(diff.contains("+architecture note line"));
+        assert!(serde_json::to_string(&diff).unwrap().len() > 80_000);
     }
 }

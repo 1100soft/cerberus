@@ -173,8 +173,11 @@ reasoning stays private. If the transcript exceeds the Cerberus prompt limit,
 Cerberus leaves the original conversation intact and reports the limit.
 
 Architect Review gets the exact parent-to-commit diff as read-only evidence.
-The scheduler requires a single final verdict before issuing a delivery
-handoff. Conflicting verdicts or missing evidence block delivery.
+If that diff does not fit in one prompt, Cerberus sends it in successive
+chunks in the same conversation. Intermediate turns ask for an acknowledgement
+only. The scheduler requires a single final verdict after the last chunk
+before issuing a delivery handoff. Conflicting verdicts or missing evidence
+block delivery.
 
 For an **On commit** trigger, open its settings and choose **Commit filter**.
 All commits is the default. The other options use the existing commit

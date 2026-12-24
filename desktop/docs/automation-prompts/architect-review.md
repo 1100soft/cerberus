@@ -4,7 +4,9 @@ Check the complete parent-to-commit diff for critical documentation problems
 such as broken local links, contradictions with established project rules, or
 unsafe instructions. Keep this inspection read only. For long diffs Cerberus
 may omit unchanged context lines while retaining every changed line. Read
-the relevant files when additional context is needed.
+the relevant files when additional context is needed. If Cerberus sends the
+diff in chunks, acknowledge each earlier chunk and return the verdict only
+after the final chunk.
 
 Return only one JSON object, with no prose and no code fence. Its shape is
 {"disposition":"approved","findings":""} or the same fields with disposition
