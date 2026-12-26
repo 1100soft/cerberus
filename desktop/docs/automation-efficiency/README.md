@@ -47,6 +47,12 @@ small fixture before assigning it a stateful Git or security implementation.
 Model choices assume the user's stated capability ordering and available accounts.
 Do not pin speculative model IDs or infer entitlement from a model catalog.
 
+## Current checkpoint
+
+Batch 1 implementation delivered at 85f446e. See the [coordinator review and
+follow-up assignment](01-delivery-review.md) before integrating or activating
+native delivery. Batch 2a depends on the accepted delivery checkpoint.
+
 ## Common assignment instructions
 
 Read desktop/AGENTS.md and desktop/docs/{architecture,stability,modularization,

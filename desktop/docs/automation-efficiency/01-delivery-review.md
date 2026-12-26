@@ -1,0 +1,88 @@
+# Batch 1 coordinator review — conditional acceptance
+
+Reviewed 2026-12-26. Implementation e5af51f and handoff 85f446e are on
+automation/batch-1-native-delivery in the cerberus-batch1 sibling worktree.
+The branch is clean, based on 954ddf6, and its diff passes git diff --check.
+Grok's independent review agrees that the native delivery design meets the
+intended contract. Keep the branch as an implementation checkpoint. Live
+migration and final integration acceptance remain gated on the follow-up below.
+
+## Follow-up assignment for the Batch 1 agent
+
+Use GPT-6.2 Sol Medium. Continue on the existing implementation branch and
+worktree. Preserve the existing native contract and the user's live configuration.
+
+1. Require conditional delivery-fallback throughout validation. The existing
+   nativeDeliveryDefinitionError validates allowed names but accepts an empty
+   output list. Supply the mandatory output when selecting Delivery in the
+   editor and validate it through definition import, native workflow config
+   and runtime compatibility. Legacy incomplete definitions should fail
+   visibly with a repair path; never silently disable or discard them. Include
+   invalid import, editor edit, manual run and valid round-trip tests. Validate
+   release-ready subscription during migration for release-capable rules.
+2. Eliminate the producing-log readiness race. savedPrompts.ts currently wakes
+   handoffs before finishAutomationLog, including staged architecture and
+   ordinary approval paths; native_delivery.rs waits only 50 × 100 ms.
+   Establish a durable completed-producer/approval boundary before eligible
+   delivery dispatch. Reuse existing scheduler, log checkpoint and claim
+   mechanisms. Handle arrival via background scanning as well as immediate
+   wakeups, restart between publication and checkpoint, already retained
+   approval, staged architecture child and release continuation. A pending
+   producer must defer safely, not fail and consume a corrector invocation.
+   Failed or unverified producers must never authorize delivery. Do not merely
+   increase the timeout. Add a slow producer and interrupted checkpoint test.
+3. Update Publish/Integrate fallback templates and the example migration to
+   consume nativeDelivery context (original approval, reason, observed tip,
+   retained candidate/checkout when supplied), including nativePublish and
+   nativeIntegrate flags. Independently verify their context and avoid
+   recreating an existing merge candidate. Preserve verified release plan and
+   no-force publication rules. Document which native outcomes defer, fall back,
+   need fresh Review or finish. Align Review's versioned input with the native
+   contract and staged/legacy adapter; do not change production prompts.
+4. Verify the five outstanding integration fixtures on the implementation
+   worktree: check-branch-sync.py, check-handoffs.py, check-saved-prompts.py,
+   check-automation-actions.py, check-ci-automation.py. Port 3000 remains owned
+   by the original app session at coordinator review. Do not terminate it or
+   test against its unrelated source. Add explicit configurable fixture
+   origin support to the shared WebKit harness if required, with default
+   origin unchanged, and coordinate temporary isolated Vite test ownership
+   according to desktop/AGENTS.md. If no permitted test server can be used,
+   report the exact blocker and leave release gated until the checks can run.
+   Add a full ordinary Review → native delivery and staged approval → native
+   delivery dispatch fixture with mocked native execution; include fallback,
+   retry, legacy and release continuation, no extra agent on success. Correct
+   the inverted native delivery UI assertion message.
+5. Check repository-common-directory locking for older git actions and
+   independent worktrees, including nested lock acquisition and UI waiting.
+   Retain receipt durability across restart and rollback. Document a deferred
+   receipt retention strategy tied to replay eligibility and completed effects;
+   do not prune uncertain or retryable receipts.
+6. Rerun relevant native tests, configuration and relationship checks, build,
+   WebKit delivery editor checks and diff review. Record results and commit a
+   follow-up in the existing branch. The previous handoff records 276 passing
+   library tests (6 ignored), 4 passing integration tests, 15 native delivery
+   regressions among the library tests, build, config/relationship, release and
+   focused UI checks. These are implementation-agent results; the coordinator
+   has not rerun them. Retain any unrelated formatting warnings as such.
+
+## Coordinator integration gate
+
+After the follow-up, review the final diff and integrate the implementation
+with the current source checkpoint. Validate complete runtime paths before
+activating native delivery. Prepare revision-aware staged config changes,
+using live definitions at that time (not older localStorage projections).
+Keep existing active and pending runs on their original contracts and preserve
+the ability to roll back definitions without replaying external effects.
+
+Migration must update Review approval payload, preserve existing architecture
+routing until Batch 2a, and install route-filtered agent fallback subscriptions.
+Release-ready must have the required original release approval flags and native
+receipt provenance. Verify no tied original Publish/Integrate subscriber
+continues receiving the ordinary approval while native delivery is enabled.
+Test on fixtures before switching live workflows; a user's already pending
+delivery must not disappear or execute twice.
+
+Batch 2a may begin read-only design and fixture preparation on the Batch 1
+checkpoint now. Land its implementation on the accepted follow-up base.
+No changes to live workflows, hosted remotes or running app are authorized
+by this review itself.
