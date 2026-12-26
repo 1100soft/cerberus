@@ -17,6 +17,35 @@ fn emit(output: &Channel<SetupOutput>, value: Value) -> Result<(), String> {
         })
         .map_err(|e| e.to_string())
 }
+// Use the provider's structured error info, never assistant text, to classify
+// a terminal turn failure. The scheduler decides whether a saved session may resume.
+fn terminal_failure(output: &Channel<SetupOutput>, error: &Value) -> Result<(), String> {
+    let info = &error["codexErrorInfo"];
+    let category = match info.as_str() {
+        Some("usageLimitExceeded" | "rateLimitExceeded") => "usageLimit",
+        Some("serverOverloaded" | "internalServerError") => "providerOutage",
+        Some("unauthorized") => "authentication",
+        Some("contextWindowExceeded" | "sessionBudgetExceeded" | "badRequest") => "configuration",
+        Some("sandboxError" | "threadRollbackFailed") => "applicationDefect",
+        _ if [
+            "httpConnectionFailed",
+            "responseStreamConnectionFailed",
+            "responseStreamDisconnected",
+            "responseTooManyFailedAttempts",
+        ]
+        .iter()
+        .any(|key| info.get(*key).is_some()) =>
+        {
+            "network"
+        }
+        _ => "unknown",
+    };
+    emit(
+        output,
+        json!({"type":"automation.failure","category":category}),
+    )
+}
+
 fn settings(path: &Path, mode: &str, model: Option<&str>) -> Value {
     let mut value = json!({"cwd":path,"modelProvider":"openai","approvalPolicy":"never","sandbox":if mode=="full"{"danger-full-access"}else if mode=="edit"{"workspace-write"}else{"read-only"}});
     if let Some(model) = model {
@@ -37,6 +66,7 @@ pub fn run(
     rollout: Option<&Path>,
     cancel: Arc<AtomicBool>,
     output: Channel<SetupOutput>,
+    output_schema: Option<&Value>,
 ) -> Result<(), String> {
     let mut client = Client::start_command(command)?;
     client.capture_events();
@@ -76,6 +106,7 @@ pub fn run(
     };
     let mut turn_params=json!({"threadId":thread,"input":[{"type":"text","text":prompt}],"cwd":path,"approvalPolicy":"never","sandboxPolicy":policy});
     if let Some(effort)=reasoning_effort {turn_params["effort"]=json!(effort);}
+    if let Some(schema) = output_schema { turn_params["outputSchema"] = schema.clone(); }
     let started=client.request("turn/start",turn_params)?;
     let turn = started["turn"]["id"]
         .as_str()
@@ -120,9 +151,11 @@ pub fn run(
                     .unwrap_or("Codex request failed");
                 if message.contains("401") || message.contains("Unauthorized") {
                     client.interrupt(&thread, &turn);
+                    if !p["willRetry"].as_bool().unwrap_or(false) { terminal_failure(&output, &p["error"])?; }
                     return Err("ChatGPT authentication was rejected. Reconnect this identity and retry; the conversation is preserved.".into());
                 }
                 if !p["willRetry"].as_bool().unwrap_or(false) {
+                    terminal_failure(&output, &p["error"])?;
                     return Err(message.into());
                 }
                 emit(
@@ -139,10 +172,10 @@ pub fn run(
                     Some("interrupted") => {
                         Err("Run stopped. Any edits already made remain in the checkout.".into())
                     }
-                    _ => Err(p["turn"]["error"]["message"]
-                        .as_str()
-                        .unwrap_or("Codex turn failed")
-                        .into()),
+                    _ => {
+                        terminal_failure(&output, &p["turn"]["error"])?;
+                        Err(p["turn"]["error"]["message"].as_str().unwrap_or("Codex turn failed").into())
+                    },
                 };
             }
             _ => {}
@@ -277,6 +310,7 @@ for line in sys.stdin:
             None,
             Arc::new(AtomicBool::new(false)),
             output,
+            None,
         )
         .unwrap();
         let events = events.lock().unwrap().join("\n");
@@ -303,7 +337,7 @@ for line in sys.stdin:
  else:break
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
 "#]);
-        let error=run(command,&Profile::default(),Path::new("/repo"),"analyze","task",None,None,None,None,None,Arc::new(AtomicBool::new(false)),Channel::new(|_|Ok(()))).unwrap_err();
+        let error=run(command,&Profile::default(),Path::new("/repo"),"analyze","task",None,None,None,None,None,Arc::new(AtomicBool::new(false)),Channel::new(|_|Ok(())),None).unwrap_err();
         assert!(error.contains("ChatGPT authentication was rejected"));
     }
     #[test]
@@ -334,6 +368,7 @@ for line in sys.stdin:
             None,
             Arc::new(AtomicBool::new(false)),
             Channel::new(|_| Ok(())),
+            None,
         )
         .unwrap_err();
         // Headless Linux may require credential storage repair before reconnecting.

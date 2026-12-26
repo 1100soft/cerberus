@@ -87,9 +87,9 @@ unconditional handoffs.
 
 App rules share workflow storage and run logs with project rules. The correction agent can propose a retry, delete an obsolete failed entry, or leave it for investigation. Approval is required by default. **Apply and retry unattended** lets the agent
 replace the failed workflow's action and retry with the original context and
-existing permissions. This can repeat external side effects. Automatic diagnosis backs off when the provider reports a quota, authentication, or transient service failure. Other providers can continue while it waits. An unchanged interrupted run can resume its saved session. The old failed entry is removed only after a successful recovery. Changing the agent
+existing permissions. This can repeat external side effects. Typed quota, authentication and transient service failures use account-scoped recovery. Other accounts can continue. An unchanged interrupted run can resume its saved session. A successful recovery retains the original entry with its disposition and successor reference. Unattended deletion requires verified completion evidence. Uncertain mailbox or emitted handoff effects require inspection before unattended retry. Changing the agent
 account restores required approval. A failed retry can be diagnosed again with
-its new error. The agent stops proposing changes when the prompt directs it to
+new evidence. A repeated correction with the same failure evidence remains blocked. The agent stops proposing changes when the prompt directs it to
 report an out-of-scope failure or it returns no replacement. Stale proposals
 cannot overwrite newer edits.
 
@@ -346,7 +346,7 @@ can select it automatically. With several, set a default for projects that
 have an Azure or other non-GitHub identity. This setting does not change the
 project's Git identity, remote, or hosting credentials.
 
-Correction agents return a structured diagnosis. Cerberus accepts a complete
+Correction agents return a structured diagnosis. Subscription Codex corrections without configured handoffs use the app-server output schema. The validator accepts full action replacement or an exact, single-occurrence find/replace patch against the saved action. Cerberus accepts a complete
 JSON object or a single JSON code block, and requests a new structured answer
 once if the response is invalid. If that also fails, inspect the agent's
 response in the correction run log. No correction or handoff is applied until

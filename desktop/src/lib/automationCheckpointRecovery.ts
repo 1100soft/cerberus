@@ -1,3 +1,4 @@
+import { AutomationOperationError, recoveryFor } from './automationRecovery';
 import { api, type AutomationLog } from './api';
 import { currentAgentChats, initializeAgentChats, restoreAgentConversation, updateAgentChat } from './agentChats';
 import { finishAutomationLog } from './automationLogs';
@@ -26,7 +27,7 @@ export async function recoverNotificationAutomations(runtime: RecoveryRuntime){
       if(runtime.isRunActive(log.runId)||log.status!=='running')continue;
       const delivered=currentAutomationNotices().some(notice=>notice.automationId===job.id&&notice.repositoryId===log.repositoryId&&notice.runId===log.runId&&notice.status==='message');
       const confirmed=delivered&&!log.activity;
-      const recovered:AutomationLog={...log,status:confirmed?'completed':'error',response:delivered?log.command:log.response,stderr:confirmed?log.stderr:'The app restarted before notification completion was recorded. Delivery or handoff emission could not be confirmed. Future triggers remain enabled; this run was not replayed.',retry:undefined};
+      const recovered:AutomationLog={...log,recovery:confirmed?undefined:recoveryFor(new AutomationOperationError('uncertainEffect','Notification delivery or emission was not confirmed.')),status:confirmed?'completed':'error',response:delivered?log.command:log.response,stderr:confirmed?log.stderr:'The app restarted before notification completion was recorded. Delivery or handoff emission could not be confirmed. Future triggers remain enabled; this run was not replayed.',retry:undefined};
       await finishAutomationLog(recovered);
       interruptedRun ||= !confirmed;
     }
@@ -54,11 +55,12 @@ export async function recoverAutomationConversations(runtime: RecoveryRuntime){
       const recovered=conversationFromLog(log,profile,job.title,existing);
       restoreAgentConversation(recovered);
       if(log.status==='running'&&!runtime.isRunActive(log.runId)){
-        if(recovered.status==='Completed')await api.writeAutomationLog({...log,status:'completed',response:recovered.messages.at(-1)?.text||log.response});
+        if(recovered.status==='Completed'&&!(log.retry?.job.emitsHandoffs?.length)&&!log.feedback&&log.retry?.job.mode==='analyze')await api.writeAutomationLog({...log,status:'completed',response:recovered.messages.at(-1)?.text||log.response,retry:undefined});
         else{
           const incoming=log.handoffName&&log.handoffId?{name:log.handoffName,id:log.handoffId,repositoryId:log.repositoryId,path:'',retained:true}:undefined;
-          const retry:AutomationRetry={...(log.retry||{inputValues:log.inputValues,job:{...job,prompt:log.command},incoming,eventBranch:log.branch,eventSha:log.commitSha}),chatId:recovered.id,interrupted:!recovered.stopRequested};
-          const interruptedLog:AutomationLog={...log,status:'error',stderr:log.stderr||(recovered.stopRequested?'Stopped by user.':interruptedMessage),retry,conversation:log.conversation||{id:recovered.id,profile:recovered.profile,name:recovered.name,session:recovered.session,automationContext:recovered.automationContext,mode:recovered.mode,model:recovered.model,reasoningEffort:recovered.reasoningEffort,prompt:recovered.messages[0]?.text||log.command}};
+          const retry:AutomationRetry={...(log.retry||{inputValues:log.inputValues,job:{...job,prompt:log.command},incoming,eventBranch:log.branch,eventSha:log.commitSha}),chatId:recovered.id,interrupted:!recovered.stopRequested&&recovered.status!=='Completed'};
+          const completedTurn=recovered.status==='Completed';
+          const interruptedLog:AutomationLog={...log,recovery:recoveryFor(completedTurn?new AutomationOperationError('uncertainEffect','The turn finished but its intended effects were not confirmed.'):new AutomationOperationError('interruption','The saved conversation was interrupted.')),status:'error',stderr:log.stderr||(recovered.stopRequested?'Stopped by user.':completedTurn?'The turn finished before effect completion was recorded. Inspect the outputs.':interruptedMessage),retry,conversation:log.conversation||{id:recovered.id,profile:recovered.profile,name:recovered.name,session:recovered.session,automationContext:recovered.automationContext,mode:recovered.mode,model:recovered.model,reasoningEffort:recovered.reasoningEffort,prompt:recovered.messages[0]?.text||log.command}};
           await api.writeAutomationLog(interruptedLog);runtime.recordBlocked(interruptedLog);
           updateAgentChat(recovered.id,{automationRetry:true});
           if(job.state==='running'&&!runtime.isJobActive(job.id))runtime.change(job.id,{state:'error',lastResult:interruptedLog.stderr});
@@ -72,8 +74,9 @@ export async function recoverFeedbackRuns(runtime: RecoveryRuntime){
     for(const summary of await api.listAutomationLogs(job.id)){
       if(summary.status!=='running'||!summary.feedback||runtime.isRunActive(summary.runId))continue;
       const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
+      if(runtime.isRunActive(log.runId)||log.status!=='running')continue;
       const retry=log.retry||{feedback:log.feedback,job:{...job,prompt:log.command},manual:false};
-      const interrupted:AutomationLog={...log,status:'error',stderr:log.stderr||'Email action interrupted. Inspect the mailbox and log before retrying the original message.',retry};
+      const interrupted:AutomationLog={...log,recovery:recoveryFor(new AutomationOperationError('uncertainEffect','Inspect the mailbox before replaying this message.')),status:'error',stderr:log.stderr||'Email action interrupted. Inspect the mailbox and log before retrying the original message.',retry};
       await api.writeAutomationLog(interrupted);runtime.recordBlocked(interrupted);
       runtime.change(job.id,{state:'error',lastResult:interrupted.stderr});
     }
@@ -90,9 +93,27 @@ export async function recoverNativeDeliveryRuns(runtime: RecoveryRuntime){
       if(!incoming)continue;
       // The native receipt and exact remote verification make retries safe.
       await api.finishHandoff(incoming.repositoryId,incoming.name,incoming.id);
-      const interrupted:AutomationLog={...log,status:'error',stderr:'Native delivery was interrupted. Retry to reconcile its saved receipt and remote state.',retry:{...log.retry!,interrupted:true}};
+      const interrupted:AutomationLog={...log,recovery:recoveryFor(new AutomationOperationError('interruption','Reconcile the native delivery receipt.')),status:'error',stderr:'Native delivery was interrupted. Retry to reconcile its saved receipt and remote state.',retry:{...log.retry!,interrupted:true}};
       await finishAutomationLog(interrupted);runtime.recordBlocked(interrupted);
       if(!runtime.isJobActive(job.id))runtime.change(job.id,{state:'error',lastResult:interrupted.stderr});
     }
   }catch(error){console.warn('Could not recover native delivery:',error);}
+}
+
+// Shell and ordinary Git operations can have partially completed effects.
+// Preserve the checkpoint for inspection, including exact input and successor.
+export async function recoverUncertainOperations(runtime:RecoveryRuntime){
+  for(const job of savedPrompts())try{
+    for(const summary of await api.listAutomationLogs(job.id)){
+      if(summary.status!=='running'||!['shell','git'].includes(summary.kind)||runtime.isRunActive(summary.runId))continue;
+      const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
+      if(log.status!=='running'||runtime.isRunActive(log.runId)||log.retry?.job.gitAction==='deliver')continue;
+      const recovery=recoveryFor(new AutomationOperationError('uncertainEffect','The operation was interrupted before its external effects were recorded.'));
+      const retry=log.retry?{...log.retry,recovery}:undefined;
+      const interrupted:AutomationLog={...log,status:'error',recovery,retry,stderr:[log.stderr,recovery.reason].filter(Boolean).join('\n')};
+      await finishAutomationLog(interrupted);
+      if(retry)runtime.recordBlocked(interrupted);
+      if(!runtime.isJobActive(job.id))runtime.change(job.id,{state:'error',lastResult:recovery.reason});
+    }
+  }catch(error){console.warn('Could not recover interrupted operation:',error);}
 }

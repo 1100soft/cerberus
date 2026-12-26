@@ -4,6 +4,8 @@ use std::{fs,path::{Path,PathBuf}};
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Context {
+    #[serde(default,skip_serializing_if="Option::is_none")] pub previous_run_id:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub recovery:Option<serde_json::Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub review_verdict:Option<serde_json::Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_no_change:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_maintenance_bypassed:Option<bool>,
@@ -28,6 +30,8 @@ pub struct Triage {
 #[derive(Clone,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Entry {
+    #[serde(default,skip_serializing_if="Option::is_none")] pub recovery_input:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub definition_revision:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub triage:Option<Triage>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub title:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub emitted_handoffs:Option<Vec<String>>,
@@ -125,7 +129,8 @@ pub fn read(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Resul
 /// Reserve a single automatic continuation across app instances and launches.
 pub fn claim_resume(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Result<bool,String>{
     let entry=read(root,automation_id,repository_id,run_id)?;
-    if entry.kind!="agent"||entry.status!="error"{return Ok(false);}
+    if entry.status!="error"||entry.retry.is_none()||entry.dismissed{return Ok(false);}
+    if entry.kind!="agent" && !(entry.kind=="git" && entry.retry.as_ref().and_then(|retry|retry["job"]["gitAction"].as_str())==Some("deliver")){return Ok(false);}
     let marker=file(root,automation_id,repository_id,run_id)?.with_extension("auto-resume");
     match fs::OpenOptions::new().write(true).create_new(true).open(marker){
         Ok(_)=>Ok(true),
@@ -150,16 +155,23 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
     use super::*;
     #[test]fn running_entry_updates_in_place(){
         let root=tempfile::tempdir().unwrap();
-        let mut entry=Entry{triage:None,title:None,emitted_handoffs:None,events:None,input_values:None,dismissed:false,context:Context::default(),conversation:None,retry:None,automation_id:"live".into(),repository_id:"repo".into(),run_id:"run".into(),created_at:42,kind:"agent".into(),status:"running".into(),command:"review".into(),stdout:String::new(),stderr:String::new(),response:String::new(),activity:String::new()};
+        let mut entry=Entry{recovery_input:None,definition_revision:None,triage:None,title:None,emitted_handoffs:None,events:None,input_values:None,dismissed:false,context:Context::default(),conversation:None,retry:None,automation_id:"live".into(),repository_id:"repo".into(),run_id:"run".into(),created_at:42,kind:"agent".into(),status:"running".into(),command:"review".into(),stdout:String::new(),stderr:String::new(),response:String::new(),activity:String::new()};
         write(root.path(),&entry).unwrap();assert_eq!(list(root.path(),"live").unwrap()[0].status,"running");
         assert!(delete(root.path(),"live","repo","run").is_err());
         entry.context.branch=Some("correction/test".into());entry.context.commit_sha=Some("selected-commit".into());entry.activity="working".into();write(root.path(),&entry).unwrap();
         assert_eq!(read(root.path(),"live","repo","run").unwrap().activity,"working");assert_eq!(list(root.path(),"live").unwrap()[0].context.branch.as_deref(),Some("correction/test"));
         entry.triage=Some(Triage{checked_at:43,diagnosis:"Destination unverified".into()});
+        entry.context.recovery=Some(serde_json::json!({"version":1,"category":"busy","disposition":"deferred","attempt":2,"reason":"Busy","nextEligibleAt":1234}));
+        entry.context.previous_run_id=Some("origin".into());
+        entry.recovery_input=Some("input".into());
         entry.status="error".into();entry.retry=Some(serde_json::json!({"job":{"prompt":"original"},"incoming":{"name":"revise","id":"original"}}));
         write(root.path(),&entry).unwrap();
         assert_eq!(list(root.path(),"live").unwrap()[0].triage.as_ref().unwrap().diagnosis,"Destination unverified");
         assert_eq!(read(root.path(),"live","repo","run").unwrap().retry,entry.retry);
+        let summary=list(root.path(),"live").unwrap().remove(0);
+        assert_eq!(summary.context.recovery,entry.context.recovery);
+        assert_eq!(summary.context.previous_run_id.as_deref(),Some("origin"));
+        assert_eq!(read(root.path(),"live","repo","run").unwrap().recovery_input.as_deref(),Some("input"));
         assert!(claim_resume(root.path(),"live","repo","run").unwrap());
         assert!(!claim_resume(root.path(),"live","repo","run").unwrap());
         entry.retry=None;
@@ -172,7 +184,7 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
     }
     #[test]fn entries_are_scoped_to_automation_and_repository(){
         let root=tempfile::tempdir().unwrap();
-        let entry=Entry{triage:None,title:None,emitted_handoffs:None,events:None,input_values:Some(serde_json::json!({"version":"minor","publish":false})),dismissed:false,context:Context::default(),conversation:None,retry:None,automation_id:"job-1".into(),repository_id:"repo-1".into(),run_id:"run-1".into(),created_at:42,kind:"shell".into(),status:"completed".into(),command:"printf hello".into(),stdout:"hello".into(),stderr:String::new(),response:String::new(),activity:String::new()};
+        let entry=Entry{recovery_input:None,definition_revision:None,triage:None,title:None,emitted_handoffs:None,events:None,input_values:Some(serde_json::json!({"version":"minor","publish":false})),dismissed:false,context:Context::default(),conversation:None,retry:None,automation_id:"job-1".into(),repository_id:"repo-1".into(),run_id:"run-1".into(),created_at:42,kind:"shell".into(),status:"completed".into(),command:"printf hello".into(),stdout:"hello".into(),stderr:String::new(),response:String::new(),activity:String::new()};
         let mut entry=entry;
         entry.title=Some("Release".into());
         entry.emitted_handoffs=Some(vec!["review".into()]);

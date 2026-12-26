@@ -62,7 +62,80 @@ script = r"""
  const realSetTimeout=window.setTimeout;window.setTimeout=(callback,delay,...args)=>realSetTimeout(callback,delay===30000?30:delay,...args);
  let lateHistory;api.history=()=>new Promise(resolve=>{lateHistory=resolve;});document.querySelector('[aria-label="Run Commit inputs now"]').click();await wait(()=>document.querySelector('.automation-runtime-dialog [role="alert"]')?.textContent.includes('timed out'));
  api.history=async()=>[{hash:'after-retry',summary:'Recovered request',author:'Fixture',email:'fixture@example.test',committedAt:'2026-10-07T09:00:00Z'}];[...document.querySelectorAll('.automation-runtime-dialog button')].find(button=>button.textContent==='Refresh commits').click();await wait(()=>document.querySelector('[aria-label="Trigger commit"]')?.textContent.includes('Recovered request'));lateHistory([{hash:'stale',summary:'Stale response',committedAt:'2026-10-07T10:00:00Z'}]);await pause();assert(!document.querySelector('[aria-label="Trigger commit"]').textContent.includes('Stale response'),'Late timed-out response replaced current commits');window.setTimeout=realSetTimeout;
- window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, and concurrent-error acknowledgement'};
+ // Exercise a real blocked-run scheduler pass with a fake clock and saved log.
+ const recoverySource=(await (await fetch(promptPath)).text()).match(/from "([^"\n]*\/automationRecovery\.ts[^"\n]*)"/)[1];
+ const {AutomationOperationError}=await import(recoverySource);
+ const {resumeInterruptedAutomations}=await import(promptPath);
+ const delayed={...job,id:'deferred-recovery-fixture',title:'Deferred recovery',kind:'shell',enabled:true};
+ savePrompt(delayed);
+ let deferredCalls=0,restoredInput;
+ api.runAutomationShell=async(_repo,_action,_onOutput,_input,_outputs,context)=>{
+   deferredCalls++;restoredInput=context;
+   if(deferredCalls===1)throw new AutomationOperationError('busy','Fixture checkout busy',true);
+   return {result:'Recovered',stdout:'Recovered',stderr:''};
+ };
+ const originalClock=Date.now;
+ try{
+   const start=originalClock();
+   Date.now=()=>start;
+   await runSavedPrompt(delayed.id,true,repo.id,undefined,undefined,'main','saved-immutable-input');
+   const failed=blockedAutomationRuns(delayed.id)[0];
+   assert(failed.recovery.disposition==='deferred'&&failed.recovery.category==='busy','Typed busy work did not enter deferred recovery');
+   const persisted=await api.readAutomationLog(delayed.id,repo.id,failed.runId);
+   assert(persisted.recovery.nextEligibleAt===failed.recovery.nextEligibleAt,'Retry eligibility was not persisted');
+   await refreshBlockedAutomations();
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===1,'Deferred work ran before eligibility');
+   Date.now=()=>persisted.recovery.nextEligibleAt+1;
+   savePrompt({...savedPrompts().find(item=>item.id===delayed.id),enabled:false});
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===1,'Disabled automation replayed deferred work');
+   savePrompt({...savedPrompts().find(item=>item.id===delayed.id),enabled:true});
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===2&&restoredInput.CERBERUS_COMMIT_SHA==='saved-immutable-input','Deferred retry lost original input');
+   assert(!blockedAutomationRuns(delayed.id).length,'Successful deferred execution remained blocked');
+   const resolved=await api.readAutomationLog(delayed.id,repo.id,failed.runId);
+   assert(resolved.recovery.disposition==='recovered'&&resolved.recovery.reference,'Recovery did not retain a successor receipt');
+ }finally{Date.now=originalClock;removePrompt(delayed.id);}
+ // Correction queue: a common typed defect gets one diagnosis while each
+ // original context retains its own disposition. Fake IPC never calls a model.
+ const correctorPath=(await (await fetch(promptPath)).text()).match(/from "([^"\n]*\/cerberusAgent\.ts[^"\n]*)"/)[1];
+ const corrector=await import(correctorPath);
+ const account={id:'fixture-corrector',provider:'codex',label:'Fixture',kind:'profile'};
+ const oldAccount=corrector.currentCerberusAccount(),oldBridge=window.__TAURI_INTERNALS__;
+ const bridgeExisted='__TAURI_INTERNALS__' in window;
+ let modelCalls=0,applies=0,diagnosed=0,releaseDiagnosis,mode='valid';
+ let requestGate=new Promise(resolve=>releaseDiagnosis=resolve);
+ let callbackId=0;
+ window.__TAURI_INTERNALS__={transformCallback:()=>++callbackId,unregisterCallback:()=>{},invoke:async(command,args)=>{
+   if(command!=='run_cerberus_agent')throw Error('Unmocked fixture IPC '+command);
+   modelCalls++;
+   await requestGate;
+   return mode==='valid'?'{"diagnosis":"Invalid verdict contract","disposition":"retry","replacement":"Corrected action"}':'malformed';
+ }};
+ try{
+   corrector.configureCerberusAgent({account});
+   const workflow={id:'app-fixture',title:'Correction',prompt:'Diagnose',approval:'unattended',provider:'codex',outputs:[],values:{}};
+   const failure={automationId:'shared-defect',repositoryId:repo.id,title:'Shared defect',createdAt:Date.now(),kind:'agent',status:'error',command:'Original action',stdout:'',stderr:'Invalid verdict format',response:'',activity:'',conversation:{profile:{id:'source-account',provider:'codex',label:'Source'}},recovery:{version:1,category:'invalidResponse',reason:'Expected a single JSON architecture verdict.',attempt:1,disposition:'blocked'}};
+   const recovery={canRetry:true,canResume:false,emittedHandoffs:[],laterCompletedSameContext:false};
+   const apply=async()=>{applies++;return '';};
+   const kept=async()=>{diagnosed++;};
+   await corrector.queueAutomationDiagnosis({...failure,runId:'first'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
+   await corrector.queueAutomationDiagnosis({...failure,runId:'second'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
+   releaseDiagnosis();await wait(()=>diagnosed===2&&applies===1);
+   assert(modelCalls===1,'Common defect invoked more than one diagnosis');
+   mode='malformed';requestGate=Promise.resolve();
+   let rejected=false;try{await corrector.queueAutomationDiagnosis({...failure,runId:'malformed'},'new-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,true,recovery,kept);}catch{rejected=true;}
+   assert(rejected&&modelCalls===3&&applies===1,'Malformed correction was not bounded to one format repair');
+   mode='valid';
+   await corrector.queueAutomationDiagnosis({...failure,runId:'required'},'new-revision','Original action','prompt',false,{...workflow,approval:'required'},()=>true,task=>task(),apply,true,recovery,kept);
+   corrector.dismissCerberusCorrection();
+   assert(applies===1,'Rejected approval applied a configuration change');
+ }finally{
+   corrector.configureCerberusAgent({account:oldAccount});
+   if(bridgeExisted)window.__TAURI_INTERNALS__=oldBridge;else delete window.__TAURI_INTERNALS__;
+ }
+ window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, concurrent-error acknowledgement, persisted deferred retry, one shared diagnosis, bounded format repair, and rejected approval'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 
 """

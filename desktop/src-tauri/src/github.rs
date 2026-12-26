@@ -52,13 +52,19 @@ struct Remote {
 #[serde(rename_all(serialize = "camelCase", deserialize = "snake_case"))]
 pub struct CiRun {
     pub id: u64,
-    #[serde(default = "first_attempt")]
+    #[serde(default,alias="workflowId",skip_serializing_if="Option::is_none")]
+    pub workflow_id: Option<u64>,
+    #[serde(default = "first_attempt",alias="runAttempt")]
     pub run_attempt: u32,
     pub name: String,
+    #[serde(alias="headBranch")]
     pub head_branch: Option<String>,
+    #[serde(alias="headSha")]
     pub head_sha: String,
     pub conclusion: Option<String>,
+    #[serde(alias="updatedAt")]
     pub updated_at: String,
+    #[serde(alias="htmlUrl")]
     pub html_url: String,
 }
 #[derive(Clone, Debug, Serialize)]
@@ -98,6 +104,19 @@ fn ci_transport_error(error:reqwest::Error)->CiPollError{
     while let Some(cause)=source{details.push_str(": ");details.push_str(&cause.to_string());source=cause.source();}
     CiPollError{kind:kind.into(),message:format!("Could not read GitHub Actions runs: {details}. CI checks will retry."),retry_after_seconds:None}
 }
+pub(crate) fn ci_credential_failure(message: String) -> CiPollError {
+    let kind = if message.contains("credential storage is unavailable") {
+        "credentialStore"
+    } else {
+        "authentication"
+    };
+    CiPollError {
+        kind: kind.into(),
+        message,
+        retry_after_seconds: None,
+    }
+}
+
 pub fn ci_runs(db: &Database, repository_id: &str) -> Result<Vec<CiRun>, CiPollError> {
     let repository = db.list()?.into_iter().find(|repo| repo.id == repository_id)
         .ok_or_else(|| "Repository is not linked on this device.".to_owned())?;
@@ -106,12 +125,153 @@ pub fn ci_runs(db: &Database, repository_id: &str) -> Result<Vec<CiRun>, CiPollE
     let identity = repository.identity.ok_or_else(|| "Assign a GitHub identity to check CI runs.".to_owned())?;
     if identity.provider_username.is_none() { return Err("Assign a connected GitHub identity to check CI runs.".to_owned().into()); }
     let response=client()?.get(format!("https://api.github.com/repos/{name}/actions/runs?event=push&status=completed&per_page=100"))
-        .bearer_auth(token(&identity.id)?).header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version","2022-11-28")
+        .bearer_auth(token(&identity.id).map_err(ci_credential_failure)?).header("Accept","application/vnd.github+json").header("X-GitHub-Api-Version","2022-11-28")
         .send().map_err(ci_transport_error)?;
     if !response.status().is_success(){return Err(ci_http_error(response.status(),response.headers(),std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs()));}
     let runs: CiRunsResponse = response.json().map_err(|_|CiPollError{kind:"response".into(),message:"GitHub returned an invalid workflow-run response; CI checks will retry.".into(),retry_after_seconds:None})?;
     Ok(runs.workflow_runs)
 }
+/// The caller must explicitly authorize an infrastructure rerun. Verify the
+/// immutable run and its current attempt before reserving the one write.
+pub fn retry_ci_startup(
+    root: &std::path::Path,
+    db: &Database,
+    repository_id: &str,
+    expected: &CiRun,
+) -> Result<String, CiPollError> {
+    if expected.run_attempt != 1
+        || expected.conclusion.as_deref() != Some("startup_failure")
+        || expected.workflow_id.is_none()
+        || expected.head_sha.len() != 40
+        || !expected
+            .head_sha
+            .bytes()
+            .all(|byte| byte.is_ascii_hexdigit())
+        || !repository_id
+            .bytes()
+            .all(|byte| byte.is_ascii_alphanumeric() || matches!(byte, b'-' | b'_'))
+    {
+        return Ok("notEligible".into());
+    }
+    let repo = db
+        .list()?
+        .into_iter()
+        .find(|repo| repo.id == repository_id)
+        .ok_or_else(|| "Project is not linked.".to_owned())?;
+    let name = repo
+        .canonical_remote
+        .as_deref()
+        .and_then(github_name)
+        .ok_or_else(|| "No GitHub repository.".to_owned())?;
+    let identity = repo
+        .identity
+        .ok_or_else(|| "Assign a GitHub identity.".to_owned())?;
+    if identity.provider_username.is_none() || identity.azure_organization.is_some() {
+        return Err(CiPollError::from(
+            "Assign a GitHub identity to retry CI.".to_owned(),
+        ));
+    }
+    let token = token(&identity.id).map_err(ci_credential_failure)?;
+    let http = client()?;
+    let url = format!(
+        "https://api.github.com/repos/{name}/actions/runs/{}",
+        expected.id
+    );
+    let response = http
+        .get(&url)
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+        .map_err(ci_transport_error)?;
+    if !response.status().is_success() {
+        return Err(ci_http_error(
+            response.status(),
+            response.headers(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap_or_default()
+                .as_secs(),
+        ));
+    }
+    let data: serde_json::Value = response
+        .json()
+        .map_err(|_| "Invalid CI run response.".to_owned())?;
+    let actual: CiRun =
+        serde_json::from_value(data.clone()).map_err(|_| "Invalid CI run identity.".to_owned())?;
+    let disposition = ci_startup_disposition(expected, &actual, &data);
+    if disposition != "ready" {
+        return Ok(disposition.into());
+    }
+    let directory = root.join("ci-retry-receipts").join(repository_id);
+    std::fs::create_dir_all(&directory).map_err(|error| error.to_string())?;
+    let marker = directory.join(format!(
+        "{}-{}-{}.json",
+        expected.id, expected.run_attempt, expected.head_sha
+    ));
+    if !reserve_ci_retry(&marker, expected)? {
+        return Ok("uncertain".into());
+    }
+    // A lost acknowledgement is ambiguous. A subsequent read can prove the
+    // attempt advanced. Never repeat the POST using a fresh receipt.
+    match http
+        .post(format!("{url}/rerun"))
+        .bearer_auth(&token)
+        .header("Accept", "application/vnd.github+json")
+        .header("X-GitHub-Api-Version", "2022-11-28")
+        .send()
+    {
+        Ok(response) if response.status().as_u16() == 201 => Ok("requested".into()),
+        Ok(response) if response.status().is_client_error() => Ok("requiresAttention".into()),
+        _ => Ok("uncertain".into()),
+    }
+}
+fn ci_startup_disposition(
+    expected: &CiRun,
+    actual: &CiRun,
+    data: &serde_json::Value,
+) -> &'static str {
+    if actual.id != expected.id
+        || actual.workflow_id != expected.workflow_id
+        || actual.head_sha != expected.head_sha
+        || actual.head_branch != expected.head_branch
+        || data["event"] != "push"
+    {
+        return "notEligible";
+    }
+    if actual.run_attempt > expected.run_attempt {
+        return "alreadyRetried";
+    }
+    if actual.run_attempt != expected.run_attempt
+        || actual.conclusion.as_deref() != Some("startup_failure")
+        || data["status"] != "completed"
+    {
+        return "notEligible";
+    }
+    "ready"
+}
+
+fn reserve_ci_retry(marker: &std::path::Path, expected: &CiRun) -> Result<bool, String> {
+    use std::io::Write;
+    let mut file = match std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .open(marker)
+    {
+        Ok(file) => file,
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => return Ok(false),
+        Err(error) => return Err(error.to_string()),
+    };
+    file.write_all(
+        serde_json::to_string(expected)
+            .map_err(|error| error.to_string())?
+            .as_bytes(),
+    )
+    .map_err(|error| error.to_string())?;
+    file.sync_all().map_err(|error| error.to_string())?;
+    Ok(true)
+}
+
 pub fn repository_events(db:&Database,repository_id:&str)->Result<Vec<RepositoryEvent>,String>{
     let repository=db.list()?.into_iter().find(|repo|repo.id==repository_id).ok_or("Repository is not linked on this device")?;
     let name=repository.canonical_remote.as_deref().and_then(github_name).ok_or("GitHub events require a GitHub repository")?;
@@ -580,6 +740,32 @@ pub fn link_existing(
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn ci_startup_retry_requires_exact_remote_evidence_and_reserves_once() {
+        let expected:CiRun=serde_json::from_value(serde_json::json!({
+            "id":42,"workflow_id":12,"run_attempt":1,"name":"CI","head_branch":"main",
+            "head_sha":"a".repeat(40),"conclusion":"startup_failure","updated_at":"2026-12-26T12:00:00Z","html_url":"https://github.com/example/repo/actions/runs/42"
+        })).unwrap();
+        let data=serde_json::json!({"event":"push","status":"completed"});
+        assert_eq!(ci_startup_disposition(&expected,&expected,&data),"ready");
+        let mut actual=expected.clone();
+        actual.head_sha="b".repeat(40);
+        assert_eq!(ci_startup_disposition(&expected,&actual,&data),"notEligible");
+        actual=expected.clone();
+        actual.run_attempt=2;
+        assert_eq!(ci_startup_disposition(&expected,&actual,&data),"alreadyRetried");
+        actual=expected.clone();
+        actual.conclusion=Some("failure".into());
+        assert_eq!(ci_startup_disposition(&expected,&actual,&data),"notEligible");
+        let directory=tempfile::tempdir().unwrap();
+        let marker=directory.path().join("receipt.json");
+        assert!(reserve_ci_retry(&marker,&expected).unwrap());
+        assert!(!reserve_ci_retry(&marker,&expected).unwrap());
+        let saved:CiRun=serde_json::from_slice(&std::fs::read(marker).unwrap()).unwrap();
+        assert_eq!(saved.head_sha,expected.head_sha);
+        assert_eq!(saved.workflow_id,expected.workflow_id);
+    }
+
     #[test]
     fn ci_errors_distinguish_access_rate_limits_and_outages(){
         let mut headers=reqwest::header::HeaderMap::new();

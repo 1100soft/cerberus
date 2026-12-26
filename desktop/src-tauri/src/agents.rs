@@ -137,6 +137,7 @@ impl Agents {
         resume: Option<&crate::agent_sessions::ResumeTarget>,
         codex: &crate::codex::CodexService,
         output: Channel<SetupOutput>,
+        output_schema: Option<&serde_json::Value>,
     ) -> Result<(), String> {
         if prompt.trim().is_empty() || prompt.len() > 100_000 {
             return Err("Enter a task of at most 100,000 bytes".into());
@@ -264,7 +265,7 @@ impl Agents {
             let summary_output = output.clone();
             let result = if profile.subscription {
                 let model=selected_model.map(String::from).or_else(||rollout.as_deref().and_then(crate::agent_sessions::model_at));
-                crate::subscription_run::run(command,&profile,&path,mode,prompt,(!tool_instructions.is_empty()).then_some(tool_instructions.as_str()),resume.map(|target|target.session_id.as_str()),model.as_deref(),reasoning_effort,rollout.as_deref(),cancel,output)
+                crate::subscription_run::run(command,&profile,&path,mode,prompt,(!tool_instructions.is_empty()).then_some(tool_instructions.as_str()),resume.map(|target|target.session_id.as_str()),model.as_deref(),reasoning_effort,rollout.as_deref(),cancel,output,output_schema)
             } else { execute(
                 command,
                 if profile.provider == "codex" {

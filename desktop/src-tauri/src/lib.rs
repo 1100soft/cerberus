@@ -349,7 +349,7 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
                 automation_worktrees::advance_session_checkout(Path::new(&repo.local_path),revision)?;
             }
         }
-        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
+        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output, None)
     }).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
@@ -506,6 +506,7 @@ async fn run_cerberus_agent(
     model: Option<String>,
     reasoning_effort: Option<String>,
     output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
+    structured_correction: Option<bool>,
     state: State<'_, AppState>,
 ) -> Result<String, String> {
     let _awake = awake::acquire();
@@ -527,8 +528,17 @@ async fn run_cerberus_agent(
                 if !agents.profiles(&root)?.iter().any(|p| p.id == account_id && p.provider == provider && !p.disconnected) {
                     return Err("Connect the selected agent account first.".into());
                 }
+                let schema = structured_correction.filter(|enabled| *enabled && provider == "codex").map(|_| serde_json::json!({
+                    "type":"object", "additionalProperties":false,
+                    "required":["diagnosis","disposition","replacement"],
+                    "properties":{
+                        "diagnosis":{"type":"string"},
+                        "disposition":{"type":"string","enum":["retry","delete","keep"]},
+                        "replacement":{"type":["string","null"]}
+                    }
+                }));
                 agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
-                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output)?;
+                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output, schema.as_ref())?;
                 Ok(String::new())
             }
             ("cursor" | "claude", "connected") => {
@@ -924,6 +934,27 @@ async fn github_ci_runs(repository_id: String, state: State<'_, AppState>) -> Re
         else { github::ci_runs(&db, &repository_id) }
     }).await.map_err(|e| github::CiPollError::from(e.to_string()))?
 }
+#[tauri::command]
+async fn retry_ci_startup(
+    repository_id: String,
+    expected: github::CiRun,
+    authorized: bool,
+    state: State<'_, AppState>,
+) -> Result<String, github::CiPollError> {
+    if !authorized {
+        return Err(github::CiPollError::from(
+            "CI infrastructure retry requires explicit authorization.".to_owned(),
+        ));
+    }
+    let root = state.data_dir.clone();
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        github::retry_ci_startup(&root, &db, &repository_id, &expected)
+    })
+    .await
+    .map_err(|error| github::CiPollError::from(error.to_string()))?
+}
+
 #[tauri::command]
 async fn github_repository_events(repository_id:String,state:State<'_,AppState>)->Result<Vec<github::RepositoryEvent>,String>{
     let db=state.db.clone();
@@ -1896,7 +1927,7 @@ pub fn run() {
             github_repositories,
             azure_connect, open_azure_token_settings, azure_disconnect, azure_projects, azure_repositories, clone_azure_repository,
             github_organizations,
-            github_ci_runs,
+            github_ci_runs, retry_ci_startup,
             github_repository_events,
             repository_folder_picker::select_link_repository_folder,
             link_repository_folder,

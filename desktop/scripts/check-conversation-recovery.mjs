@@ -13,7 +13,7 @@ window.addEventListener('chat-storage-error',event=>storageNotices.push(event.de
 globalThis.__recoveryApi={agentConversations:async()=>[...durable.values()],saveAgentConversation:async chat=>{durable.set(chat.id,structuredClone(chat));}};
 let source=await readFile(new URL('../src/lib/agentChats.ts',import.meta.url),'utf8');
 source=source.replace("'./api'",JSON.stringify(moduleUrl('export const api=globalThis.__recoveryApi;'))).replace("'react'",JSON.stringify(moduleUrl('export const useSyncExternalStore=(_,read)=>read();'))).replace("'@tauri-apps/api/core'",JSON.stringify(moduleUrl('export class Channel{};export const invoke=async()=>{};')));
-for(const name of ['agentEdits','agentOutput'])source=source.replace(`'./${name}'`,JSON.stringify(moduleUrl(await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8'))));
+for(const name of ['agentEdits','agentOutput','automationRecovery'])source=source.replace(`'./${name}'`,JSON.stringify(moduleUrl(await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8'))));
 const chats=await import(moduleUrl(source));
 await chats.initializeAgentChats();
 const record={id:'large-chat',repositoryId:'repo',profile:{id:'account',provider:'copilot',label:'Account'},name:'Review',running:false,status:'Completed',updatedAt:100,messages:[{id:'p',role:'user',text:'Original prompt'},{id:'a',role:'assistant',text:'Complete'}],activity:'💬'.repeat(1500000)};

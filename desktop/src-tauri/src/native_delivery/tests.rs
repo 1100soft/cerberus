@@ -632,6 +632,7 @@ fn ci_authorization_uses_exact_provider_failure_and_target() {
     }
     let approval = serde_json::json!({"targetRemote":"origin","targetRef":"refs/heads/development","remoteUrl":fixture.remote,"upstreamSha":fixture.base});
     let mut run = crate::github::CiRun {
+        workflow_id:None,
         id: 42,
         run_attempt: 1,
         name: "CI".into(),

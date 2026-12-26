@@ -182,6 +182,7 @@
             ]
           },
           "deliveryMerge": {"type": "boolean"},
+          "retryCiInfrastructure": {"type":"boolean"},
           "gitAction": {
             "enum": [
               "fetch",
