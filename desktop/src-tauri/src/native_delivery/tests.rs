@@ -102,6 +102,30 @@ fn exact_publication_preserves_dirty_checkout_and_reconciles_interrupted_push() 
 }
 
 #[test]
+fn review_verdict_does_not_change_native_destination_authority() {
+    for correct_destination in [true, false] {
+        let fixture = Fixture::new();
+        let mut approval = fixture.approval();
+        approval["reviewVerdict"] = serde_json::json!({
+            "schema":1,"reviewedSha":fixture.reviewed,"disposition":"approved",
+            "approval":{"runId":"review","route":"publish"},
+            "architecture":"none","justification":"Routine approved implementation."
+        });
+        if !correct_destination {
+            approval["upstreamRef"] = serde_json::json!("refs/heads/unauthorized");
+        }
+        fixture.claim(&approval);
+        if correct_destination {
+            assert_eq!(fixture.deliver().unwrap().disposition, "delivered");
+            assert_eq!(fixture.tip(), fixture.reviewed);
+        } else {
+            assert!(fixture.deliver().is_err());
+            assert_eq!(fixture.tip(), fixture.base);
+        }
+    }
+}
+
+#[test]
 fn mismatched_destination_and_stale_source_cannot_push() {
     let fixture = Fixture::new();
     let mut approval = fixture.approval();

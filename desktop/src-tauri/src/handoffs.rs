@@ -48,7 +48,11 @@ pub fn delivery_payload(
 ) -> Result<serde_json::Value, String> {
     let path = file(repository, "claimed", name, id)?;
     validate_release_plan(repository, name, &path)?;
-    architecture_payload(&path)
+    let payload = architecture_payload(&path)?;
+    if matches!(name, "publish" | "integrate") {
+        review_verdict(&payload, name, &delivery_emission_id(repository, name, id)?)?;
+    }
+    Ok(payload)
 }
 
 pub fn retained_delivery_payload(
@@ -109,13 +113,169 @@ pub fn architecture_revision(repository: &Path, name: &str, id: &str) -> Result<
         return Err("Unknown architecture handoff".into());
     }
     let path = file(repository, "claimed", name, id)?;
-    reviewed_revision(&path)
+    let payload = architecture_payload(&path)?;
+    if payload.get("delivery").is_some() {
+        architecture_target_at(repository, "claimed", name, id)?;
+    }
+    checked_reviewed_sha(&payload)
+}
+
+/// Review verdicts supplement the existing approval, which remains the
+/// authority for delivery. Missing architecture decisions retain maintenance.
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReviewVerdict {
+    schema: u64,
+    reviewed_sha: String,
+    disposition: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    architecture: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    justification: Option<String>,
+    approval: Option<serde_json::Value>,
+    findings: Option<String>,
+}
+
+fn review_verdict(
+    value: &serde_json::Value,
+    name: &str,
+    id: &str,
+) -> Result<Option<ReviewVerdict>, String> {
+    let Some(v) = value.get("reviewVerdict") else {
+        return Ok(None);
+    };
+    let sha = checked_reviewed_sha(value)?;
+    let disposition = if name == "revise" {
+        "revise"
+    } else {
+        "approved"
+    };
+    if v["schema"] != 1 || v["reviewedSha"] != sha || v["disposition"] != disposition {
+        return Err("Review verdict schema, SHA or disposition conflicts with its handoff.".into());
+    }
+    if disposition == "approved" && name != "architecture-local-approved" {
+        let run = value["reviewRun"]
+            .as_str()
+            .filter(|run| valid_id(run))
+            .ok_or("Missing Review approval run")?;
+        let release_continuation = name == "publish"
+            && run != id
+            && v["approval"]["route"] == "integrate"
+            && value.pointer("/variables/release") == Some(&serde_json::Value::Bool(true));
+        if v["approval"]["runId"] != run
+            || (v["approval"]["route"] != name && !release_continuation)
+        {
+            return Err(
+                "Review verdict approval reference conflicts with its delivery approval.".into(),
+            );
+        }
+        if run != id && value.get("deliverySha").is_none() && !release_continuation {
+            return Err("Review approval run differs from its emission.".into());
+        }
+    }
+    if disposition == "revise" && !v["findings"].as_str().is_some_and(|s| !s.trim().is_empty()) {
+        return Err("Revision verdict requires findings.".into());
+    }
+    let architecture = match v.get("architecture") {
+        None => None,
+        Some(a) => Some(
+            a.as_str()
+                .filter(|a| matches!(*a, "none" | "needed" | "uncertain"))
+                .ok_or("Invalid Review architecture disposition")?
+                .to_owned(),
+        ),
+    };
+    let justification = v["justification"]
+        .as_str()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_owned);
+    if architecture.is_some() && justification.is_none() {
+        return Err("Review architecture disposition requires justification.".into());
+    }
+    Ok(Some(ReviewVerdict {
+        schema: 1,
+        reviewed_sha: sha,
+        disposition: disposition.into(),
+        architecture,
+        justification,
+        approval: v.get("approval").cloned(),
+        findings: v["findings"].as_str().map(str::to_owned),
+    }))
+}
+
+fn validate_review_routes(repository: &Path, name: &str, id: &str) -> Result<(), String> {
+    for other in ["publish", "integrate", "architecture-local-approved", "revise"] {
+        if other != name && file(repository, "outgoing", other, id)?.exists() {
+            return Err("A versioned Review verdict must choose one approval or revision route.".into());
+        }
+    }
+    Ok(())
+}
+
+fn selective_bypass(
+    repository: &Path,
+    name: &str,
+    value: &serde_json::Value,
+    verdict: Option<&ReviewVerdict>,
+) -> bool {
+    if name != "publish"
+        || verdict.and_then(|v| v.architecture.as_deref()) != Some("none")
+        || value.get("releasePlan").is_some()
+        || value.get("release").is_some()
+        || value.pointer("/variables/release") == Some(&serde_json::Value::Bool(true))
+        || value["firstPublication"] == true
+        || value.get("originalCheckpoint").is_some()
+        || value
+            .get("authorizationType")
+            .is_some_and(|a| a != "trackedPublication" && a != "verifiedSameName")
+    {
+        return false;
+    }
+    let Some(tip) = value["upstreamSha"]
+        .as_str()
+        .filter(|s| matches!(s.len(), 40 | 64) && s.bytes().all(|b| b.is_ascii_hexdigit()))
+    else {
+        return false;
+    };
+    let Some(sha) = value["reviewedSha"].as_str() else {
+        return false;
+    };
+    let git = |args: &[&str]| {
+        Command::new("git")
+            .current_dir(repository)
+            .args(args)
+            .output()
+    };
+    let Some(source) = value["sourceBranch"].as_str() else {
+        return false;
+    };
+    for key in [
+        "cerberus-release-phase",
+        "cerberus-release-run",
+        "cerberus-revision-run",
+        "cerberus-failed-run",
+        "cerberus-failed-commit",
+    ] {
+        if !git(&["config", "--get", &format!("branch.{source}.{key}")])
+            .is_ok_and(|o| o.status.code() == Some(1))
+        {
+            return false;
+        }
+    }
+    git(&["show", "-s", "--format=%(trailers:key=Cerberus-Release,key=Cerberus-Release-Run,key=Cerberus-Release-Tag,key=Cerberus-Release-Source)", sha])
+        .is_ok_and(|o| o.status.success() && o.stdout.iter().all(|b| b.is_ascii_whitespace()))
+        && git(&["merge-base", "--is-ancestor", tip, sha]).is_ok_and(|o| o.status.success())
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ArchitectureApproval {
     reviewed_sha: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    review_verdict: Option<ReviewVerdict>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    skip_maintenance: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
     remote_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -137,8 +297,13 @@ pub fn outgoing_architecture_approval(repository: &Path, name: &str, id: &str) -
 }
 
 pub fn stage_architecture_approval(repository: &Path, name: &str, id: &str, reviewed_sha: &str) -> Result<bool, String> {
-    let mut approval = outgoing_architecture_approval(repository, name, id)?
-        .ok_or("The original Review approval is missing.")?;
+    let Some(mut approval) = outgoing_architecture_approval(repository, name, id)? else {
+        let staged = retained_delivery_payload(repository, "architecture-reviewed", id)?;
+        if staged["reviewedSha"] == reviewed_sha && staged.pointer("/delivery/route").and_then(serde_json::Value::as_str) == Some(name) {
+            return Ok(true);
+        }
+        return Err("The original Review approval is missing or differs from the staged approval.".into());
+    };
     if approval.reviewed_sha != reviewed_sha || approval.delivery.is_none() {
         return Err("The original Review approval changed or is not eligible for combined delivery.".into());
     }
@@ -148,8 +313,12 @@ pub fn stage_architecture_approval(repository: &Path, name: &str, id: &str, revi
         if original["reviewRun"] != id { return Err("Original approval run conflicts with its emission ID.".into()); }
     }
     let payload = serde_json::to_string(&approval).map_err(|error| error.to_string())?;
-    write_payload(repository, "architecture-reviewed", id, &payload)?;
-    if !publish(repository, "architecture-reviewed", id)? {
+    if delivery_emitted(repository, "architecture-reviewed", id)? {
+        let retained = retained_delivery_payload(repository, "architecture-reviewed", id)?;
+        if retained != serde_json::to_value(&approval).map_err(|error| error.to_string())? {
+            return Err("The retained staged approval differs from the outgoing approval.".into());
+        }
+    } else if !publish_delivery_once(repository, "architecture-reviewed", id, &payload)? {
         return Err("The architecture approval could not be staged.".into());
     }
     // The staged handoff now owns the complete approval. Remove the staging
@@ -164,8 +333,16 @@ pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<
     }
     let value = architecture_payload(&file(repository, "outgoing", name, id)?)?;
     let reviewed_sha = checked_reviewed_sha(&value)?;
+    let review_verdict = review_verdict(&value, name, id)?;
+    if review_verdict.is_some() {
+        validate_review_routes(repository, name, id)?;
+        if name != "architecture-local-approved" && value["reviewRun"] != id {
+            return Err("Fresh Review approval must reference its own run.".into());
+        }
+    }
+    let skip_maintenance = Some(selective_bypass(repository, name, &value, review_verdict.as_ref()));
     if name == "architecture-local-approved" {
-        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
+        return Ok(ArchitectureApproval { reviewed_sha, review_verdict, skip_maintenance, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
     }
     let remote_name = if name == "integrate" {
         value["targetRemote"].as_str().or_else(|| value["remoteName"].as_str())
@@ -194,7 +371,7 @@ pub fn architecture_approval(repository: &Path, name: &str, id: &str) -> Result<
         || value.pointer("/release/releasePlan").is_some()
         || value.pointer("/variables/release").and_then(serde_json::Value::as_bool) == Some(true);
     let delivery = (!is_release).then(|| serde_json::json!({"route": name, "approval": value}));
-    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote_name.into()), upstream_ref: Some(upstream_ref), local_only: None, delivery })
+    Ok(ArchitectureApproval { reviewed_sha, review_verdict, skip_maintenance, remote_name: Some(remote_name.into()), upstream_ref: Some(upstream_ref), local_only: None, delivery })
 }
 
 pub fn architecture_target(repository: &Path, name: &str, id: &str) -> Result<ArchitectureApproval, String> {
@@ -208,7 +385,7 @@ fn architecture_target_at(repository: &Path, area: &str, name: &str, id: &str) -
     let value = architecture_payload(&file(repository, area, name, id)?)?;
     let reviewed_sha = checked_reviewed_sha(&value)?;
     if value["localOnly"] == true {
-        return Ok(ArchitectureApproval { reviewed_sha, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
+        return Ok(ArchitectureApproval { reviewed_sha, review_verdict: None, skip_maintenance: None, remote_name: None, upstream_ref: None, local_only: Some(true), delivery: None });
     }
     let remote = value["remoteName"].as_str().filter(|remote| valid_architecture_remote(remote))
         .ok_or("Architecture handoff has no verified remote")?;
@@ -220,7 +397,34 @@ fn architecture_target_at(repository: &Path, area: &str, name: &str, id: &str) -
             if original.get("reviewRun").is_none() { original["reviewRun"] = serde_json::json!(id); }
         }
     }
-    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None, delivery })
+    if let Some(staged) = delivery.as_ref().filter(|_| name != "architecture-reviewed") {
+        let original_run = staged.pointer("/approval/reviewRun").and_then(serde_json::Value::as_str)
+            .filter(|run| valid_id(run)).ok_or("Missing original staged Review run.")?;
+        let mut original = retained_delivery_payload(repository, "architecture-reviewed", original_run)?;
+        if let Some(approval) = original.pointer_mut("/delivery/approval") {
+            if approval.get("reviewRun").is_none() {
+                approval["reviewRun"] = serde_json::json!(original_run);
+            }
+        }
+        if original.get("delivery") != Some(staged)
+            || original["remoteName"] != remote || original["upstreamRef"] != reference {
+            return Err("Architecture child changed the original staged approval.".into());
+        }
+        let change = serde_json::to_value(crate::architecture_commit::inspect(repository, &reviewed_sha, false)?)
+            .map_err(|error| error.to_string())?;
+        if change["parentSha"] != staged["approval"]["reviewedSha"] {
+            return Err("Architecture child does not descend directly from the reviewed implementation.".into());
+        }
+        if name == "architecture-repair" {
+            let refs = Command::new("git").current_dir(repository)
+                .args(["for-each-ref", "--format=%(refname)", "--contains", &reviewed_sha, "refs/remotes", "refs/tags"])
+                .output().map_err(|error| error.to_string())?;
+            if !refs.status.success() || !refs.stdout.is_empty() {
+                return Err("Rejected architecture child is already referenced remotely or publication cannot be checked.".into());
+            }
+        }
+    }
+    Ok(ArchitectureApproval { reviewed_sha, review_verdict: None, skip_maintenance: None, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None, delivery })
 }
 
 /// Return a delivered base for an architecture approval. Only the exact
@@ -261,10 +465,6 @@ fn architecture_payload(path: &Path) -> Result<serde_json::Value, String> {
     }
     serde_json::from_slice(&fs::read(path).map_err(|error| error.to_string())?)
         .map_err(|error| error.to_string())
-}
-
-fn reviewed_revision(path: &Path) -> Result<String, String> {
-    checked_reviewed_sha(&architecture_payload(path)?)
 }
 
 fn checked_reviewed_sha(value: &serde_json::Value) -> Result<String, String> {
@@ -324,12 +524,45 @@ fn validate_release_plan(repository: &Path, name: &str, source: &Path) -> Result
     }
     Err("The original Release handoff is unavailable. Cannot verify this approval.".into())
 }
+pub fn validate_review_checkpoint(
+    repository: &Path,
+    name: &str,
+    id: &str,
+    expected_sha: &str,
+) -> Result<(), String> {
+    if !matches!(
+        name,
+        "publish" | "integrate" | "architecture-local-approved" | "revise"
+    ) {
+        return Ok(());
+    }
+    let path = file(repository, "outgoing", name, id)?;
+    if !path.exists() {
+        return Ok(());
+    }
+    if let Ok(payload) = architecture_payload(&path) {
+        if let Some(verdict) = review_verdict(&payload, name, id)? {
+            if verdict.reviewed_sha != expected_sha {
+                return Err("Review verdict does not match the triggering checkpoint.".into());
+            }
+        }
+    }
+    Ok(())
+}
+
 pub fn publish(repository:&Path,name:&str,run_id:&str)->Result<bool,String>{
     let source=file(repository,"outgoing",name,run_id)?;
     if !source.exists(){return Ok(false);}
     if !source.symlink_metadata().map_err(|error|error.to_string())?.file_type().is_file(){return Err("Handoff payload must be a regular file.".into());}
     if source.metadata().map_err(|error|error.to_string())?.len()>2_000_000{let _=fs::remove_file(&source);return Err("Handoff payload exceeds 2 MB.".into());}
     validate_release_plan(repository, name, &source)?;
+    if matches!(name, "publish" | "integrate" | "architecture-local-approved" | "revise") {
+        if let Ok(payload) = architecture_payload(&source) {
+            if review_verdict(&payload, name, run_id)?.is_some() {
+                validate_review_routes(repository, name, run_id)?;
+            }
+        }
+    }
     let destination=file(repository,"pending",name,run_id)?;
     if destination.exists(){return Err("Handoff emission already exists.".into());}
     fs::rename(source,destination).map_err(|error|error.to_string())?;
@@ -592,6 +825,75 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
     }
 
     #[test]
+    fn selective_review_verdict_routes_only_ordinary_fast_forwards() {
+        let dir = tempfile::tempdir().unwrap();
+        let repo = dir.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git").current_dir(repo).args(args).output().unwrap();
+            assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.email", "test@example.com"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["commit", "--allow-empty", "-qm", "base"]);
+        let base = git(&["rev-parse", "HEAD"]);
+        git(&["commit", "--allow-empty", "-qm", "routine implementation"]);
+        let sha = git(&["rev-parse", "HEAD"]);
+        let mut approval = serde_json::json!({
+            "reviewedSha": sha, "sourceBranch": "wip", "upstreamSha": base, "reviewRun": "run",
+            "reviewVerdict": {"schema":1,"reviewedSha":sha,"disposition":"approved",
+                "approval":{"runId":"run","route":"publish"},"architecture":"none","justification":"Routine test change."}
+        });
+        let route = |value: &serde_json::Value| {
+            let verdict = review_verdict(value, "publish", "run").unwrap();
+            selective_bypass(repo, "publish", value, verdict.as_ref())
+        };
+        assert!(route(&approval));
+        for disposition in ["needed", "uncertain"] {
+            approval["reviewVerdict"]["architecture"] = serde_json::json!(disposition);
+            assert!(!route(&approval));
+        }
+        approval["reviewVerdict"]["architecture"] = serde_json::json!("none");
+        let mut legacy = approval.clone();
+        legacy.as_object_mut().unwrap().remove("reviewVerdict");
+        assert!(!route(&legacy));
+        let mut incomplete = approval.clone();
+        incomplete["reviewVerdict"].as_object_mut().unwrap().remove("architecture");
+        assert!(!route(&incomplete));
+        let mut release = approval.clone();
+        release["variables"] = serde_json::json!({"release":true});
+        assert!(!route(&release));
+        let mut divergent = approval.clone();
+        divergent["upstreamSha"] = serde_json::json!("a".repeat(40));
+        assert!(!route(&divergent));
+        let mut revision = approval.clone();
+        revision["authorizationType"] = serde_json::json!("reviewedRevision");
+        assert!(!route(&revision));
+        let mut malformed = approval.clone();
+        malformed["reviewVerdict"]["approval"]["runId"] = serde_json::json!("other");
+        assert!(review_verdict(&malformed, "publish", "run").is_err());
+        write_payload(repo, "publish", "run", &malformed.to_string()).unwrap();
+        assert!(publish(repo, "publish", "run").is_err());
+        assert!(!has_pending(repo, "publish").unwrap());
+        malformed["reviewVerdict"] = serde_json::Value::Null;
+        assert!(review_verdict(&malformed, "publish", "run").is_err());
+        assert!(review_verdict(&approval, "publish", "different").is_err());
+        let mut revise = serde_json::json!({"reviewedSha":sha,"reviewVerdict":{
+            "schema":1,"reviewedSha":sha,"disposition":"revise","architecture":"uncertain",
+            "justification":"Implementation defect obscures the consequences.","findings":"Fix defect."
+        }});
+        assert!(review_verdict(&revise, "revise", "revision").is_ok());
+        write_payload(repo, "revise", "revision", &revise.to_string()).unwrap();
+        assert!(validate_review_checkpoint(repo, "revise", "revision", &sha).is_ok());
+        assert!(validate_review_checkpoint(repo, "revise", "revision", &"b".repeat(40)).is_err());
+        revise["reviewVerdict"]["findings"] = serde_json::json!("");
+        assert!(review_verdict(&revise, "revise", "revision").is_err());
+        approval["reviewVerdict"]["reviewedSha"] = serde_json::json!("b".repeat(40));
+        assert!(review_verdict(&approval, "publish", "run").is_err());
+    }
+
+    #[test]
     fn architecture_delivery_requires_the_exact_approved_destination() {
         let root = tempfile::tempdir().unwrap();
         let repo = root.path();
@@ -622,6 +924,7 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         });
         write_payload(repo, "publish", "staged", &source.to_string()).unwrap();
         assert!(stage_architecture_approval(repo, "publish", "staged", &reviewed).unwrap());
+        assert!(stage_architecture_approval(repo, "publish", "staged", &reviewed).unwrap());
         assert!(!has_pending(repo, "publish").unwrap());
         assert!(outgoing_architecture_approval(repo, "publish", "staged").unwrap().is_none());
         assert_eq!(architecture_delivery_base(repo, "staged", false).unwrap(), Some(reviewed.clone()));
@@ -629,7 +932,20 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         let claimed = architecture_target(repo, "architecture-reviewed", "staged").unwrap();
         let mut expected = source;
         expected["reviewRun"] = serde_json::json!("staged");
-        assert_eq!(claimed.delivery.unwrap()["approval"], expected);
+        let original_delivery = claimed.delivery.unwrap();
+        assert_eq!(original_delivery["approval"], expected);
+        let candidate = serde_json::json!({"reviewedSha":tip,"remoteName":"origin",
+            "upstreamRef":"refs/heads/wip","delivery":original_delivery});
+        write_payload(repo, "architecture-check", "child", &candidate.to_string()).unwrap();
+        assert!(publish(repo, "architecture-check", "child").unwrap());
+        claim_selected(repo, "architecture-check", "child", &[]).unwrap();
+        assert!(architecture_target(repo, "architecture-check", "child").is_ok());
+        let mut changed = candidate;
+        changed["delivery"]["approval"]["upstreamRef"] = serde_json::json!("refs/heads/main");
+        write_payload(repo, "architecture-repair", "forged", &changed.to_string()).unwrap();
+        assert!(publish(repo, "architecture-repair", "forged").unwrap());
+        claim_selected(repo, "architecture-repair", "forged", &[]).unwrap();
+        assert!(architecture_revision(repo, "architecture-repair", "forged").is_err());
 
         git(&["update-ref", "refs/remotes/origin/main", &tip]);
         assert_eq!(architecture_delivery_base(repo, "approval", false).unwrap(), None);

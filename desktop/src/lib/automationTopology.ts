@@ -129,8 +129,10 @@ export function deriveAutomationTopology(
     if (eligibility === 'ineligible' || !inTopologyProject(job, project)) continue;
     const entrySets = externalConditionSets(job);
     const stagedReview = stagedArchitecture && architectureReviewEnabled(job, project.id);
-    const handoffOutputs = outgoingHandoffs(job, project.id).filter(output =>
-      !stagedReview || !isArchitectureApprovalOutput(output.name));
+    const handoffOutputs = outgoingHandoffs(job, project.id)
+      .filter(output => !stagedReview || output.name !== 'architecture-local-approved')
+      .map(output => stagedReview && isArchitectureApprovalOutput(output.name)
+        ? {...output, conditional:true} : output);
     const node: TopologyNode = { id: job.id, title: job.title,
       automationType: job.gitAction==='deliver'?'delivery':job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'script':'agent', enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,

@@ -31,7 +31,7 @@ function edgeContext(edge: TopologyEdge) {
   const branch = filters.commitBranch && (filters.commitBranch !== '*' || filters.commitAllExcept) ?
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
   const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
-  const approval = output.kind==='handoff' && output.generated==='reviewed' ? ' · Approval of a commit outside architecture-only paths' : '';
+  const approval = output.kind==='handoff' && output.generated==='reviewed' ? ' · Approved change requiring assessment (including legacy verdicts)' : '';
   const producer = edge.trigger === 'commit' && filters.architectureProducerId ?
     ` · producer ${filters.architectureProducerId} · changed paths and Git checks unknown` : '';
   const uncertainty = edge.trigger === 'feedback' ?

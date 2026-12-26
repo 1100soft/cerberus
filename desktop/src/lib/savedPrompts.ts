@@ -30,7 +30,7 @@ import { addAutomationNotice, currentAutomationNotices } from './automationNotif
 import type { Provider } from './conversationCache';
 import { getAgentChat, currentAgentChats, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat } from './agentChats';
 import { automationConfigurationRevision, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
-import {architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
+import {blockedReviewVerdict, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { resolveAutomationRunAccount } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
 import { repositoryHistoryWorking } from './conversationCache';
@@ -693,8 +693,15 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           log.architectureTarget=await architectureCommitTarget(repositoryId,eventSha,job.architectureProducerId);
         }
         if(job.architectureRole){
+          if(eventSha)log.commitSha=eventSha;
           if(!log.architectureTarget)throw Error('Could not recover the verified destination from the originating review.');
-          if(architectureApproval?.delivery)log.architectureStaged=true;
+          if(architectureApproval?.delivery){
+            log.architectureStaged=true;
+            if(job.architectureRole==='repair'&&incoming?.name==='architecture-repair'&&eventSha){
+              const rejected=await api.inspectAutomationCommit(repositoryId,eventSha);
+              verifyArchitectureChild(rejected,architectureApproval.delivery.approval.reviewedSha,job.architecturePaths);
+            }
+          }
           // Commit monitoring can observe a new commit before this agent finishes.
           await checkpointAutomationLog(log);
         }
@@ -747,6 +754,12 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             await api.git(repositoryId,job.gitAction,args);
             result=`Git ${job.gitAction} completed.`;
           }
+        }else if(job.architectureRole==='review'&&architectureApproval?.delivery&&reviewInput?.mechanicalReview&&eventSha){
+          const delivery=architectureApproval.delivery;
+          verifyArchitectureChild(reviewInput,delivery.approval.reviewedSha,job.architecturePaths);
+          incomingStarted=true;
+          response=result=reviewInput.mechanicalReview;
+          await emitArchitectureHandoff(delivery.route,architectureDeliveryOutput(delivery,eventSha,{runId,paths:reviewInput.paths}));
         }else if(appContext){
           if(!appContext.performAgent)throw Error('App agent execution is unavailable.');
           response=result=await appContext.performAgent();
@@ -891,13 +904,18 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
                 validation:verdict.findings||'Architecture-only update passed critical review.'});
             }
           }else if(reportedAutomationBlock(result)){
+            if(architectureReviewEnabled(job,repositoryId))log.reviewVerdict=blockedReviewVerdict(result,eventSha);
             throw new Error(result);
           }else if(architectureApproval?.delivery&&(job.architectureRole==='maintain'||job.architectureRole==='repair')){
             const delivery=architectureApproval.delivery;
             const checkout=getAgentChat(agentChatId!)?.automationContext;
             if(!checkout)throw Error('The architecture checkout is unavailable.');
             const head=await api.architectureCheckoutHead(repositoryId,checkout.runId);
+            if(job.architectureRole==='repair'&&head===eventSha){
+              throw Error('Repair left the exact rejected architecture child unchanged.');
+            }
             if(head===delivery.approval.reviewedSha){
+              log.architectureNoChange=true;
               await emitArchitectureHandoff(delivery.route,architectureDeliveryOutput(delivery,head));
             }else{
               const change=await api.inspectAutomationCommit(repositoryId,head);
@@ -927,7 +945,9 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             if(eventSha&&eventSha!==approval.reviewedSha)throw Error('Approval must record the exact reviewed SHA.');
             const change=await api.inspectAutomationCommit(repositoryId,approval.reviewedSha);
             const stagedReview=hasStagedArchitectureReview(jobs,rule=>scopedTo(rule,repositoryId));
-            if(!architectureOnly(change.paths,job.architecturePaths)&&(approval.localOnly||approval.delivery&&stagedReview)){
+            if(approval.reviewVerdict)log.reviewVerdict=approval.reviewVerdict;
+            if(approval.skipMaintenance&&stagedReview)log.architectureMaintenanceBypassed=true;
+            if(!approval.skipMaintenance&&!architectureOnly(change.paths,job.architecturePaths)&&(approval.localOnly||approval.delivery&&stagedReview)){
               if(approval.delivery&&stagedReview){
                 deferred.add(name);
                 if(await api.stageArchitectureApproval(repositoryId,name,runId,approval.reviewedSha)){
@@ -945,7 +965,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         if((job.gitAction==='deliver'&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
-          if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name])){
+          if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name],architectEnabled?eventSha:undefined)){
             log.emittedHandoffs!.push(name);
             if(!completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
           }

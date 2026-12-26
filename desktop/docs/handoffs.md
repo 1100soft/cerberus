@@ -66,3 +66,42 @@ expiry independently of cleanup, and expired handoffs no longer offer retry
 actions when the list refreshes. Request a new handoff from the upstream agent
 if the old payload has expired. Increasing retention cannot recover payloads
 that have already been deleted.
+
+### Selective architecture verdict
+
+Review can add `reviewVerdict` to an existing publish, integrate,
+architecture-local-approved or revise JSON handoff. Schema 1 requires the same
+exact reviewedSha as the handoff, disposition approved or revise matching the
+route, and a matching approval reference (runId and route) for delivery.
+Revision findings must be nonempty. The architecture field accepts none,
+needed or uncertain and requires a nonempty justification. Missing verdicts or
+architecture fields retain the legacy maintenance route. Invalid present
+verdicts fail intake. A blocked verdict belongs in the Review response with
+findings and does not emit an approval.
+
+The native delivery contract independently verifies authorization, destination,
+ancestry and release continuation. The bypass applies to ordinary publish
+approvals with observed ancestor evidence; integration, first publication,
+release and locally approved work retain existing routes. The Review log stores
+the architecture verdict and the Architect log records no-change maintenance.
+Use completed logs for rollout counts and sample bypassed approvals against
+their exact reviewed diffs.
+
+Projects can explicitly allow narrowly mechanical architecture review by
+committing `.cerberus/architecture-routine.json` before the architecture child.
+The policy is read from the approved parent snapshot, for example
+`{"schema":1,"checks":"git-diff-and-final-newline","paths":["docs/notes.md"]}`.
+This authorizes Git diff validation and exact final-newline-only normalization
+of the listed routine Markdown paths as the applicable checks. Files with
+potential links or markup, project instructions, architecture-named files,
+mode changes and other content changes require semantic review. The policy
+must only list routine documents for which those checks suffice. The usual
+staged-parent, eligible-path and completed-producer checks still apply.
+
+For a rollout comparison, count completed Review logs by
+`reviewVerdict.architecture` (include missing separately), and
+`architectureMaintenanceBypassed: true` for actual bypasses. Count
+`architectureNoChange: true` among completed staged maintenance runs.
+Retain exact SHA, run ID, justification and destination evidence when sampling
+bypassed approvals. Compare like-for-like ordinary fast-forward inputs and
+capture model invocation counts, including maintenance and critical review.

@@ -198,7 +198,9 @@ the edited role in a fresh conversation.
 The following workflow fields are available in the JSON editor:
 
 - `architectureReview: true` on Review emits `architecture-reviewed` after
-  a successful run emits `publish` or `integrate` for a known commit. Add
+  a successful run emits `publish` or `integrate` for a known commit requiring
+  architecture assessment. A validated ordinary fast-forward verdict with
+  architecture none allows direct publication. Add
   optional `architecturePaths` with exact repository-relative paths. Cerberus skips
   the additional handoff when the commit touches only those files.
 - Use a handoff condition with `handoffName: "architecture-reviewed"` for
@@ -362,3 +364,14 @@ state, confirm all related replay inputs are ineligible, and keep a durable
 effect identity/tombstone sufficient to reject replay of a restored
 definition. Retention age by itself is insufficient. No receipt pruning is
 performed in this batch.
+
+### Selective architecture approval
+
+The existing `architectureReview` and `architectureProjectIds` workflow settings
+enable selective architecture assessment. The versioned Review verdict travels in
+the approval handoff payload, so schema-4 definition exports, CLI proposals and
+existing definitions use the same settings. Configure the conditional publish,
+integrate, revise and (if needed) architecture-local-approved outputs using the
+Review template. The topology includes conditional direct delivery and generated
+architecture-reviewed connections. See [handoffs](handoffs.md) for the verdict
+and opt-in routine-document policy.

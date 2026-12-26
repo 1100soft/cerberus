@@ -3,7 +3,31 @@ export type ArchitectureDelivery = {
   route:'publish'|'integrate';
   approval:Record<string,unknown> & {reviewedSha:string};
 };
-export type ArchitectureApproval = ArchitectureTarget & {reviewedSha:string;delivery?:ArchitectureDelivery};
+export type ReviewVerdict = {
+  schema:1; reviewedSha:string; disposition:'approved'|'revise'|'blocked';
+  architecture?:'none'|'needed'|'uncertain'; justification?:string;
+  approval?:{runId:string;route:'publish'|'integrate'}; findings?:string;
+};
+export type ArchitectureApproval = ArchitectureTarget & {reviewedSha:string;delivery?:ArchitectureDelivery;reviewVerdict?:ReviewVerdict;skipMaintenance?:boolean};
+
+/** A blocked Review has no handoff, so its verdict lives in the run log. */
+export function blockedReviewVerdict(response:string,expectedSha?:string):ReviewVerdict|undefined {
+  for(const line of response.split(/\r?\n/)){
+    let value:unknown;
+    try{value=JSON.parse(line);}catch{continue;}
+    if(!value||typeof value!=='object'||!('reviewVerdict' in value))continue;
+    const verdict=value.reviewVerdict as ReviewVerdict;
+    if(!verdict||verdict.schema!==1||verdict.disposition!=='blocked'||
+      !/^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(verdict.reviewedSha)||
+      expectedSha&&verdict.reviewedSha!==expectedSha||
+      typeof verdict.findings!=='string'||!verdict.findings.trim()||
+      verdict.architecture!==undefined&&(!['none','needed','uncertain'].includes(verdict.architecture)||
+        typeof verdict.justification!=='string'||!verdict.justification.trim())){
+      throw Error('Blocked Review verdict is malformed or refers to a different checkpoint.');
+    }
+    return verdict;
+  }
+}
 
 export function architectureDeliveryOutput(delivery:ArchitectureDelivery, sha:string, review?:{runId:string;paths:string[]}) {
   return {...delivery.approval, deliverySha:sha,

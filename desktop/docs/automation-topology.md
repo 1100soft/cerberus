@@ -112,8 +112,10 @@ Show one arrow for each output reaching a destination.
 The generated `architecture-reviewed` handoff is one output regardless
 of which approval produced it.
 
-For ordinary approved work, Review holds the chosen Publish or Integrate
-approval and sends it to Architect. A clean checkout still at the approved
+For eligible ordinary fast-forward publication, a validated schema-1 Review
+verdict with architecture disposition none allows direct native delivery.
+Needed, uncertain, missing or legacy dispositions retain the existing
+Architect route for staged approvals. A clean checkout still at the approved
 implementation releases the original approval immediately. A documentation
 update must be one architecture-only commit directly on the approved
 implementation. Cerberus checks the Git diff, sends the commit to Architect
@@ -121,7 +123,7 @@ review, and routes required fixes back to Architect repair. The approved
 candidate goes to the original delivery route and destination. Local-only,
 legacy approvals already in flight, and release contracts keep their existing
 semantics. If a staged architecture step is disabled or absent, ordinary
-approvals deliver directly. The project graph shows the ordinary Review routes through Architect and Revise while the staged workflow is active. The direct exact-SHA release route is a runtime exception. A delivery agent that cannot proceed reports
+approvals deliver directly. The project graph shows conditional direct delivery alongside Architect and Revise while the staged workflow is active. Release approval retains its existing exact-SHA route. A delivery agent that cannot proceed reports
 `CERBERUS_DISPOSITION: BLOCKED` as a standalone line so the run enters recovery.
 
 Click a graph node to open its editor. Clicking an edge near its source opens

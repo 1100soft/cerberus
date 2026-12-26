@@ -31,3 +31,7 @@ checkout clean so Cerberus can verify the exact candidate and route it for
 architecture review. When repairing that candidate, amend only the rejected
 documentation commit and keep the original implementation parent. Leave push
 and integration to the delivery automation.
+
+Review's architecture verdict and justification are context for this task.
+Confirm the actual architectural consequences against the approved snapshot.
+If the decision is already documented, leave HEAD unchanged and report no change.

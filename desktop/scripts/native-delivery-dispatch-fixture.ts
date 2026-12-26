@@ -15,7 +15,7 @@ async function wait(test:()=>unknown,message:string){
 
 async function fixture(){
   for(const job of savedPrompts())removePrompt(job.id);
-  const repo='project', branch='development', reviewed='a'.repeat(40), child='b'.repeat(40);
+  const repo='project', branch='development', reviewed='a'.repeat(40), child='b'.repeat(40), repaired='d'.repeat(40);
   const identity={id:'fixture-account',label:'Fixture',providerUsername:'fixture',connected:true};
   api.repositories=async()=>[{id:repo,displayName:'Fixture project',localPresent:true,localPath:'/fixture',identity}] as any;
   api.identities=async()=>[identity] as any;
@@ -63,6 +63,7 @@ async function fixture(){
   removePrompt(legacyInvalid.id);
 
   let modelCalls=0,nativeCalls=0,releaseCalls=0,fallbackCalls=0,stage=false,scenario='ordinary',failOnce=false;
+  let repairCalls=0;
   let finalCheckpoint:()=>void=()=>{};
   let waitingCheckpoint=false,holdCheckpoint=true;
   const originalWrite=api.writeAutomationLog;
@@ -78,18 +79,20 @@ async function fixture(){
     if(prompt.includes('Fixture Review')){
       const approval:Payload={schema:1,sourceBranch:branch,reviewedSha:reviewed,remoteName:'origin',remoteUrl:'fixture',upstreamRef:'refs/heads/development',upstreamSha:'c'.repeat(40)};
       if(scenario!=='legacy')approval.reviewRun=runId;
+      if(['selective','needed','uncertain','no-change','mechanical','repair'].includes(scenario))approval.reviewVerdict={schema:1,reviewedSha:reviewed,disposition:'approved',approval:{runId,route:'publish'},architecture:scenario==='selective'?'none':scenario==='uncertain'?'uncertain':'needed',justification:'Fixture architectural assessment'};
       if(scenario==='release'){approval.variables={release:true};approval.releasePlan={schema:1,requestRun:'request'};}
       outbox.set('publish/'+runId,approval);
       return {text:'Approved',sessionId:'review-'+runId};
     }
-    if(prompt.includes('Fixture Architecture Review'))return {text:JSON.stringify({disposition:'approved',findings:'Approved'}),sessionId:'arch-review-'+runId};
+    if(prompt.includes('Fixture Architecture Review'))return {text:JSON.stringify({disposition:scenario==='repair'&&repairCalls===0?'repair':'approved',findings:'Fixture semantic review'}),sessionId:'arch-review-'+runId};
+    if(prompt.includes('Fixture Repair'))repairCalls++;
     if(prompt.includes('Fixture Fallback'))fallbackCalls++;
     return {text:'Completed',sessionId:'fixture-'+runId};
   };
-  api.inspectAutomationCommit=async(_repo,sha)=>sha===child?{paths:['AGENTS.md'],parentSha:reviewed,diagnostics:'',diff:'+ doc'}:{paths:['src/main.ts'],diagnostics:''} as any;
+  api.inspectAutomationCommit=async(_repo,sha)=>(sha===child||sha===repaired)?{paths:scenario==='mechanical'?['docs/notes.md']:['AGENTS.md'],parentSha:reviewed,diagnostics:'',diff:'+ doc',mechanicalReview:scenario==='mechanical'?'Verified fixture policy':undefined}:{paths:['src/main.ts'],diagnostics:''} as any;
   api.architectureApprovalRevision=async(_repo,name,id)=>{
     const approval=outbox.get(name+'/'+id);
-    return stage&&approval?{...approval,delivery:{route:'publish',approval}} as any:null;
+    return stage&&approval?{...approval,skipMaintenance:scenario==='selective',delivery:{route:'publish',approval}} as any:null;
   };
   api.stageArchitectureApproval=async(_repo,name,id)=>{
     const approval=outbox.get(name+'/'+id)!;
@@ -99,7 +102,8 @@ async function fixture(){
   };
   api.architectureDeliveryBase=async()=>reviewed;
   api.architectureHandoffTarget=async(_repo,name,id)=>lookup(name,id)!.payload as any;
-  api.architectureCheckoutHead=async()=>child;
+  api.architectureCheckoutHead=async()=>scenario==='no-change'?reviewed:scenario==='repair'&&repairCalls?repaired:child;
+  api.architectureHandoffRevision=async(_repo,name,id)=>lookup(name,id)!.payload.reviewedSha;
   api.runAutomationShell=async()=>{releaseCalls++;return {result:'Released',stdout:'',stderr:''};};
   api.deliverAutomationApproval=async(_repo,route,id,runId,outputs)=>{
     nativeCalls++;
@@ -111,7 +115,8 @@ async function fixture(){
     const emitted:string[]=[];
     if(scenario==='fallback'){disposition='fallback';emitted.push('delivery-fallback');add('delivery-fallback',id,{...approval,variables:{nativePublish:true},nativeDelivery:{schema:1,route:'publish'}});}
     if(scenario==='release'){emitted.push('release-ready');add('release-ready',id,{...approval,variables:{release:true,releaseReady:true},publishedSha:reviewed,publishRun:runId});}
-    if(stage)assert(approval.deliverySha===child&&approval.architectureReviewRun,'Staged architecture child lost exact approval');
+    if(stage&&scenario==='no-change')assert(approval.deliverySha===reviewed&&!approval.architectureReviewRun,'No-change altered implementation approval');
+    else if(stage&&scenario!=='selective')assert(approval.deliverySha===(scenario==='repair'?repaired:child)&&approval.architectureReviewRun,'Staged architecture child lost exact approval');
     return {schema:1,disposition,approval,approvalRun:approval.reviewRun||id,emissionId:id,observedTip:null,verifiedTip:reviewed,explanation:'',emitted};
   };
   const dispatch=async()=>{await checkSavedPromptSchedule();};
@@ -170,6 +175,19 @@ async function fixture(){
   await settled(()=>nativeCalls===7,'Staged architecture child did not dispatch');
   assert(modelCalls===9,'Staged path duplicated the delivery agent');
 
-  (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, durable checkpoint delay, legacy, fallback, retry, release-ready; no delivery model calls',nativeCalls,modelCalls};
+  scenario='selective';
+  await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>nativeCalls===8,'Selective direct delivery did not finish');
+  assert(modelCalls===10,'Selective approval invoked Architect');
+
+  for(const [next,expectedModels] of [['needed',3],['uncertain',3],['no-change',2],['mechanical',2],['repair',5]] as const){
+    scenario=next;
+    const previousNative=nativeCalls,previousModels=modelCalls;
+    await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+    await settled(()=>nativeCalls===previousNative+1,next+' approval did not finish');
+    assert(modelCalls===previousModels+expectedModels,next+' invoked an unexpected number of models');
+  }
+
+  (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, selective bypass, needed/uncertain, no-change, mechanical review, repair, durable checkpoint delay, legacy, fallback, retry and release-ready; no delivery model calls',nativeCalls,modelCalls};
 }
 fixture().catch(error=>(window as any).__savedPromptCheck={passed:false,error:String(error)});
