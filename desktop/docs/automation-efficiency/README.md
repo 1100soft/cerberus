@@ -49,9 +49,10 @@ Do not pin speculative model IDs or infer entitlement from a model catalog.
 
 ## Current checkpoint
 
-Batch 1 implementation delivered at 85f446e. See the [coordinator review and
-follow-up assignment](01-delivery-review.md) before integrating or activating
-native delivery. Batch 2a depends on the accepted delivery checkpoint.
+Batch 1 follow-up delivered at 04899e7 and accepted as the development base
+for Batch 2a. See the [coordinator review and integration gate](01-delivery-review.md).
+Five existing Vite fixtures remain to be verified before live activation;
+isolated Batch 2a development may proceed now.
 
 ## Common assignment instructions
 

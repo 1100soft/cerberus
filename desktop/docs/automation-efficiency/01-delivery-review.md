@@ -86,3 +86,42 @@ Batch 2a may begin read-only design and fixture preparation on the Batch 1
 checkpoint now. Land its implementation on the accepted follow-up base.
 No changes to live workflows, hosted remotes or running app are authorized
 by this review itself.
+
+
+## Follow-up checkpoint review — 04899e7
+
+The follow-up implementation fbaad83 and updated handoff 04899e7 satisfy the
+specific functional follow-up requests: mandatory fallback validation and
+repair, completed-producer eligibility in selection/manual/native execution,
+receipt-backed continuation, fallback templates and nested common-directory
+locking. The branch is clean and its full diff from 954ddf6 passes diff --check.
+
+Coordinator independently reran these checks against the follow-up checkout:
+- check-automation-config.mjs — passed;
+- check-run-relationships.mjs — passed;
+- check-native-delivery-dispatch.py — passed in isolated bundled WebKit,
+  including ordinary and staged Review, slow producer, legacy, fallback,
+  retry, release-ready, and zero delivery model calls on ordinary success;
+- check-native-delivery-ui.py — passed against the isolated production assets,
+  including mandatory fallback, repair and 100/140/150% zoom.
+
+Temporary dependency link and static fixture servers were removed. The
+implementation agent reports successful native check/test (283 library tests
+passed, 6 ignored; 4 integration tests passed; 18 focused delivery tests),
+production build, release and additional tests in its updated handoff.
+Coordinator has not rerun the Rust suite or production build.
+
+Accept this as the **development base for Batch 2a**. The five legacy Vite
+fixtures are still a final integration/activation gate: port 3000 is serving
+the existing user Tauri session and a second standalone development server
+would violate desktop engineering rules. Do not delay dependent isolated
+implementation for this environmental constraint. Run those checks against
+the integrated candidate before live activation, preferably alongside the
+Batch 2a integration tests when the existing development session is available
+for coordinated validation. No production configuration migration yet.
+
+Batch 2a implementation agent: branch from 04899e7, retain native delivery
+schema-4 and completed producer evidence, and extend the minimal Review
+verdict and selective architecture routing as described in
+02a-selective-architecture.md. Do not alter native receipt semantics without
+coordinating with Batch 1. Keep current fallback routes for unknown verdicts.
