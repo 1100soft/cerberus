@@ -102,6 +102,17 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
       drafts.delete(draftKey); setDraft(''); onSelect(!startNew && conversationKey && historyResumeTarget(conversationKey) ? conversationKey : `app:${id}`);
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }
+  async function resumeArchitect(){
+    if(!architect||!chat?.session||!profile||switchingSession||!resumeStatus?.available||architectBusy||active||sending)return;
+    setSending(true);setError('');
+    try{
+      const id=await sendAgentMessage(repositoryId,chat.profile,
+        'Continue the interrupted Architect turn in this session. Check the previous instructions and completed work before acting. Avoid repeating completed effects.',
+        chat.mode||mode,chat.id,[],chat.session,false,false,chat.model,conversationName,chat.reasoningEffort,
+        undefined,chat.architectTurn?.runId,chat.initialInstruction,false,!!chat.externalAutomation,true);
+      onSelect(`app:${id}`);
+    }catch(error){setError(String(error));}finally{setSending(false);}
+  }
   const activeProvider = profile?.provider || provider;
   return <ConversationComposer provider={activeProvider} onSend={()=>void send()} actions={<>
       {architect && architectAccounts.length>0 && <ConversationAccountPicker label="Architect provider and account" value={profile?accountValue(profile):chat?accountValue(chat.profile):''} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={[...(!profile&&chat?[{value:accountValue(chat.profile),label:`${chat.profile.label} · unavailable`}]:[]),...architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))]}/>}
@@ -124,6 +135,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     {switchingSession && <small role="status">The selected agent will receive the conversation history. It won’t have access to the previous model’s internal reasoning.</small>}
     {continuing && profile && !switchingSession && <small role="status">{!resumeStatus ? 'Checking whether this conversation can continue…' : resumeStatus.available ? 'Continuing the existing conversation.' : `New chat required: ${resumeStatus.reason}`}</small>}
     {needsNew && <small>{contextReady ? '“Start new chat” copies the loaded messages. The original conversation is kept.' : 'Stored messages could not be loaded. “Start new chat” sends only the new prompt and keeps the original conversation.'}</small>}
+    {architect&&chat?.architectTurn?.state==='interrupted'&&resumeStatus?.available&&!switchingSession&&<button type="button" disabled={architectBusy||!!active||sending} onClick={()=>void resumeArchitect()}>Resume interrupted turn</button>}
     {chat?.retryable && (!needsNew || architect && !target) && !switchingSession && !active && profile && <button type="button" disabled={sending} onClick={async () => { setSending(true); setError(''); try { await retryConversationAction(chat.id); } catch(e) { setError(String(e)); } finally { setSending(false); } }}>Retry last message</button>}
     {chat && !active && resumeStatus?.available && chat.status !== 'Completed' && <button type="button" disabled={!draft.trim() || sending} onClick={() => { void send(true); }}>Start new chat instead</button>}
     {chat?.status.includes('no credits remaining') && <button type="button" onClick={() => api.openExternalUrl('https://platform.openai.com/settings/organization/billing/').catch(e => setError(String(e)))}>Open API billing</button>}
