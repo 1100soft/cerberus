@@ -112,3 +112,116 @@ agent fallback. The validation used local remotes and fake CI evidence,
 and did not execute a hosted production push or paid model invocation.
 Measure the ordinary one-model-call path after Batch 2a selective
 architecture routing is integrated and definitions are safely migrated.
+
+## Coordinator review follow-up
+
+Follow-up implementation commit
+`fbaad833d971efbc04185466d3b6ca5027db5e95`, in the same implementation
+branch and isolated worktree.
+
+### Resolved findings
+
+- Delivery requires the conditional `(delivery-fallback)` output. Selecting
+  Delivery supplies it in the editor. Validation rejects missing/invalid
+  outputs in workflow proposals, including unchanged incomplete legacy
+  definitions. Existing saved definitions are preserved, remain enabled,
+  and show a repair message; manual and scheduled dispatch are refused
+  until repaired. The native workflow mirror reports repair warnings and
+  the native execution owner independently validates outputs before effects.
+  Release-capable migration rules require scoped release-ready subscribers
+  with both required flags, enabled when the producer is enabled.
+- There is a durable producer gate before background selection, manual
+  claiming, and native execution. A candidate is eligible only when its
+  completed producer checkpoint records that emission. Forwarded Review,
+  architecture and release dependencies must also be completed. Slow or
+  interrupted checkpoints leave handoffs pending/retained. Failed and
+  missing producers cannot authorize effects. Protected handoff wakeups
+  follow the completed log checkpoint, and background scans use the same
+  gate. The previous five-second native polling loop was removed.
+- Native fallback and release-ready dispatch additionally verify the
+  durable approval-scoped native receipt and completed producing log.
+  Release-ready carries additive schema-1 receipt provenance while
+  retaining the original plan and flags. An integration fallback that
+  emits a legacy publish continuation is accepted only with its verified
+  retained fallback receipt and original Review provenance. Receipt
+  identity remains stable through restart, retry and workflow rollback.
+- The [workflow example](../automation-prompts/native-delivery.example.json)
+  includes disabled route-filtered fallback and release subscriber rows,
+  with explicit placeholders for the original live IDs and full prompt/script
+  bodies. [Publish](../automation-prompts/publish.md) and
+  [Integrate](../automation-prompts/integrate.md) now consume the original
+  approval and native context, verify a retained merge candidate before
+  using it, preserve previously attempted reconciliation, and require fresh
+  Review of a new candidate SHA. Review documents the versioned and
+  staged/legacy approval adapter. Production prompts were not changed.
+- Common-directory locking supports nested synchronous mutations on the
+  same blocking thread and linked worktrees. Other threads still serialize
+  on the common repository lock. Older generic Git IPC actions share the
+  checkout activity wait and awake guard. Waiting happens off the UI thread.
+  A deferred receipt retention strategy is documented in
+  [automation-config.md](../automation-config.md). No receipt pruning was
+  introduced.
+
+### Checks
+
+- `cargo check` passed. `cargo test -- --test-threads=1` passed with 283
+  library tests, 6 ignored, and 4 integration tests. All 18 focused native
+  delivery tests passed. Additional fixtures covered a running producer,
+  failed/interrupted checkpoint, missing fallback, native continuation
+  receipt verification, and release forwarding through a verified
+  integration fallback. Linked-worktree nested locking, project-scoped
+  waiting and native workflow warnings were exercised.
+- `npm run build`, `node scripts/check-automation-config.mjs`, and
+  `node scripts/check-run-relationships.mjs` passed. The schema-4 migration
+  example parsed with substituted project IDs, invalid fallback and
+  release-subscription imports were rejected, and legacy definitions
+  remained available for repair.
+- `scripts/check-native-delivery-dispatch.py` passed against actual scheduler
+  code bundled for an isolated WebKit browser with mocked provider/native
+  execution. Covered ordinary and staged architecture-child Review,
+  producer checkpoint held beyond the original five-second timeout,
+  interrupted/failed producer, manual deferral, legacy approval, fallback,
+  retry and release-ready. Seven native calls and nine total mocked model
+  calls occurred across all scenarios; ordinary success used one Review
+  model call and no additional delivery agent.
+- `scripts/check-native-delivery-ui.py` passed against the isolated
+  production build at 100%, 140% and 150% zoom, including mandatory output
+  creation, removal blocking Save, and editor repair. The temporary static
+  server was stopped. Both new fixtures are registered in the WebKit CI
+  suite.
+- Release provenance (5 tests) and release publisher (13 tests) passed.
+  `cargo fmt --check` still reports unchanged repository-wide formatting
+  differences, beginning with `agent_edits.rs`; the new native module,
+  tests and updated formatted owners pass their targeted formatting checks.
+  `git diff --check` passed.
+
+### Integration gate remains open
+
+The five original Vite-dependent fixtures remain **unverified on this
+implementation worktree**: check-branch-sync.py, check-handoffs.py,
+check-saved-prompts.py, check-automation-actions.py, and check-ci-automation.py.
+Port 3000 is owned by node PID 1127096, whose working directory is the original
+`cerberus/desktop` checkout and whose ancestor is the existing
+`npm run tauri dev` session. Desktop AGENTS.md forbids running a separate
+standalone Vite server alongside that session. The original server was
+preserved, and no fixture was pointed at its unrelated source.
+
+The shared WebKit harness and the standalone legacy fixtures now honor
+`CERBERUS_FIXTURE_URL`, defaulting to the unchanged
+`http://127.0.0.1:3000`. When an authorized isolated Vite origin for this
+worktree is available, run the five fixtures sequentially with that explicit
+origin and record results before final integration or live migration. For
+example, from the implementation desktop directory:
+
+```bash
+for fixture in check-branch-sync.py check-handoffs.py check-saved-prompts.py check-automation-actions.py check-ci-automation.py; do
+  CERBERUS_FIXTURE_URL=http://127.0.0.1:3000 xvfb-run --auto-servernum /usr/bin/python3 "scripts/$fixture" || exit 1
+done
+```
+
+Use the example origin only once it serves the implementation worktree.
+Do not terminate the original session or activate the migration solely on
+the strength of the focused fixtures. Review the final live proposal for
+scope, enabled state, priority ties and removal of direct original
+Publish/Integrate agent subscriptions. No production workflow, hosted
+remote, or live app session was modified during this follow-up.
