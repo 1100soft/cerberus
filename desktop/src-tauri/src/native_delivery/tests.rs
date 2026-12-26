@@ -170,6 +170,25 @@ fn divergence_is_preserved_and_fallback_is_emitted_once() {
     fixture.claim(&fixture.approval());
     assert_eq!(fixture.deliver().unwrap().disposition, "fallback");
     assert_eq!(fixture.tip(), advanced);
+    let log:automation_logs::Entry=serde_json::from_value(serde_json::json!({
+        "automationId":"native","repositoryId":"project","runId":"delivery","createdAt":2,
+        "kind":"git","status":"completed","command":"deliver","stdout":"","stderr":"","response":"","activity":"",
+        "handoffId":"review","handoffName":"publish","emittedHandoffs":["delivery-fallback"],
+        "emittedHandoffIds":{"delivery-fallback":"review"}
+    })).unwrap();
+    automation_logs::write(&fixture.data, &log).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "delivery-fallback",
+            "review"
+        )
+        .unwrap()
+        .state,
+        "ready"
+    );
     handoffs::claim_selected(&fixture.repo, "delivery-fallback", "review", &[]).unwrap();
     handoffs::finish(&fixture.repo, "delivery-fallback", "review").unwrap();
     assert_eq!(fixture.deliver().unwrap().disposition, "fallback");
@@ -266,7 +285,9 @@ fn release_ready_preserves_the_original_plan_and_is_emitted_once() {
     approval["documentationReviewed"] = Value::Bool(true);
     approval["documentationPaths"] = serde_json::json!(["README.md"]);
     fixture.claim(&approval);
-    let result = fixture.run(false, &["release-ready".into()]).unwrap();
+    let result = fixture
+        .run(false, &["delivery-fallback".into(), "release-ready".into()])
+        .unwrap();
     assert_eq!(
         result.verified_tip.as_deref(),
         Some(fixture.reviewed.as_str())
@@ -279,9 +300,63 @@ fn release_ready_preserves_the_original_plan_and_is_emitted_once() {
     assert_eq!(ready["publishedSha"], fixture.reviewed);
     assert_eq!(ready["variables"]["custom"], true);
     assert_eq!(ready["variables"]["releaseReady"], true);
+    assert_eq!(ready["nativeDeliveryReceipt"]["emissionId"], "review");
+    let mut producer:automation_logs::Entry=serde_json::from_value(serde_json::json!({
+        "automationId":"native","repositoryId":"project","runId":"delivery","createdAt":2,
+        "kind":"git","status":"running","command":"deliver","stdout":"","stderr":"","response":"","activity":"",
+        "handoffId":"review","handoffName":"publish","emittedHandoffs":["release-ready"],
+        "emittedHandoffIds":{"release-ready":"review"}
+    })).unwrap();
+    automation_logs::write(&fixture.data, &producer).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "release-ready",
+            "review"
+        )
+        .unwrap()
+        .state,
+        "pending"
+    );
+    producer.status = "completed".into();
+    automation_logs::write(&fixture.data, &producer).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "release-ready",
+            "review"
+        )
+        .unwrap()
+        .state,
+        "ready"
+    );
+    let receipt = fixture
+        .data
+        .join("delivery-receipts/project/publish/review.json");
+    let backup = receipt.with_extension("saved");
+    fs::rename(&receipt, &backup).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "release-ready",
+            "review"
+        )
+        .unwrap()
+        .state,
+        "blocked"
+    );
+    fs::rename(&backup, &receipt).unwrap();
     handoffs::claim_selected(&fixture.repo, "release-ready", "review", &[]).unwrap();
     handoffs::finish(&fixture.repo, "release-ready", "review").unwrap();
-    fixture.run(false, &["release-ready".into()]).unwrap();
+    fixture
+        .run(false, &["delivery-fallback".into(), "release-ready".into()])
+        .unwrap();
     assert!(!handoffs::has_pending_matching(&fixture.repo, "release-ready", &[]).unwrap());
     assert!(fixture
         .git
@@ -308,7 +383,7 @@ fn tied_claims_share_the_original_delivery_receipt() {
         "publish",
         &fork.id,
         "tied",
-        &[],
+        &["delivery-fallback".into()],
         false,
         None,
     )
@@ -386,6 +461,30 @@ fn architecture_child_must_be_a_reviewed_direct_child() {
     .unwrap();
     handoffs::publish(&fixture.repo, "publish", "child-review").unwrap();
     handoffs::claim_selected(&fixture.repo, "publish", "child-review", &[]).unwrap();
+    let mut checkpoint = automation_logs::read(
+        &fixture.data,
+        "architecture-review",
+        "project",
+        "child-review",
+    )
+    .unwrap();
+    checkpoint.status = "running".into();
+    automation_logs::write(&fixture.data, &checkpoint).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "publish",
+            "child-review"
+        )
+        .unwrap()
+        .state,
+        "pending"
+    );
+    assert_eq!(fixture.tip(), fixture.base);
+    checkpoint.status = "completed".into();
+    automation_logs::write(&fixture.data, &checkpoint).unwrap();
     assert_eq!(
         deliver(
             &fixture.git,
@@ -395,7 +494,7 @@ fn architecture_child_must_be_a_reviewed_direct_child() {
             "publish",
             "child-review",
             "delivery",
-            &[],
+            &["delivery-fallback".into()],
             false,
             None
         )
@@ -473,7 +572,7 @@ fn verified_revision_integrates_only_to_original_upstream() {
             "integrate",
             "revision-review",
             "delivery",
-            &[],
+            &["delivery-fallback".into()],
             false,
             None
         )
@@ -691,7 +790,7 @@ fn unrelated_repository_delivery_does_not_wait_for_a_locked_repository() {
                 "publish",
                 "review",
                 "delivery",
-                &[],
+                &["delivery-fallback".into()],
                 false,
                 None,
             );
@@ -703,4 +802,182 @@ fn unrelated_repository_delivery_does_not_wait_for_a_locked_repository() {
         unlock.send(()).unwrap();
         assert_eq!(outcome.unwrap().unwrap(), "delivered");
     });
+}
+
+#[test]
+fn approval_is_deferred_until_producer_checkpoint_and_failed_checkpoint_cannot_authorize() {
+    let fixture = Fixture::new();
+    fixture.claim(&fixture.approval());
+    let mut log = automation_logs::read(&fixture.data, "review-job", "project", "review").unwrap();
+    log.status = "running".into();
+    log.emitted_handoffs = None;
+    automation_logs::write(&fixture.data, &log).unwrap();
+    // Read through the durable filesystem, independently of any in-memory
+    // producer or timer. The handoff remains available while the log is slow.
+    for _ in 0..3 {
+        assert_eq!(
+            producer_readiness(&fixture.repo, &fixture.data, "project", "publish", "review")
+                .unwrap()
+                .state,
+            "pending"
+        );
+        assert!(fixture.deliver().is_err());
+        assert_eq!(fixture.tip(), fixture.base);
+    }
+    // Simulate restart after publication but before completion. A recovered
+    // failed checkpoint never grants authority even if it lists the output.
+    log.status = "error".into();
+    log.emitted_handoffs = Some(vec!["publish".into()]);
+    automation_logs::write(&fixture.data, &log).unwrap();
+    assert_eq!(
+        producer_readiness(&fixture.repo, &fixture.data, "project", "publish", "review")
+            .unwrap()
+            .state,
+        "blocked"
+    );
+    assert!(fixture.deliver().is_err());
+    assert_eq!(fixture.tip(), fixture.base);
+    // A completed, explicitly recorded output is the durable boundary.
+    log.status = "completed".into();
+    automation_logs::write(&fixture.data, &log).unwrap();
+    assert_eq!(
+        producer_readiness(&fixture.repo, &fixture.data, "project", "publish", "review")
+            .unwrap()
+            .state,
+        "ready"
+    );
+    assert_eq!(fixture.deliver().unwrap().disposition, "delivered");
+}
+
+#[test]
+fn missing_fallback_blocks_before_any_delivery_effect() {
+    let fixture = Fixture::new();
+    fixture.claim(&fixture.approval());
+    assert!(fixture
+        .run(false, &[])
+        .err()
+        .unwrap()
+        .contains("delivery-fallback"));
+    assert_eq!(fixture.tip(), fixture.base);
+}
+
+#[test]
+fn release_forwarded_by_verified_native_integration_fallback_preserves_original_review() {
+    let fixture = Fixture::new();
+    let plan = serde_json::json!({"schema":1,"requestRun":"release-request","remoteName":"origin","remoteUrl":fixture.remote,
+        "sourceBranch":"development","sourceSha":fixture.base,"targetBranch":"stable","previousTargetSha":"",
+        "tag":"v1.0.0","sourceTag":"cerberus/source/v1.0.0","progressLevel":"major"});
+    let request = serde_json::json!({"automationId":"release-job","repositoryId":"project","runId":"release-request","createdAt":1,
+        "kind":"shell","status":"completed","command":"release","stdout":"","stderr":"","response":"","activity":"","emittedHandoffs":["release"]});
+    automation_logs::write(&fixture.data, &serde_json::from_value(request).unwrap()).unwrap();
+    handoffs::write_payload(
+        &fixture.repo,
+        "release",
+        "release-request",
+        &serde_json::json!({"releasePlan":plan}).to_string(),
+    )
+    .unwrap();
+    handoffs::publish(&fixture.repo, "release", "release-request").unwrap();
+    let original = serde_json::json!({"schema":1,"reviewRun":"review","reviewedSha":fixture.reviewed,"sourceBranch":"correction/release",
+        "targetRemote":"origin","targetRef":"refs/heads/development","remoteUrl":fixture.remote,"upstreamSha":fixture.base,
+        "documentationReviewed":true,"documentationPaths":["README.md"],"releasePlan":plan,"variables":{"release":true}});
+    let review = serde_json::json!({"automationId":"review-job","repositoryId":"project","runId":"review","createdAt":2,
+        "kind":"agent","status":"completed","command":"review","stdout":"","stderr":"","response":"","activity":"",
+        "branch":"correction/release","commitSha":fixture.reviewed,"emittedHandoffs":["integrate"]});
+    automation_logs::write(&fixture.data, &serde_json::from_value(review).unwrap()).unwrap();
+    handoffs::write_payload(&fixture.repo, "integrate", "review", &original.to_string()).unwrap();
+    handoffs::publish(&fixture.repo, "integrate", "review").unwrap();
+    handoffs::claim_selected(&fixture.repo, "integrate", "review", &[]).unwrap();
+    handoffs::finish(&fixture.repo, "integrate", "review").unwrap();
+    let fallback = DeliveryResult {
+        schema: 1,
+        repository_id: "project".into(),
+        disposition: "fallback".into(),
+        approval_run: "review".into(),
+        emission_id: "review".into(),
+        approval: original.clone(),
+        observed_tip: Some(fixture.base.clone()),
+        verified_tip: None,
+        explanation: "Fixture integration requires agent judgment".into(),
+        emitted: vec!["delivery-fallback".into()],
+        continuation: None,
+        candidate: None,
+        input: None,
+    };
+    write_receipt(
+        &fixture
+            .data
+            .join("delivery-receipts/project/integrate/review.json"),
+        &fallback,
+    )
+    .unwrap();
+    handoffs::publish_delivery_once(
+        &fixture.repo,
+        "delivery-fallback",
+        "review",
+        &fallback_payload(&fallback, "integrate")
+            .unwrap()
+            .to_string(),
+    )
+    .unwrap();
+    let producer = serde_json::json!({"automationId":"native-integrate","repositoryId":"project","runId":"native-run","createdAt":3,
+        "kind":"git","status":"completed","command":"deliver","stdout":"","stderr":"","response":"","activity":"",
+        "handoffName":"integrate","handoffId":"review","emittedHandoffs":["delivery-fallback"],"emittedHandoffIds":{"delivery-fallback":"review"}});
+    automation_logs::write(&fixture.data, &serde_json::from_value(producer).unwrap()).unwrap();
+    assert_eq!(
+        producer_readiness(
+            &fixture.repo,
+            &fixture.data,
+            "project",
+            "delivery-fallback",
+            "review"
+        )
+        .unwrap()
+        .state,
+        "ready"
+    );
+    handoffs::claim_selected(&fixture.repo, "delivery-fallback", "review", &[]).unwrap();
+    handoffs::finish(&fixture.repo, "delivery-fallback", "review").unwrap();
+    let agent = serde_json::json!({"automationId":"fallback-integrate","repositoryId":"project","runId":"fallback-run","createdAt":4,
+        "kind":"agent","status":"completed","command":"integrate","stdout":"","stderr":"","response":"","activity":"",
+        "handoffName":"delivery-fallback","handoffId":"review","emittedHandoffs":["publish"]});
+    automation_logs::write(&fixture.data, &serde_json::from_value(agent).unwrap()).unwrap();
+    // The integrating agent already published the approved prepared commit.
+    fixture
+        .git
+        .text(&fixture.repo, &["push", "origin", "development"])
+        .unwrap();
+    let mut forwarded = original;
+    forwarded["sourceBranch"] = "development".into();
+    forwarded["remoteName"] = "origin".into();
+    forwarded["upstreamRef"] = "refs/heads/development".into();
+    forwarded["integrateRun"] = "fallback-run".into();
+    handoffs::write_payload(
+        &fixture.repo,
+        "publish",
+        "fallback-run",
+        &forwarded.to_string(),
+    )
+    .unwrap();
+    handoffs::publish(&fixture.repo, "publish", "fallback-run").unwrap();
+    handoffs::claim_selected(&fixture.repo, "publish", "fallback-run", &[]).unwrap();
+    let result = deliver(
+        &fixture.git,
+        &fixture.repo,
+        &fixture.data,
+        "project",
+        "publish",
+        "fallback-run",
+        "native-publish",
+        &["delivery-fallback".into(), "release-ready".into()],
+        false,
+        None,
+    )
+    .unwrap();
+    assert_eq!(result.disposition, "alreadyDelivered");
+    let ready = handoffs::retained_delivery_payload(&fixture.repo, "release-ready", "fallback-run")
+        .unwrap();
+    assert_eq!(ready["reviewRun"], "review");
+    assert_eq!(ready["releasePlan"], plan);
+    assert_eq!(ready["publishedSha"], fixture.reviewed);
 }

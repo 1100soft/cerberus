@@ -193,19 +193,7 @@ fn execute(
     }
     // The scheduler records the originating commit and actual emitted route.
     // A retained payload alone cannot authorize a push.
-    let mut logs = automation_logs::list_repository(data, repository_id)?;
-    // Handoff wakeups can precede the final log checkpoint. Wait for the
-    // producing run to settle, without treating another project as busy.
-    for _ in 0..50 {
-        if !logs
-            .iter()
-            .any(|log| (log.run_id == review_run || log.run_id == id) && log.status == "running")
-        {
-            break;
-        }
-        std::thread::sleep(std::time::Duration::from_millis(100));
-        logs = automation_logs::list_repository(data, repository_id)?;
-    }
+    let logs = automation_logs::list_repository(data, repository_id)?;
     let source = field(&approval, "sourceBranch")?;
     let legacy_release = route == "publish"
         && review_run != id
@@ -227,6 +215,49 @@ fn execute(
         .ok_or("No completed Review run confirms this approval.")?;
     let original_source = if legacy_release {
         let original = handoffs::retained_delivery_payload(repo, "integrate", review_run)?;
+        let continuation = logs
+            .iter()
+            .find(|log| {
+                log.run_id == id
+                    && log.status == "completed"
+                    && log.kind == "agent"
+                    && log
+                        .emitted_handoffs
+                        .as_ref()
+                        .is_some_and(|names| names.iter().any(|name| name == "publish"))
+            })
+            .ok_or("Release continuation has no completed integrating producer.")?;
+        let incoming_name = continuation
+            .context
+            .handoff_name
+            .as_deref()
+            .ok_or("Release continuation has no integration input.")?;
+        let incoming_id = continuation
+            .context
+            .handoff_id
+            .as_deref()
+            .ok_or("Release continuation has no integration approval ID.")?;
+        let original_input = handoffs::delivery_emission_id(repo, incoming_name, incoming_id)?;
+        if original_input != review_run
+            || !matches!(incoming_name, "integrate" | "delivery-fallback")
+        {
+            return Err(
+                "Release continuation does not name the original integration approval.".into(),
+            );
+        }
+        if incoming_name == "delivery-fallback" {
+            let fallback = handoffs::retained_delivery_payload(repo, incoming_name, incoming_id)?;
+            if fallback.pointer("/nativeDelivery/route") != Some(&Value::String("integrate".into()))
+                || fallback.pointer("/variables/nativeIntegrate") != Some(&Value::Bool(true))
+                || producer_readiness(repo, data, repository_id, incoming_name, incoming_id)?.state
+                    != "ready"
+            {
+                return Err(
+                    "Release continuation has no verified native integration fallback receipt."
+                        .into(),
+                );
+            }
+        }
         let original_plan = original
             .get("releasePlan")
             .or_else(|| original.pointer("/release/releasePlan"));
@@ -244,16 +275,6 @@ fn execute(
             ]
             .iter()
             .any(|key| original[*key] != approval[*key])
-            || !logs.iter().any(|log| {
-                log.run_id == id
-                    && log.status == "completed"
-                    && log.context.handoff_name.as_deref() == Some("integrate")
-                    && log.context.handoff_id.as_deref() == Some(review_run)
-                    && log
-                        .emitted_handoffs
-                        .as_ref()
-                        .is_some_and(|names| names.iter().any(|n| n == "publish"))
-            })
         {
             return Err(
                 "Legacy release continuation changed its original integration approval.".into(),
@@ -1372,6 +1393,221 @@ fn write_receipt(path: &Path, result: &DeliveryResult) -> Result<(), String> {
     Ok(())
 }
 
+/// A handoff file is only an emission candidate until its producer's final
+/// checkpoint records both successful completion and that exact output.
+#[derive(Debug, Serialize, PartialEq)]
+#[serde(rename_all = "camelCase")]
+pub struct ProducerReadiness {
+    pub state: &'static str,
+    pub reason: String,
+}
+fn readiness(state: &'static str, reason: impl Into<String>) -> ProducerReadiness {
+    ProducerReadiness {
+        state,
+        reason: reason.into(),
+    }
+}
+
+pub fn producer_readiness(
+    repo: &Path,
+    data: &Path,
+    project: &str,
+    name: &str,
+    id: &str,
+) -> Result<ProducerReadiness, String> {
+    let emission_id = handoffs::delivery_emission_id(repo, name, id)?;
+    let payload = handoffs::retained_delivery_payload(repo, name, id)?;
+    let logs = automation_logs::list_repository(data, project)?;
+    let emitted = |log: &automation_logs::Summary| {
+        let mapped = log
+            .context
+            .emitted_handoff_ids
+            .as_ref()
+            .and_then(|ids| ids.get(name));
+        mapped.map_or(log.run_id == emission_id, |value| value == &emission_id)
+            && log
+                .emitted_handoffs
+                .as_ref()
+                .is_some_and(|names| names.iter().any(|n| n == name))
+    };
+    if !logs.iter().any(|log| {
+        log.status == "completed"
+            && emitted(log)
+            && (!matches!(name, "publish" | "integrate") || log.kind == "agent")
+    }) {
+        // Native outputs share the original approval ID. A native retry
+        // can still be working toward its own durable completion checkpoint.
+        let active = logs.iter().any(|log| {
+            log.status == "running"
+                && (log.run_id == emission_id
+                    || emitted(log)
+                    || (log.kind == "git"
+                        && log.context.handoff_id.as_deref() == Some(&emission_id)))
+        });
+        return Ok(if active {
+            readiness(
+                "pending",
+                "Waiting for the producing run's completed checkpoint.",
+            )
+        } else {
+            readiness("blocked","The producing run has no completed checkpoint for this handoff. Repair or retry the producer before delivery.")
+        });
+    }
+    if matches!(name, "release-ready" | "delivery-fallback") {
+        // Native continuation IDs are approval-scoped. Require the durable
+        // effect receipt as well as the completed native producer log.
+        let native = logs.iter().find(|log| {
+            log.status == "completed"
+                && log.kind == "git"
+                && emitted(log)
+                && log
+                    .context
+                    .emitted_handoff_ids
+                    .as_ref()
+                    .is_some_and(|ids| ids.contains_key(name))
+        });
+        if (name == "delivery-fallback" || payload.get("nativeDeliveryReceipt").is_some())
+            && native.is_none()
+        {
+            return Ok(readiness(
+                "blocked",
+                "Native continuation has no completed native producer.",
+            ));
+        }
+        if let Some(producer) = native {
+            let route = producer
+                .context
+                .handoff_name
+                .as_deref()
+                .filter(|route| matches!(*route, "publish" | "integrate"));
+            let Some(route) = route else {
+                return Ok(readiness(
+                    "blocked",
+                    "Native continuation has no original delivery route.",
+                ));
+            };
+            let path = data
+                .join("delivery-receipts")
+                .join(project)
+                .join(route)
+                .join(format!("{emission_id}.json"));
+            let receipt = fs::read(path)
+                .ok()
+                .and_then(|bytes| serde_json::from_slice::<DeliveryResult>(&bytes).ok());
+            let verified = receipt.as_ref().is_some_and(|receipt| {
+                receipt.schema == 1
+                    && receipt.emission_id == emission_id
+                    && receipt.emitted.iter().any(|output| output == name)
+                    && if name == "delivery-fallback" {
+                        receipt.disposition == "fallback"
+                            && fallback_payload(receipt, route)
+                                .is_ok_and(|expected| expected == payload)
+                    } else {
+                        matches!(
+                            receipt.disposition.as_str(),
+                            "delivered" | "alreadyDelivered"
+                        ) && receipt.verified_tip.as_deref() == payload["publishedSha"].as_str()
+                            && receipt.continuation.as_ref().is_some_and(|ready| {
+                                [
+                                    "reviewedSha",
+                                    "reviewRun",
+                                    "releasePlan",
+                                    "publishRun",
+                                    "publishedSha",
+                                    "variables",
+                                ]
+                                .iter()
+                                .all(|key| ready[*key] == payload[*key])
+                            })
+                            && payload.get("nativeDeliveryReceipt").is_none_or(|metadata| {
+                                metadata["schema"] == 1
+                                    && metadata["route"] == route
+                                    && metadata["emissionId"] == emission_id
+                                    && metadata["approvalRun"] == receipt.approval_run
+                            })
+                    }
+            });
+            if !verified {
+                return Ok(readiness(
+                    "blocked",
+                    "Native continuation has no matching verified delivery receipt.",
+                ));
+            }
+        }
+    }
+    // Forwarded architecture and release approvals bind additional producers.
+    // Leave them pending as well if those checkpoints are still in flight.
+    let mut dependencies = Vec::new();
+    for key in ["reviewRun", "architectureReviewRun", "integrateRun"] {
+        if let Some(run) = payload[key].as_str() {
+            dependencies.push(run);
+        }
+    }
+    if let Some(run) = payload
+        .get("releasePlan")
+        .or_else(|| payload.pointer("/release/releasePlan"))
+        .and_then(|plan| plan["requestRun"].as_str())
+    {
+        dependencies.push(run);
+    }
+    for run in dependencies {
+        if logs
+            .iter()
+            .any(|log| log.run_id == run && log.status == "completed")
+        {
+            continue;
+        }
+        if logs
+            .iter()
+            .any(|log| log.run_id == run && log.status == "running")
+        {
+            return Ok(readiness(
+                "pending",
+                "Waiting for an original approval checkpoint.",
+            ));
+        }
+        return Ok(readiness(
+            "blocked",
+            "An original approval has no completed checkpoint. Repair or retry the producer.",
+        ));
+    }
+    Ok(readiness("ready", ""))
+}
+
+fn fallback_payload(result: &DeliveryResult, route: &str) -> Result<Value, String> {
+    let mut payload = result.approval.clone();
+    if payload.get("reviewRun").is_none() {
+        payload["reviewRun"] = serde_json::json!(result.approval_run);
+    }
+    if payload.get("variables").is_none() {
+        payload["variables"] = serde_json::json!({});
+    }
+    if !payload["variables"].is_object() {
+        return Err("Invalid delivery approval flags.".into());
+    }
+    payload["variables"]["nativePublish"] = Value::Bool(route == "publish");
+    payload["variables"]["nativeIntegrate"] = Value::Bool(route == "integrate");
+    payload["nativeDelivery"] = serde_json::json!({"schema":1,"route":route,"observedTip":result.observed_tip,"explanation":result.explanation,"candidate":result.candidate});
+    Ok(payload)
+}
+
+pub fn validate_outputs(outputs: &[String]) -> Result<(), String> {
+    if !outputs.iter().any(|name| name == "delivery-fallback") {
+        return Err(
+            "Configure the conditional delivery-fallback output before running Delivery.".into(),
+        );
+    }
+    if outputs
+        .iter()
+        .any(|name| !matches!(name.as_str(), "delivery-fallback" | "release-ready"))
+    {
+        return Err(
+            "Delivery supports conditional delivery-fallback and release-ready outputs.".into(),
+        );
+    }
+    Ok(())
+}
+
 pub fn deliver(
     service: &GitService,
     repo: &Path,
@@ -1384,6 +1620,7 @@ pub fn deliver(
     allow_merge: bool,
     db: Option<&crate::db::Database>,
 ) -> Result<DeliveryResult, String> {
+    validate_outputs(outputs)?;
     let approval = handoffs::delivery_payload(repo, route, id)?;
     if ![repository_id, route, id, run_id].iter().all(|s| {
         !s.is_empty()
@@ -1399,6 +1636,8 @@ pub fn deliver(
         .join(route)
         .join(format!("{emission_id}.json"));
     service.with_repository_lock(repo, || {
+        let producer=producer_readiness(repo,data,repository_id,route,id)?;
+        if producer.state!="ready" {return Err(producer.reason);}
         let existing = match fs::read(&journal) {
             Ok(bytes) => Some(serde_json::from_slice::<DeliveryResult>(&bytes).map_err(|e|e.to_string())?),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
@@ -1413,14 +1652,16 @@ pub fn deliver(
             execute(service, repo, data, repository_id, route, id, &emission_id, run_id, &journal, outputs, allow_merge, db)?
         };
         write_receipt(&journal, &result)?;
+        if !result.emitted.iter().any(|name|name=="release-ready") {
+            if let Some(payload)=result.continuation.as_mut() {
+                if !handoffs::delivery_emitted(repo,"release-ready",&emission_id)? && payload.get("nativeDeliveryReceipt").is_none() {
+                    payload["nativeDeliveryReceipt"]=serde_json::json!({"schema":1,"route":route,"emissionId":emission_id,"approvalRun":result.approval_run});
+                    write_receipt(&journal,&result)?;
+                }
+            }
+        }
         let outgoing = if result.disposition == "fallback" {
-            let mut payload = result.approval.clone();
-            if payload.get("reviewRun").is_none() { payload["reviewRun"] = serde_json::json!(result.approval_run); }
-            if payload.get("variables").is_none() { payload["variables"] = serde_json::json!({}); }
-            if !payload["variables"].is_object() { return Err("Invalid delivery approval flags.".into()); }
-            payload["variables"]["nativePublish"] = Value::Bool(route == "publish");
-            payload["variables"]["nativeIntegrate"] = Value::Bool(route == "integrate");
-            payload["nativeDelivery"] = serde_json::json!({"schema":1,"route":route,"observedTip":result.observed_tip,"explanation":result.explanation,"candidate":result.candidate});
+            let payload=fallback_payload(&result,route)?;
             Some(("delivery-fallback", payload))
         } else {
             result.continuation.clone().map(|payload| ("release-ready", payload))

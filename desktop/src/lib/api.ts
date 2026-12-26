@@ -213,6 +213,14 @@ export const api = {
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
   },
+  async deliveryProducerReadiness(repositoryId:string,name:string,id:string):Promise<{state:'ready'|'pending'|'blocked';reason:string}>{
+    if(!inTauri()){
+      const logs=[...demoAutomationLogs.values()].filter(log=>log.repositoryId===repositoryId);
+      if(logs.some(log=>log.status==='completed'&&log.emittedHandoffs?.includes(name)&&(log.emittedHandoffIds?.[name]||log.runId)===id))return {state:'ready',reason:''};
+      return logs.some(log=>log.runId===id&&log.status==='running')?{state:'pending',reason:'Waiting for the producing checkpoint.'}:{state:'blocked',reason:'The producing run has no completed checkpoint.'};
+    }
+    return invoke('delivery_producer_readiness',{repositoryId,name,id});
+  },
   async deliverAutomationApproval(repositoryId:string,route:string,id:string,runId:string,outputs:string[],allowMerge:boolean):Promise<{schema:1;disposition:'delivered'|'alreadyDelivered'|'fallback'|'awaitingReview'|'alreadyReleased';approval:Record<string,unknown>;approvalRun:string;emissionId:string;input?:{schema:1;sourceBranch:string;deliverySha:string};candidate?:{branch:string;sha?:string};observedTip:string|null;verifiedTip:string|null;explanation:string;emitted:string[]}>{
     return invoke('deliver_automation_approval',{repositoryId,route,id,runId,outputs,allowMerge});
   },

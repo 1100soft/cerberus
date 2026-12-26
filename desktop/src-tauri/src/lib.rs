@@ -1383,6 +1383,28 @@ async fn create_repository(update:RepositoryUpdate,state:State<'_,AppState>)->Re
 }
 
 #[tauri::command]
+async fn delivery_producer_readiness(
+    repository_id: String,
+    name: String,
+    id: String,
+    state: State<'_, AppState>,
+) -> Result<native_delivery::ProducerReadiness, String> {
+    let db = state.db.clone();
+    let data = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        native_delivery::producer_readiness(
+            &db.repository_path(&repository_id)?,
+            &data,
+            &repository_id,
+            &name,
+            &id,
+        )
+    })
+    .await
+    .map_err(|error| error.to_string())?
+}
+
+#[tauri::command]
 async fn deliver_automation_approval(
     repository_id: String,
     route: String,
@@ -1450,6 +1472,8 @@ async fn run_git_action(
     let git = state.git.clone();
     tauri::async_runtime::spawn_blocking(move || {
         let path = db.repository_path(&repository_id)?;
+        let _job = repository_activity::wait_job(&repository_id)?;
+        let _awake = awake::acquire();
         let refs: Vec<&str> = owned.iter().map(String::as_str).collect();
         git.mutate(&path, &refs).map_err(|e| e.to_string())
     })
@@ -1894,7 +1918,7 @@ pub fn run() {
             reorder_repositories,
             update_repository,
             remove_repository,
-            run_git_action, deliver_automation_approval,
+            run_git_action, deliver_automation_approval, delivery_producer_readiness,
             open_in_editor,
             open_hosted_repository,
             open_local_folder,

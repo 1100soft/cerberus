@@ -152,7 +152,10 @@ CI/release revisions preserve their own original authorization chain.
 The schema-4 [example definitions](native-delivery.example.json) replace the
 routine Publish and Integrate agent turns with native delivery. They are
 disabled examples, intended to be merged into a revision-aware workflow
-proposal using the existing catalogue, validation and apply interface. Carry
+proposal using the existing catalogue, validation and apply interface. The
+fallback and release rows have placeholder IDs and deliberately blocked
+prompt/script bodies; replace those rows with the corresponding existing
+rules and full templates before applying. Carry
 forward the live project scope, enabled state, conditions, priorities and
 handoff flags from the rules being replaced. Keep the existing provider
 assignment with the agent fallback.
@@ -182,3 +185,49 @@ schema-1 delivery input and outcome under the app's delivery-receipts directory.
 An interrupted push is reconciled by checking the exact remote ref; completed
 outputs are correlated to the original approval emission so they are not
 replayed by a retry.
+
+
+Native outcomes:
+
+- A producer whose completed checkpoint is pending defers dispatch, leaving
+  its handoff available; a failed or unverified producer remains blocked
+  until its provenance is repaired. No delivery turn or corrector is started
+  merely because its handoff appeared before the completed log.
+- `fallback` emits the route-filtered delivery-fallback with the original
+  approval and nativeDelivery diagnostic. Keep the existing Publish or
+  Integrate fallback prompt and inspect any supplied candidate.
+- `awaitingReview` retains a clean new merge commit for ordinary commit
+  Review. The candidate is unapproved until that Review finishes.
+- `delivered`, `alreadyDelivered` and `alreadyReleased` finish the native
+  operation. A verified pending release emits release-ready once; its
+  payload carries the native receipt identity, and dispatch verifies the
+  completed producer and durable receipt. Its consumer must require both
+  release and releaseReady.
+
+Migration validation requires a configured release-ready subscriber covering
+every project of a release-capable Delivery rule. An enabled Delivery rule requires enabled subscribers with the same scope.
+Disabled example definitions can be staged before activation. Keep release-ready optional for
+rules that cannot receive release authorization.
+
+
+When merging the disabled native example into the current workflow document,
+retain the existing Publish and Integrate agent definitions and update
+their handoff subscriptions as follows. Replace their prompt text with the
+updated full publish.md and integrate.md templates after preserving project
+customizations. Keep their existing enabled states, priority, provider,
+account and other conditions.
+
+```json
+{"handoffName":"delivery-fallback","handoffVariables":["nativePublish"]}
+```
+
+```json
+{"handoffName":"delivery-fallback","handoffVariables":["nativeIntegrate"]}
+```
+
+The existing release publisher must retain the release-ready subscription
+and require both `release` and `releaseReady`. These are field fragments
+for the existing rules, not new standalone workflows. Use the current
+revision and project catalogue during validation. An incomplete retained
+Delivery execution may be retried from the repaired definition using Run
+now and the retained approval selection.

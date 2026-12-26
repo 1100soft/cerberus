@@ -85,4 +85,23 @@ mod tests {
         drop(checkout);
         assert!(job("target").is_ok());
     }
+
+    #[test]
+    fn waiting_job_yields_until_checkout_change_finishes() {
+        let checkout = change("waiting-project").unwrap();
+        let (sent, received) = std::sync::mpsc::channel();
+        let task = std::thread::spawn(move || {
+            let _job = wait_job("waiting-project").unwrap();
+            sent.send(()).unwrap();
+        });
+        assert!(received
+            .recv_timeout(std::time::Duration::from_millis(30))
+            .is_err());
+        assert!(job("independent-project").is_ok());
+        drop(checkout);
+        received
+            .recv_timeout(std::time::Duration::from_secs(2))
+            .unwrap();
+        task.join().unwrap();
+    }
 }

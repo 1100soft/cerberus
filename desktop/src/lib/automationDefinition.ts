@@ -68,13 +68,28 @@ export function handoffOutputsError(kind: SavedPrompt['kind'], outputs: string[]
   return '';
 }
 
+export const completedProducerHandoffs=new Set(['publish','integrate','architecture-reviewed','architecture-check','delivery-fallback','release-ready']);
+export function requiresCompletedHandoffProducer(job:SavedPrompt,name:string){
+  return job.gitAction==='deliver'||name==='delivery-fallback'||name==='release-ready'||
+    !!job.architectureRole&&completedProducerHandoffs.has(name);
+}
 export function nativeDeliveryDefinitionError(job: Pick<SavedPrompt,'kind'|'gitAction'|'deliveryMerge'|'scope'|'handoffName'|'emitsHandoffs'>, sets:Trigger[][]) {
   if(job.gitAction!=='deliver')return job.deliveryMerge!==undefined?'Merge policy requires native delivery.':'';
   if(job.kind!=='git'||job.scope==='app'||!['publish','integrate'].includes(job.handoffName||'')||sets.some(set=>!set.includes('handoff')))
     return 'Native delivery requires a publish or integrate handoff in every condition set.';
+  if(!job.emitsHandoffs?.includes('(delivery-fallback)'))return 'Add the conditional delivery-fallback output before running Delivery.';
   if((job.emitsHandoffs||[]).some(value=>!['(delivery-fallback)','(release-ready)'].includes(value)))
     return 'Native delivery supports conditional delivery-fallback and release-ready outputs.';
   return '';
+}
+
+export function nativeReleaseSubscriptionError(job:SavedPrompt,jobs:SavedPrompt[]){
+  if(job.gitAction!=='deliver'||!job.emitsHandoffs?.includes('(release-ready)'))return '';
+  const consumers=jobs.filter(rule=>rule.id!==job.id&&rule.scope!=='app'&&(!job.enabled||rule.enabled)&&rule.handoffName==='release-ready'&&
+    automationConditions(rule).includes('handoff')&&['release','releaseReady'].every(flag=>rule.handoffVariables?.includes(flag)));
+  const covered=job.includeFutureRepositories?consumers.some(rule=>rule.includeFutureRepositories):
+    explicitProjectIds(job).every(project=>consumers.some(rule=>rule.includeFutureRepositories||explicitProjectIds(rule).includes(project)));
+  return covered?'':'Configure a release-ready subscriber requiring release and releaseReady for every Delivery project.';
 }
 
 export function explicitProjectIds(job: Pick<SavedPrompt, 'repositoryId' | 'repositoryIds'>) {

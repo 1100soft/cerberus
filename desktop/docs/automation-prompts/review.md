@@ -132,3 +132,15 @@ above. Preserve the complete releasePlan and flags when applicable. If the
 approved destination or exact checkpoint cannot be independently established,
 report BLOCKED. A native delivery action revalidates this evidence before any
 remote effect.
+
+
+Use the native contract's optional authorizationType only when it is
+established: trackedPublication, verifiedSameName, reviewedRevision,
+ciCorrection, or releasePreparation. The native resolver also accepts
+legacy approvals with the same verified fields and an omitted reviewRun
+when its original emission ID identifies a completed Review. Do not omit
+reviewRun in a newly authored approval. The scheduler owns staged
+architecture forwarding and may add deliverySha for a reviewed direct
+architecture child, architectureReviewRun and architecturePaths. Never
+supply or alter those fields in ordinary Review. A changed SHA requires a
+new actual review and completed producer checkpoint.

@@ -344,3 +344,21 @@ Set `deliveryMerge: true` and declare a commit output only when the workflow
 authorizes a native merge candidate followed by ordinary Review. The default
 is fast-forward delivery and structured fallback on divergent history.
 Existing Git actions and versions 1–3 remain readable.
+
+
+Delivery requires the exact conditional `(delivery-fallback)` output. The
+editor supplies it when Delivery is selected; incomplete older definitions
+remain saved and enabled but cannot run until repaired. A migration enabling
+release-capable Delivery rules must include enabled release-ready consumers
+covering all their projects and requiring both release and releaseReady.
+
+
+Receipt retention remains deferred. A receipt may still authorize replay
+reconciliation while its original approval or any fork/retained claim,
+blocked execution, downstream continuation or rollback snapshot remains
+eligible. Never prune prepared, merging, uncertain, or retryable receipts.
+A future pruning policy should prove terminal remote effect and continuation
+state, confirm all related replay inputs are ineligible, and keep a durable
+effect identity/tombstone sufficient to reject replay of a restored
+definition. Retention age by itself is insufficient. No receipt pruning is
+performed in this batch.

@@ -1,5 +1,31 @@
 Integrate the exact approved source commit into its verified intended target while preserving the original publication goal.
 
+For a native delivery fallback, the incoming handoff is `delivery-fallback`
+with variables.nativeIntegrate=true. Require the matching nativeDelivery schema 1
+and route "integrate". The top-level approval retains the original Review
+provenance, exact reviewed and optional architecture-child SHA, destination,
+releasePlan and flags. Read nativeDelivery.explanation, observedTip and
+candidate, if present. Independently verify the original completed Review,
+Git config, current remote ref, exact commits and authorization. The native
+diagnostic is context; it grants no additional authority. If deliverySha
+differs from reviewedSha, independently verify the retained staged approval,
+completed architectureReviewRun, exact direct child and approved documentation
+paths before using deliverySha as the authorized final commit. Release
+publication still requires the original exact reviewed SHA.
+
+If nativeDelivery.candidate supplies a branch, checkout, base and target,
+verify that the checkout belongs to the project and corresponds to those
+exact parents. Inspect its current branch, HEAD, status and any unfinished
+merge. Reuse and preserve the retained candidate/worktree; do not recreate
+a merge already attempted or discard its conflicts. If a coherent new
+candidate commit exists, retain it for fresh Review and do not publish it.
+If dirty state consists of the verified retained merge conflicts, resolve
+only the authorized reconciliation changes under the existing rules below.
+Preserve unrelated changes. If the checkout's provenance or dirty state
+is uncertain, report BLOCKED with the exact evidence. Preserve the original release plan and continuation
+flags and all non-force push and race guards below.
+
+
 Verify the approved SHA, source, base, target, original checkpoint, and outstanding source history using Git. Refresh the remote target before acting. Do not trust unverified handoff SHAs.
 
 Check whether the complete intended source history is already integrated. An individual patch already present upstream does not establish completion.

@@ -1,9 +1,7 @@
 """Exercise native delivery creation, editing, and responsive layout in WebKit."""
-import os
 import sys
 import webkit_fixture
 
-webkit_fixture.APP_URL = os.environ.get("CERBERUS_FIXTURE_URL", webkit_fixture.APP_URL)
 script = r"""
 (async()=>{
  const pause=(ms=80)=>new Promise(resolve=>setTimeout(resolve,ms));
@@ -16,7 +14,10 @@ script = r"""
  await wait(()=>document.querySelector('.automation-dialog'));
  (await wait(()=>[...document.querySelectorAll('.automation-type button')].find(node=>node.textContent==='Delivery'))).click();
  await pause();
- assert(!document.querySelector('[aria-label="Execution agent"]'),'Delivery requires an agent account');
+ assert(!document.querySelector('[aria-label="Execution agent"]'),'Delivery unexpectedly shows an execution-agent selector');
+ const fallbackOutput=()=>[...document.querySelectorAll('[aria-label="Outgoing handoff name"]')].find(node=>node.value==='(delivery-fallback)');
+ assert(fallbackOutput(),'Selecting Delivery did not supply the mandatory conditional fallback');
+
  text(document.querySelector('[aria-label="Automation name"]'),'Native delivery fixture');await pause();
  (await wait(()=>document.querySelector('[aria-label="Add condition"]'))).click();
  (await wait(()=>document.querySelector('[role="option"][data-value="handoff"]'))).click();
@@ -40,8 +41,17 @@ script = r"""
  card.querySelector('[aria-label="Edit Native delivery fixture"]').click();
  await wait(merge);
  assert(merge().checked,'Editing lost the native merge policy');
+ assert(fallbackOutput(),'Editing lost the mandatory fallback');
+ const output=fallbackOutput().closest('.automation-output-row');
+ const remove=output?.querySelector('button[aria-label^="Remove"]');
+ assert(remove,'Missing fallback removal control');
+ remove.click();await pause();
+ assert(document.querySelector('.automation-dialog > footer .automation-primary-action').disabled,'Removing mandatory fallback allowed Save');
+ document.querySelector('.automation-type [aria-pressed="true"]').click();await pause();
+ assert(fallbackOutput(),'Selecting Delivery did not repair missing fallback');
+
  assert(document.querySelector('.automation-type [aria-pressed="true"]').textContent==='Delivery','Editing converted native delivery into a script');
- window.__savedPromptCheck={passed:true,checks:'native delivery editor, saved action, merge policy, and 100/140/150% zoom'};
+ window.__savedPromptCheck={passed:true,checks:'mandatory fallback, editor repair, merge policy, and 100/140/150% zoom'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 """
 sys.exit(webkit_fixture.run_fixture(script, ephemeral=True))

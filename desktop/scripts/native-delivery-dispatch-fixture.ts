@@ -1,0 +1,175 @@
+import {api, type AutomationLog} from '../src/lib/api';
+import {blockedAutomationRuns, checkSavedPromptSchedule, removePrompt, retryBlockedAutomation, runSavedPrompt, savePrompt, savedPrompts} from '../src/lib/savedPrompts';
+import {publishAutomationDefinitions} from '../src/lib/automationStore';
+import {currentAutomationRuns} from '../src/lib/automationRuns';
+import type {SavedPrompt} from '../src/lib/automationTypes';
+
+type Payload = Record<string,any>;
+type Item = {id:string;name:string;repo:string;payload:Payload;claimed:boolean;retained:boolean;path:string};
+const assert=(value:unknown,message:string)=>{if(!value)throw Error(message);};
+const pause=()=>new Promise(resolve=>setTimeout(resolve,25));
+async function wait(test:()=>unknown,message:string){
+  for(let i=0;i<240;i++){if(test())return;await pause();}
+  throw Error(message);
+}
+
+async function fixture(){
+  for(const job of savedPrompts())removePrompt(job.id);
+  const repo='project', branch='development', reviewed='a'.repeat(40), child='b'.repeat(40);
+  const identity={id:'fixture-account',label:'Fixture',providerUsername:'fixture',connected:true};
+  api.repositories=async()=>[{id:repo,displayName:'Fixture project',localPresent:true,localPath:'/fixture',identity}] as any;
+  api.identities=async()=>[identity] as any;
+  api.codexThreads=async()=>({data:[]}) as any;
+  api.cursorThreads=async()=>({data:[]}) as any;
+  api.repositoryCommitState=async()=>({head:reviewed,branch}) as any;
+  api.saveAgentConversation=async()=>{};
+  api.cleanupAutomationCheckout=async()=>false as any;
+  const pending:Item[]=[],outbox=new Map<string,Payload>();
+  const add=(name:string,id:string,payload:Payload)=>pending.push({id,name,repo,payload,claimed:false,retained:false,path:'/fixture/'+name+'/'+id});
+  const lookup=(name:string,id:string)=>pending.find(item=>item.name===name&&item.id===id);
+  const matches=(item:Item,name:string,flags:string[]=[])=>item.name===name&&!item.claimed&&flags.every(flag=>item.payload.variables?.[flag]===true);
+  api.handoffOutputPath=async(_repo,name,id)=>'/fixture/'+name+'/'+id;
+  api.publishHandoff=async(_repo,name,id,payload)=>{
+    const value=payload?JSON.parse(payload):outbox.get(name+'/'+id);
+    if(!value)return false;
+    add(name,id,value);return true;
+  };
+  api.hasPendingHandoff=async(_repo,name,flags)=>pending.some(item=>!item.retained&&matches(item,name,flags));
+  api.listMatchingHandoffs=async(_repo,name,flags)=>pending.filter(item=>matches(item,name,flags)).map(item=>({id:item.id,preview:JSON.stringify(item.payload),retained:item.retained}));
+  api.claimSelectedHandoff=async(_repo,name,id,flags)=>{
+    const item=lookup(name,id);
+    if(!item||!matches(item,name,flags))throw Error('Claim unavailable');
+    item.claimed=true;return {id,path:item.path};
+  };
+  api.handoffRetained=async(_repo,name,id)=>!!lookup(name,id);
+  api.retryHandoff=async(_repo,name,id)=>api.claimSelectedHandoff(repo,name,id);
+  api.releaseHandoff=async(_repo,name,id)=>{const item=lookup(name,id);if(item)item.claimed=false;};
+  api.finishHandoff=async(_repo,name,id)=>{const item=lookup(name,id);if(item){item.claimed=false;item.retained=true;}};
+  const base={repositoryId:repo,repositoryIds:[repo],provider:'copilot',threadId:'',minutes:60,enabled:true,nextAt:Date.now()+3600000,editor:'vscode'} as const;
+  const rule=(values:Partial<SavedPrompt>):SavedPrompt=>({...base,id:'',title:'',prompt:'Fixture',trigger:'handoff',...values} as SavedPrompt);
+  const review=rule({id:'review',title:'Review',kind:'prompt',target:'new',prompt:'Fixture Review',trigger:'commit',conditions:['commit'],mode:'analyze',enabled:false,emitsHandoffs:['(publish)']});
+  const native=rule({id:'delivery',title:'Delivery',kind:'git',gitAction:'deliver',prompt:'Deliver approval',handoffName:'publish',emitsHandoffs:['(delivery-fallback)','(release-ready)']});
+  const fallback=rule({id:'fallback',title:'Fallback',kind:'prompt',target:'new',prompt:'Fixture Fallback',handoffName:'delivery-fallback',handoffVariables:['nativePublish']});
+  const release=rule({id:'release-publisher',title:'Release',kind:'shell',prompt:'Fixture release',handoffName:'release-ready',handoffVariables:['release','releaseReady']});
+  [review,native,fallback,release].forEach(job=>savePrompt(job));
+  let missingRejected=false;
+  try{savePrompt({...native,id:'invalid',emitsHandoffs:[]});}catch{missingRejected=true;}
+  assert(missingRejected,'Missing fallback definition was saved');
+  const legacyInvalid={...native,id:'legacy-invalid',emitsHandoffs:[]};
+  publishAutomationDefinitions([...savedPrompts(),legacyInvalid],()=>{});
+  let manualRejected=false;
+  try{await runSavedPrompt(legacyInvalid.id,true,repo);}catch{manualRejected=true;}
+  assert(manualRejected&&savedPrompts().find(job=>job.id===legacyInvalid.id)?.enabled,'Incomplete legacy manual run was not refused while preserving enabled state');
+  removePrompt(legacyInvalid.id);
+
+  let modelCalls=0,nativeCalls=0,releaseCalls=0,fallbackCalls=0,stage=false,scenario='ordinary',failOnce=false;
+  let finalCheckpoint:()=>void=()=>{};
+  let waitingCheckpoint=false,holdCheckpoint=true;
+  const originalWrite=api.writeAutomationLog;
+  api.writeAutomationLog=async(log:AutomationLog)=>{
+    if(holdCheckpoint&&log.automationId===review.id&&log.status==='completed'){
+      waitingCheckpoint=true;
+      await new Promise<void>(resolve=>{finalCheckpoint=resolve;});
+    }
+    await originalWrite(log);
+  };
+  api.runNewAgentConversation=async(_repo,_provider,_account,_mode,prompt,_session,_request,_events,_context,runId)=>{
+    modelCalls++;
+    if(prompt.includes('Fixture Review')){
+      const approval:Payload={schema:1,sourceBranch:branch,reviewedSha:reviewed,remoteName:'origin',remoteUrl:'fixture',upstreamRef:'refs/heads/development',upstreamSha:'c'.repeat(40)};
+      if(scenario!=='legacy')approval.reviewRun=runId;
+      if(scenario==='release'){approval.variables={release:true};approval.releasePlan={schema:1,requestRun:'request'};}
+      outbox.set('publish/'+runId,approval);
+      return {text:'Approved',sessionId:'review-'+runId};
+    }
+    if(prompt.includes('Fixture Architecture Review'))return {text:JSON.stringify({disposition:'approved',findings:'Approved'}),sessionId:'arch-review-'+runId};
+    if(prompt.includes('Fixture Fallback'))fallbackCalls++;
+    return {text:'Completed',sessionId:'fixture-'+runId};
+  };
+  api.inspectAutomationCommit=async(_repo,sha)=>sha===child?{paths:['AGENTS.md'],parentSha:reviewed,diagnostics:'',diff:'+ doc'}:{paths:['src/main.ts'],diagnostics:''} as any;
+  api.architectureApprovalRevision=async(_repo,name,id)=>{
+    const approval=outbox.get(name+'/'+id);
+    return stage&&approval?{...approval,delivery:{route:'publish',approval}} as any:null;
+  };
+  api.stageArchitectureApproval=async(_repo,name,id)=>{
+    const approval=outbox.get(name+'/'+id)!;
+    add('architecture-reviewed',id,{reviewedSha:reviewed,remoteName:'origin',upstreamRef:'refs/heads/development',delivery:{route:name,approval}});
+    outbox.delete(name+'/'+id);
+    return true;
+  };
+  api.architectureDeliveryBase=async()=>reviewed;
+  api.architectureHandoffTarget=async(_repo,name,id)=>lookup(name,id)!.payload as any;
+  api.architectureCheckoutHead=async()=>child;
+  api.runAutomationShell=async()=>{releaseCalls++;return {result:'Released',stdout:'',stderr:''};};
+  api.deliverAutomationApproval=async(_repo,route,id,runId,outputs)=>{
+    nativeCalls++;
+    const approval=lookup(route,id)!.payload;
+    assert((await api.deliveryProducerReadiness(repo,route,id)).state==='ready','Native delivery dispatched before durable producer completion');
+    assert(outputs.includes('delivery-fallback'),'Mandatory output lost at dispatch');
+    if(failOnce){failOnce=false;throw Error('Fixture native interruption');}
+    let disposition:'delivered'|'fallback'='delivered';
+    const emitted:string[]=[];
+    if(scenario==='fallback'){disposition='fallback';emitted.push('delivery-fallback');add('delivery-fallback',id,{...approval,variables:{nativePublish:true},nativeDelivery:{schema:1,route:'publish'}});}
+    if(scenario==='release'){emitted.push('release-ready');add('release-ready',id,{...approval,variables:{release:true,releaseReady:true},publishedSha:reviewed,publishRun:runId});}
+    if(stage)assert(approval.deliverySha===child&&approval.architectureReviewRun,'Staged architecture child lost exact approval');
+    return {schema:1,disposition,approval,approvalRun:approval.reviewRun||id,emissionId:id,observedTip:null,verifiedTip:reviewed,explanation:'',emitted};
+  };
+  const dispatch=async()=>{await checkSavedPromptSchedule();};
+  const settled=async(test:()=>unknown,message:string)=>{
+    for(let i=0;i<200;i++){await dispatch();if(test()&&!currentAutomationRuns().length)return;await pause();}
+    throw Error(message+' '+JSON.stringify(savedPrompts().map(job=>({id:job.id,result:job.lastResult,state:job.state}))));
+  };
+  const first=runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await wait(()=>waitingCheckpoint,'Review did not reach completion checkpoint');
+  assert(pending.some(item=>item.name==='publish'),'Approval not published before delayed checkpoint fixture');
+  await dispatch();await new Promise(resolve=>setTimeout(resolve,5200));await dispatch();assert(nativeCalls===0&&!pending[0].claimed,'Pending producer consumed or dispatched');
+  const held=pending.find(item=>item.name==='publish')!;
+  const manualClaim=await api.claimSelectedHandoff(repo,'publish',held.id);
+  let manualPending=false;
+  try{await runSavedPrompt(native.id,true,repo,{...manualClaim,name:'publish',repositoryId:repo});}catch{manualPending=true;}
+  assert(manualPending&&!held.claimed&&nativeCalls===0,'Manual pending approval was not deferred and released');
+  holdCheckpoint=false;finalCheckpoint();await first;
+  await settled(()=>nativeCalls===1,'Ordinary Review-to-Delivery did not finish');
+  assert(modelCalls===1,'Extra model invocation on ordinary delivery');
+  // A handoff left by a process interruption is retained but cannot become
+  // eligible unless its producing checkpoint explicitly completed.
+  add('publish','interrupted-review',{reviewedSha:reviewed,sourceBranch:branch,reviewRun:'interrupted-review'});
+  const interrupted:AutomationLog={automationId:review.id,repositoryId:repo,runId:'interrupted-review',kind:'agent',status:'running',createdAt:Date.now(),command:'Review',stdout:'',stderr:'',response:'',activity:''};
+  await originalWrite(interrupted);
+  await dispatch();assert(!lookup('publish','interrupted-review')?.claimed,'Interrupted producer was claimed');
+  await originalWrite({...interrupted,status:'error',emittedHandoffs:['publish']});
+  await dispatch();assert(nativeCalls===1&&modelCalls===1&&!lookup('publish','interrupted-review')?.claimed,'Failed producer dispatched or invoked a correction');
+  pending.splice(pending.findIndex(item=>item.id==='interrupted-review'),1);
+
+
+  scenario='legacy';await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>nativeCalls===2,'Legacy approval did not finish');
+  assert(modelCalls===2,'Legacy delivery invoked another agent');
+
+  scenario='fallback';await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>fallbackCalls===1,'Fallback did not dispatch');
+  assert(nativeCalls===3&&modelCalls===4,'Fallback routing duplicated a model invocation');
+
+  scenario='ordinary';failOnce=true;
+  await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>blockedAutomationRuns(native.id).length===1,'Native failure was not retained for retry');
+  await retryBlockedAutomation(blockedAutomationRuns(native.id)[0]);
+  await settled(()=>nativeCalls===5,'Retry did not complete');
+  assert(modelCalls===5,'Native retry invoked an agent');
+
+  scenario='release';await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>releaseCalls===1,'Release-ready continuation did not run');
+  assert(nativeCalls===6&&modelCalls===6,'Release continuation duplicated model invocation');
+
+  scenario='ordinary';stage=true;
+  savePrompt({...review,architectureReview:true});
+  savePrompt(rule({id:'maintain',title:'Architect',kind:'prompt',target:'new',prompt:'Fixture Architect',architectureRole:'maintain',handoffName:'architecture-reviewed'}));
+  savePrompt(rule({id:'architecture-review',title:'Architecture Review',kind:'prompt',target:'new',prompt:'Fixture Architecture Review',architectureRole:'review',handoffName:'architecture-check'}));
+  savePrompt(rule({id:'repair',title:'Architecture Repair',kind:'prompt',target:'new',prompt:'Fixture Repair',architectureRole:'repair',handoffName:'architecture-repair'}));
+  await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await settled(()=>nativeCalls===7,'Staged architecture child did not dispatch');
+  assert(modelCalls===9,'Staged path duplicated the delivery agent');
+
+  (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, durable checkpoint delay, legacy, fallback, retry, release-ready; no delivery model calls',nativeCalls,modelCalls};
+}
+fixture().catch(error=>(window as any).__savedPromptCheck={passed:false,error:String(error)});

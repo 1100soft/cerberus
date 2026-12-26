@@ -22,8 +22,7 @@
     {
       "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3]}}},
       "then": {"properties": {"automations": {"items": {"not": {"anyOf": [
-        {"required": ["gitAction"], "properties": {"deliveryMerge": {"type": "boolean"},
-          "gitAction": {"const": "deliver"}}},
+        {"required": ["gitAction"], "properties": {"gitAction": {"const": "deliver"}}},
         {"required": ["deliveryMerge"]}
       ]}}}}}
     }
@@ -43,6 +42,14 @@
       "items": {
         "type": "object",
         "additionalProperties": false,
+        "allOf": [{
+          "if": {"required": ["gitAction"], "properties": {"gitAction": {"const": "deliver"}}},
+          "then": {"required": ["emitsHandoffs"], "properties": {"emitsHandoffs": {
+            "contains": {"const": "(delivery-fallback)"},
+            "items": {"enum": ["(delivery-fallback)", "(release-ready)"]},
+            "uniqueItems": true
+          }}}
+        }],
         "required": [
           "id",
           "title",

@@ -21,6 +21,7 @@ pub struct Workspace {
     pub draft: String,
     pub guide: String,
     pub schema: Value,
+    pub validation_errors: Vec<String>,
 }
 pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace, String> {
     let rows = automations
@@ -104,6 +105,78 @@ pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace
     }
     read(root)
 }
+fn delivery_definition_errors(current: &Value) -> Vec<String> {
+    let Some(rows) = current["automations"].as_array() else {
+        return Vec::new();
+    };
+    let has_handoff = |row: &Value| {
+        row["conditionSets"].as_array().is_some_and(|sets| {
+            sets.iter().any(|set| {
+                set.as_array()
+                    .is_some_and(|conditions| conditions.iter().any(|value| value == "handoff"))
+            })
+        }) || row["conditions"]
+            .as_array()
+            .is_some_and(|conditions| conditions.iter().any(|value| value == "handoff"))
+    };
+    let mut errors = Vec::new();
+    for row in rows.iter().filter(|row| row["gitAction"] == "deliver") {
+        let title = row["title"].as_str().unwrap_or("Delivery");
+        let valid = row["emitsHandoffs"].as_array().is_some_and(|items| {
+            items.iter().any(|item| item == "(delivery-fallback)")
+                && items.iter().all(|item| {
+                    matches!(
+                        item.as_str(),
+                        Some("(delivery-fallback)" | "(release-ready)")
+                    )
+                })
+        });
+        if !valid {
+            errors.push(format!("{title}: Add the conditional delivery-fallback output and repair unsupported Delivery outputs."));
+            continue;
+        }
+        if !row["emitsHandoffs"]
+            .as_array()
+            .is_some_and(|items| items.iter().any(|item| item == "(release-ready)"))
+        {
+            continue;
+        }
+        let matching = rows.iter().filter(|candidate| {
+            candidate["id"] != row["id"]
+                && candidate["scope"] != "app"
+                && (row["enabled"] != true || candidate["enabled"] == true)
+                && candidate["handoffName"] == "release-ready"
+                && has_handoff(candidate)
+                && candidate["handoffVariables"]
+                    .as_array()
+                    .is_some_and(|flags| {
+                        ["release", "releaseReady"]
+                            .iter()
+                            .all(|name| flags.iter().any(|flag| flag == *name))
+                    })
+        });
+        let covered = if row["includeFutureRepositories"] == true {
+            matching
+                .clone()
+                .any(|candidate| candidate["includeFutureRepositories"] == true)
+        } else {
+            row["repositoryIds"].as_array().is_some_and(|projects| {
+                projects.iter().all(|project| {
+                    matching.clone().any(|candidate| {
+                        candidate["includeFutureRepositories"] == true
+                            || candidate["repositoryIds"]
+                                .as_array()
+                                .is_some_and(|ids| ids.contains(project))
+                    })
+                })
+            })
+        };
+        if !covered {
+            errors.push(format!("{title}: Configure release-ready subscribers requiring release and releaseReady for every Delivery project."));
+        }
+    }
+    errors
+}
 pub fn read(root: &Path) -> Result<Workspace, String> {
     let dir = root.join("automation-config");
     let current = serde_json::from_str(
@@ -115,7 +188,9 @@ pub fn read(root: &Path) -> Result<Workspace, String> {
         return Err("Workflow proposals must be at most 8 MiB".into());
     }
     let draft = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let validation_errors = delivery_definition_errors(&current);
     Ok(Workspace {
+        validation_errors,
         path: dir.to_string_lossy().into_owned(),
         current,
         draft,
@@ -131,6 +206,39 @@ pub fn read(root: &Path) -> Result<Workspace, String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_release_subscription_covers_enabled_delivery_projects() {
+        let root = tempfile::tempdir().unwrap();
+        let delivery = json!({"id":"delivery","title":"Delivery","gitAction":"deliver","enabled":true,"repositoryIds":["p"],"emitsHandoffs":["(delivery-fallback)","(release-ready)"]});
+        let mut subscriber = json!({"id":"publisher","enabled":false,"repositoryIds":["p"],"conditions":["handoff"],"handoffName":"release-ready","handoffVariables":["release","releaseReady"]});
+        assert_eq!(
+            sync(root.path(), json!([delivery, subscriber]), json!({}))
+                .unwrap()
+                .validation_errors
+                .len(),
+            1
+        );
+        subscriber["enabled"] = true.into();
+        assert!(sync(root.path(), json!([delivery, subscriber]), json!({}))
+            .unwrap()
+            .validation_errors
+            .is_empty());
+    }
+    #[test]
+    fn legacy_delivery_config_reports_repair_without_discarding_definition() {
+        let root = tempfile::tempdir().unwrap();
+        let invalid =
+            json!([{"id":"delivery","gitAction":"deliver","title":"Delivery","enabled":true}]);
+        let workspace = sync(root.path(), invalid.clone(), json!({})).unwrap();
+        assert_eq!(workspace.current["automations"], invalid);
+        assert_eq!(workspace.current["schemaVersion"], 4);
+        assert_eq!(workspace.validation_errors.len(), 1);
+        let corrected = json!([{"id":"delivery","gitAction":"deliver","title":"Delivery","enabled":true,"emitsHandoffs":["(delivery-fallback)"]}]);
+        let workspace = sync(root.path(), corrected.clone(), json!({})).unwrap();
+        assert_eq!(workspace.current["automations"], corrected);
+        assert!(workspace.validation_errors.is_empty());
+    }
     #[test]
     fn submitted_update_is_distinct_from_the_editable_draft() {
         let dir = tempfile::tempdir().unwrap();

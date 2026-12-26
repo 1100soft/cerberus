@@ -4,12 +4,13 @@ import re
 from pathlib import Path
 import sys
 import urllib.request
+from webkit_fixture import APP_URL
 import gi
 
 gi.require_version('Gtk', '3.0')
 gi.require_version('WebKit2', '4.1')
 from gi.repository import Gtk, WebKit2, GLib
-urllib.request.urlopen('http://127.0.0.1:3000', timeout=5).close()
+urllib.request.urlopen(APP_URL, timeout=5).close()
 script = r"""
 (async()=>{
  for(let i=0;i<50&&getComputedStyle(document.body).margin!=='0px';i++)await new Promise(resolve=>setTimeout(resolve,40));
@@ -234,7 +235,7 @@ def loaded(webview, event):
         GLib.timeout_add(250, inspect)
 
 view.connect('load-changed', loaded)
-view.load_uri('http://127.0.0.1:3000')
+view.load_uri(APP_URL)
 GLib.timeout_add_seconds(60, lambda: (Gtk.main_quit(),False)[1])
 Gtk.main()
 sys.exit(exit_code)

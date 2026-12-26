@@ -1,11 +1,11 @@
-import {validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, normalizeHandoffName, validDeclaredOutputs} from './automationDefinition';
+import {automationConditionSets,validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, nativeReleaseSubscriptionError, normalizeHandoffName, validDeclaredOutputs} from './automationDefinition';
 import {triggerConflict,validEmailRecipient} from './emailPrecedence';
 import type { SavedPrompt } from './automationTypes';
 import type {AgentProfile} from './agentChats';
 import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1|2|3|4;revision:string;automations:Record<string,unknown>[]};
-export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
+export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown;validationErrors?:string[]};
 const fields=['scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
@@ -63,7 +63,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
      fail('Invalid declaredOutputs. Use schemaVersion 2 for commits or schemaVersion 3 for distinct mailbox-wide mail destinations.');
  const existing=jobs.find(j=>j.id===row.id);
  const prior=existing&&exportAutomationDefinitions([existing])[0];
- if(existing&&canonical(row)===canonical(prior))return existing;
+ if(existing&&canonical(row)===canonical(prior)){const error=nativeDeliveryDefinitionError(existing,automationConditionSets(existing));if(error)fail(error);return existing;}
  const unchanged=(field:string)=>!!prior&&canonical(row[field])===canonical(prior[field]);
  if(typeof row.title!=='string'||!row.title.trim()||typeof row.prompt!=='string'||!row.prompt.trim())fail('title and prompt are required.');
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
@@ -116,6 +116,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  // Runtime state and per-project account assignments are never accepted from files.
  return {...runtime,...definition,declaredOutputs:declaredOutputs?.length?declaredOutputs:undefined,handoffName,emitsHandoffs,id:row.id,title:row.title,prompt:row.prompt,enabled:row.enabled,kind:row.kind,provider:row.provider,conditions:sets[0],conditionSets:row.conditionSets===undefined?undefined:sets,trigger:sets[0][0],repositoryId:(row.repositoryIds as string[])[0]||'',repositoryIds:row.repositoryIds,threadId:'',target:'new',editor:existing?.editor||'vscode',minutes:row.minutes??60,nextAt:existing?.nextAt??Date.now(),profile,route:accountId===undefined||accountId===existing?.profile?.id?existing?.route:'profile',accountsByRepository:existing?.provider===row.provider&&(accountId===undefined||accountId===existing?.profile?.id)?existing?.accountsByRepository:undefined,lastAt:existing?.lastAt,lastResult:existing?.lastResult,errorUnread:existing?.errorUnread,state:existing?.state} as SavedPrompt;
  });
+ for(const job of next){const error=nativeReleaseSubscriptionError(job,next);if(error)throw Error(`${job.title}: ${error}`);}
  if(next.some(job=>!jobs.includes(job)&&triggerConflict(job,next)))throw Error('Confirm priorities for overlapping automations.');
  return next;
 }

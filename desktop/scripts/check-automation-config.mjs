@@ -85,11 +85,23 @@ try{
  const {deriveAutomationTopology}=await import(pathToFileURL(join(dir,'automationTopology.mjs')));
  const projects=[{id:'p1',localPath:'/one'},{id:'p2',localPath:'/two'},{id:'offline',localPath:'/old',localPresent:false}];
  const nativeDefinition={...added,id:'delivery',title:'Native delivery',kind:'git',gitAction:'deliver',prompt:'Deliver exact Review approval',conditions:['handoff'],handoffName:'publish',deliveryMerge:true,scriptRuntime:undefined,emitsHandoffs:['(delivery-fallback)','(release-ready)']};
- const nativeDoc={...current,schemaVersion:4,automations:[nativeDefinition]};
+ const releaseConsumer={...added,id:'release-consumer',title:'Release consumer',conditions:['handoff'],handoffName:'release-ready',handoffVariables:['release','releaseReady']};
+ const nativeDoc={...current,schemaVersion:4,automations:[nativeDefinition,releaseConsumer]};
+ const parseNative=rows=>parse(JSON.stringify({...nativeDoc,automations:rows}),current,[job],['p1'],[profile]);
+ for(const emitsHandoffs of [undefined,[],['(release-ready)'],['delivery-fallback']]){
+   assert.throws(()=>parseNative([{...nativeDefinition,emitsHandoffs},releaseConsumer]),/conditional delivery-fallback/);
+ }
+ assert.throws(()=>parseNative([nativeDefinition]),/release-ready subscriber/);
+ const migrationExample=JSON.parse(await readFile(new URL('../docs/automation-prompts/native-delivery.example.json',import.meta.url),'utf8'));
+ const migrationRows=migrationExample.automations.map(row=>({...row,repositoryIds:['p1']}));
+ assert.equal(parseNative(migrationRows).length,5);
+
+ assert.throws(()=>parseNative([{...nativeDefinition,enabled:true},{...releaseConsumer,enabled:false}]),/release-ready subscriber/);
+ assert.throws(()=>parseNative([nativeDefinition,{...releaseConsumer,handoffVariables:['releaseReady']}]),/release-ready subscriber/);
  const [native]=parse(JSON.stringify(nativeDoc),current,[job],['p1'],[profile]);
  assert.equal(native.gitAction,'deliver');assert.equal(native.deliveryMerge,true);
  assert.throws(()=>parse(JSON.stringify({...nativeDoc,schemaVersion:3}),current,[job],['p1'],[profile]),/schemaVersion 4/);
- assert.throws(()=>parse(JSON.stringify({...nativeDoc,automations:[{...nativeDefinition,handoffName:'review'}]}),current,[job],['p1'],[profile]),/publish or integrate/);
+ assert.throws(()=>parse(JSON.stringify({...nativeDoc,automations:[{...nativeDefinition,handoffName:'review'},releaseConsumer]}),current,[job],['p1'],[profile]),/publish or integrate/);
  const fallback={...job,id:'fallback',trigger:'handoff',conditions:['handoff'],handoffName:'delivery-fallback'};
  const review={...job,id:'native-review',trigger:'commit',conditions:['commit']};
  const nativeGraph=deriveAutomationTopology([{...native,enabled:true},fallback,review],projects,'p1',new Map());
