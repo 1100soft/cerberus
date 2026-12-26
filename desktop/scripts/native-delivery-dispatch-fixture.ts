@@ -1,7 +1,9 @@
 import {api, type AutomationLog} from '../src/lib/api';
-import {blockedAutomationRuns, checkSavedPromptSchedule, removePrompt, retryBlockedAutomation, runSavedPrompt, savePrompt, savedPrompts} from '../src/lib/savedPrompts';
+import {blockedAutomationRuns, checkSavedPromptSchedule, removePrompt, retryBlockedAutomation, runSavedPrompt, startArchitectDispatch, recordConditionEvent, savePrompt, savedPrompts} from '../src/lib/savedPrompts';
 import {publishAutomationDefinitions} from '../src/lib/automationStore';
 import {currentAutomationRuns} from '../src/lib/automationRuns';
+import {enqueueArchitectTurn, initializeArchitectState} from '../src/lib/architectQueue';
+import {currentAgentChats,architectProjectBusy} from '../src/lib/agentChats';
 import type {SavedPrompt} from '../src/lib/automationTypes';
 
 type Payload = Record<string,any>;
@@ -74,7 +76,15 @@ async function fixture(){
     }
     await originalWrite(log);
   };
+  let releaseInteractive:()=>void,interactiveStarted=false;
+  const calls:{prompt:string;context:any;mode:string;account:string;session?:string}[]=[];
   api.runNewAgentConversation=async(_repo,_provider,_account,_mode,prompt,_session,_request,_events,_context,runId)=>{
+    calls.push({prompt,context:_context,mode:_mode,account:_account,session:_session});
+    if(!_context&&prompt.includes('Fixture interactive')){
+      interactiveStarted=true;
+      await new Promise<void>(resolve=>{releaseInteractive=resolve;});
+      return {text:'Interactive decision recorded',sessionId:'interactive-architect'};
+    }
     modelCalls++;
     if(prompt.includes('Fixture Review')){
       const approval:Payload={schema:1,sourceBranch:branch,reviewedSha:reviewed,remoteName:'origin',remoteUrl:'fixture',upstreamRef:'refs/heads/development',upstreamSha:'c'.repeat(40)};
@@ -167,13 +177,32 @@ async function fixture(){
   assert(nativeCalls===6&&modelCalls===6,'Release continuation duplicated model invocation');
 
   scenario='ordinary';stage=true;
+  const stopArchitect=startArchitectDispatch();
+  await initializeArchitectState();
   savePrompt({...review,architectureReview:true});
   savePrompt(rule({id:'maintain',title:'Architect',kind:'prompt',target:'new',prompt:'Fixture Architect',architectureRole:'maintain',handoffName:'architecture-reviewed'}));
   savePrompt(rule({id:'architecture-review',title:'Architecture Review',kind:'prompt',target:'new',prompt:'Fixture Architecture Review',architectureRole:'review',handoffName:'architecture-check'}));
   savePrompt(rule({id:'repair',title:'Architecture Repair',kind:'prompt',target:'new',prompt:'Fixture Repair',architectureRole:'repair',handoffName:'architecture-repair'}));
+  // Hold the project's interactive turn while a complete commit + handoff
+  // maintenance input reaches the durable coordinator.
+  savePrompt({...savedPrompts().find(job=>job.id==='maintain')!,conditions:['commit','handoff']});
+  await enqueueArchitectTurn([repo,{id:identity.id,label:identity.label,provider:'copilot'},'Fixture interactive','analyze',undefined,[],undefined,false,false,undefined,'Architect',undefined,undefined,undefined,'Fixture instructions',false,true,true]);
+  await wait(()=>interactiveStarted&&architectProjectBusy(repo),'Interactive Architect turn did not start');
   await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+  await recordConditionEvent(repo,'commit',Date.now(),{branch,sha:reviewed});
+  await dispatch();await pause();
+  assert(pending.some(item=>item.name==='architecture-reviewed'&&!item.claimed&&!item.retained),'Queued maintenance consumed its handoff during an interactive turn');
+  assert(!calls.some(call=>call.prompt.includes('Fixture Architect')&&!call.prompt.includes('Fixture Architecture Review')),'Maintenance invoked while interactive Architect was working');
+  releaseInteractive!();
   await settled(()=>nativeCalls===7,'Staged architecture child did not dispatch');
   assert(modelCalls===9,'Staged path duplicated the delivery agent');
+  const interactive=calls.find(call=>!call.context&&call.prompt.includes('Fixture interactive'))!;
+  const automated=calls.find(call=>call.prompt.includes('Fixture Architect')&&!call.prompt.includes('Fixture Architecture Review'))!;
+  assert(!interactive.context&&interactive.mode==='analyze','Interactive turn inherited automation authority');
+  assert(automated.prompt.includes('Fixture interactive')&&automated.prompt.includes('Interactive decision recorded'),'Maintenance lost authored interactive context');
+  assert(automated.context?.commit===reviewed&&automated.context?.runId&&automated.mode==='full'&&automated.account===identity.id,'Queued maintenance lost checkout, exact SHA, permission or account');
+  assert(currentAgentChats().some(chat=>chat.interactiveArchitect&&chat.session?.sessionId==='interactive-architect'),'Canonical interactive session was lost');
+  savePrompt({...savedPrompts().find(job=>job.id==='maintain')!,conditions:['handoff']});
 
   scenario='selective';
   await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
@@ -188,6 +217,7 @@ async function fixture(){
     assert(modelCalls===previousModels+expectedModels,next+' invoked an unexpected number of models');
   }
 
+  stopArchitect();
   (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, selective bypass, needed/uncertain, no-change, mechanical review, repair, durable checkpoint delay, legacy, fallback, retry and release-ready; no delivery model calls',nativeCalls,modelCalls};
 }
 fixture().catch(error=>(window as any).__savedPromptCheck={passed:false,error:String(error)});

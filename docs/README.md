@@ -8,6 +8,7 @@
 | [Projects and GitHub repositories](../desktop/docs/projects.md) | Linked projects, accounts and Git operations |
 | [Project email](../desktop/docs/email.md) | Mailbox setup, per-project roots and email automation |
 | [Automation handoffs](../desktop/docs/handoffs.md) | Agent/Shell emission, conditional handoffs, and boolean flags |
+| [Agent recovery architecture](agent-recovery.md) | Retry eligibility for conversation writer conflicts |
 | [CI and releases](ci-and-releases.md) | Workflow coverage, installer artifacts, signing, and mobile prerequisites |
 | [Current handoff](../HANDOFF.md) | Continuing the active working tree |
 | [Roadmap](roadmap.md) | Older product direction; confirm each item against current code |

@@ -135,3 +135,125 @@ for(const provider of ['copilot','cursor','claude','codex']){
     error=>error.category==='unknown'&&!error.safeToRetry);
 }
 console.log('All four providers preserve typed preflight and accepted-session failures through returned errors and events');
+
+// A provider adapter must retain separate sessions when checkout or permission
+// changes. The logical project lease still allows unrelated projects to work.
+const profile={id:'architect-account',provider:'codex',label:'Architect'};
+const interactive={profile,mode:'edit',model:'chosen-model'};
+const maintenance={...interactive,mode:'full',automationContext:{runId:'isolated-checkout',commit:'approved-sha',architectOrigin:'maintenance'}};
+assert(chats.architectSessionTransition(interactive,maintenance));
+assert(chats.architectSessionTransition(maintenance,{...maintenance,automationContext:{...maintenance.automationContext,runId:'other-checkout'}}));
+assert(!chats.architectSessionTransition(maintenance,{...maintenance,mode:'analyze'}));
+const cursorMaintenance={...maintenance,profile:{...maintenance.profile,provider:'cursor'}};
+assert(chats.architectSessionTransition(cursorMaintenance,{...cursorMaintenance,mode:'analyze'}));
+assert(!chats.architectSessionTransition(maintenance,maintenance));
+assert(chats.reserveArchitectAutomation('architect-one'));
+assert(!chats.reserveArchitectAutomation('architect-one'));
+assert(chats.reserveArchitectAutomation('architect-two'));
+chats.releaseArchitectAutomation('architect-one');
+assert(!chats.architectProjectBusy('architect-one'));
+assert(chats.architectProjectBusy('architect-two'));
+chats.releaseArchitectAutomation('architect-two');
+const turn=(runId)=>({schema:1,origin:'maintenance',runId,turnId:runId,mode:'full',accountId:profile.id,provider:profile.provider});
+const automatic={...record,...maintenance,id:'architect-maintenance',repositoryId:'architect-one',updatedAt:2000,messages:[
+  {id:'old',role:'assistant',text:'Old result',createdAt:10,architectTurn:turn('old')},
+  {id:'new',role:'assistant',text:'New result',createdAt:20,architectTurn:turn('new')},
+]};
+chats.restoreAgentConversation(automatic);
+assert.deepEqual(chats.architectRunMessages(automatic,'new').map(message=>message.text),['New result']);
+assert.deepEqual(chats.architectRunMessages(automatic,'unknown'),[]);
+assert.deepEqual(chats.architectTranscript('architect-one',undefined,false),[]);
+assert.equal(chats.architectTranscript('architect-one',undefined,true).length,2);
+assert.match(chats.architectContext('architect-one',undefined,true),/New result/);
+assert.equal(chats.architectContext('architect-two',undefined,true),'');
+const interactiveHistory={...record,...interactive,id:'architect-interactive',repositoryId:'architect-one',
+  interactiveArchitect:true,running:false,status:'Completed',updatedAt:2100,messages:[
+    {id:'decision',role:'user',text:'Use one persistent decision owner.',createdAt:21,architectTurn:{...turn('interactive'),origin:'interactive',state:'completed'}},
+    {id:'response',role:'assistant',text:'Understood.',createdAt:22,architectTurn:{...turn('interactive'),origin:'interactive',state:'completed'}}
+  ]};
+chats.restoreAgentConversation(interactiveHistory);
+assert.match(chats.architectContext('architect-one',automatic.id,false),/Use one persistent decision owner/);
+assert.match(chats.architectContext('architect-one',interactiveHistory.id,true),/New result/);
+assert.equal(chats.architectContext('architect-one',automatic.id,false,22),'');
+assert.equal(chats.architectContext('architect-two',undefined,true),'');
+
+console.log('Architect capability fallback, independent project leases, per-run transcript and bounded cross-context history passed');
+
+// Exercise the real coordinator against a revisioned native-store fixture.
+// Both origins share its durable ordering; browser quota and reload cannot
+// discard an accepted input.
+const queueSource=await readFile(new URL('../src/lib/architectQueue.ts',import.meta.url),'utf8');
+const queueBusy=new Set(['queue-one']),queueCalls=[],queueChats=[];
+let nativeArchitect={revision:0,document:null};
+globalThis.__architectQueueFixture={
+  busy:id=>queueBusy.has(id),chats:()=>queueChats,
+  send:async(...args)=>{
+    queueCalls.push(['interactive',...args]);
+    const id=args[4]||'session-'+args[0],chat={id,repositoryId:args[0],profile:args[1],mode:args[3],model:args[9],
+      status:'Completed',interactiveArchitect:true,session:{sessionId:'native-'+args[0],provider:args[1].provider,source:'app'},messages:[],architectTurn:{runId:args[13]}};
+    queueChats.push(chat);return id;
+  },
+  api:{
+    readArchitectState:async()=>structuredClone(nativeArchitect),
+    saveArchitectState:async(revision,document)=>{
+      assert.equal(revision,nativeArchitect.revision);
+      nativeArchitect={revision:revision+1,document:structuredClone(document)};
+      return nativeArchitect.revision;
+    },
+    listAutomationLogs:async()=>[],
+  },
+};
+const queueDependencies=moduleUrl([
+  'export const architectProjectBusy=id=>globalThis.__architectQueueFixture.busy(id);',
+  'export const currentAgentChats=()=>globalThis.__architectQueueFixture.chats();',
+  'export const isInteractiveArchitect=chat=>!!chat.interactiveArchitect;',
+  'export const initializeAgentChats=async()=>{};',
+  'export const subscribeAgentChats=()=>()=>{};',
+  'export const sendAgentMessage=(...args)=>globalThis.__architectQueueFixture.send(...args);',
+].join('\n'));
+const queueModule=queueSource.replace("'./agentChats'",JSON.stringify(queueDependencies))
+  .replace("'./api'",JSON.stringify(moduleUrl('export const api=globalThis.__architectQueueFixture.api;')))
+  .replace("'react'",JSON.stringify(moduleUrl('export const useSyncExternalStore=(_,read)=>read();')));
+const waitFor=async(predicate)=>{for(let index=0;index<100;index++){if(predicate())return;await new Promise(resolve=>setTimeout(resolve,1));}throw Error('Architect queue fixture timed out');};
+const queue=await import(moduleUrl(queueModule));
+const stopQueue=queue.startArchitectQueue();
+await queue.initializeArchitectState();
+const unregister=queue.registerArchitectAutomation(async turn=>{queueCalls.push(['automatic',turn]);return true;});
+forceQuota=true;
+await queue.enqueueArchitectTurn(['queue-one',profile,'Pending architectural decision','analyze']);
+const compositeInput={jobId:'architect-maintain',repositoryId:'queue-one',setIndex:0,revision:'fixture',events:{commit:{at:1,sha:'approved-sha'},push:{at:2,sha:'approved-sha'}}};
+await queue.saveArchitectCondition('commit-and-push',compositeInput);
+await queue.enqueueAutomaticArchitectTurn({jobId:'architect-maintain',revision:'fixture',repositoryId:'queue-one',conditions:['commit','push'],sha:'approved-sha',account:{id:profile.id,provider:'codex',route:'profile'}},'maintenance','ready-condition',[['commit-and-push',compositeInput]]);
+assert.deepEqual(nativeArchitect.document.conditions,{});
+await queue.enqueueArchitectTurn(['queue-one',profile,'Follow-up decision','analyze']);
+await queue.enqueueArchitectTurn(['queue-two',profile,'Independent decision','edit']);
+await waitFor(()=>queue.useArchitectQueue().length===3);
+assert.deepEqual(queueCalls.map(call=>call[0]),['interactive']);
+assert.equal(queueCalls[0][1],'queue-two');
+assert.equal(queue.useArchitectQueue()[0].input[2],'Pending architectural decision');
+stopQueue();unregister();
+const restartedQueue=await import(moduleUrl(queueModule+'\n// Simulated restart'));
+await restartedQueue.initializeArchitectState();
+assert.equal(restartedQueue.useArchitectQueue().length,3);
+queueBusy.clear();
+const unregisterRestarted=restartedQueue.registerArchitectAutomation(async turn=>{queueCalls.push(['automatic',turn]);return true;});
+const stopRestarted=restartedQueue.startArchitectQueue();
+await waitFor(()=>restartedQueue.useArchitectQueue().length===0);
+assert.deepEqual(queueCalls.map(call=>call[0]),['interactive','interactive','automatic','interactive']);
+assert.equal(queueCalls[1][2].id,profile.id);
+assert.equal(queueCalls[1][4],'analyze');
+assert.equal(queueCalls[2][1].input.sha,'approved-sha');
+assert.equal(queueCalls[2][1].input.account.id,profile.id);
+assert.deepEqual(queueCalls[2][1].input.conditions,['commit','push']);
+assert.equal(queueCalls[3][5],'session-queue-one','Queued follow-up did not bind to the newly created native session');
+stopRestarted();unregisterRestarted();forceQuota=false;
+console.log('Native queue persists composite automatic and interactive inputs across quota exhaustion and restart, in project order');
+const interruptedInput=['queue-interrupted',profile,'Possibly accepted turn','analyze'];
+nativeArchitect.document.turns=[{schema:2,id:'uncertain-turn',repositoryId:'queue-interrupted',origin:'interactive',createdAt:1,input:interruptedInput,state:'dispatching'}];
+const interruptedQueue=await import(moduleUrl(queueModule+'\n// Interrupted dispatch fixture'));
+const stopInterrupted=interruptedQueue.startArchitectQueue();
+await waitFor(()=>interruptedQueue.useArchitectQueue()[0]?.state==='blocked');
+assert.equal(queueCalls.length,4,'An uncertain dispatch was replayed after restart');
+assert.match(interruptedQueue.useArchitectQueue()[0].error,/interrupted/i);
+stopInterrupted();
+console.log('Unacknowledged dispatch survives restart without an automatic replay');

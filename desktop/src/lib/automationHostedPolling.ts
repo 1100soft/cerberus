@@ -11,7 +11,7 @@ let checkingGithubEvents = false;
 
 export async function pollGithubEvents(
   scopedTo: (job: SavedPrompt, repositoryId: string) => boolean,
-  recordAutomationGithubEvents: (repositoryId: string, events: GithubRepositoryEvent[]) => void,
+  recordAutomationGithubEvents: (repositoryId: string, events: GithubRepositoryEvent[]) => void | Promise<void>,
 ){
   if(checkingGithubEvents||!savedPrompts().some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')))return;
   checkingGithubEvents=true;
@@ -19,7 +19,7 @@ export async function pollGithubEvents(
     const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo));
     for(const repo of repositories){
       if(!savedPrompts().some(job=>job.enabled&&automationConditions(job).some(condition=>condition==='push'||condition==='pullRequest')&&scopedTo(job,repo.id)))continue;
-      try{recordAutomationGithubEvents(repo.id,await api.githubRepositoryEvents(repo.id));}
+      try{await recordAutomationGithubEvents(repo.id,await api.githubRepositoryEvents(repo.id));}
       catch(error){console.warn(`Repository events for ${repo.displayName}:`,error);}
     }
   }catch(error){console.warn('Could not list projects for repository events:',error);}
@@ -46,7 +46,7 @@ function ciFailure(error:unknown):CiPollFailure{
 }
 function transientCiError(error:CiPollFailure){return !['authentication','access','configuration','credentialStore'].includes(error.kind);}
 export async function pollAutomationCi(
-  recordAutomationCiRuns: (repositoryId: string, runs: GithubCiRun[]) => void,
+  recordAutomationCiRuns: (repositoryId: string, runs: GithubCiRun[]) => void | Promise<void>,
   now?: number,
 ){
   const pollTime=()=>now??Date.now();
@@ -67,7 +67,7 @@ export async function pollAutomationCi(
         const saved=ciPollHealth.get(repo.id);
         const previous=saved?.account===account?saved:undefined;
         if(previous&&pollTime()<previous.retryAt)continue;
-        try{recordAutomationCiRuns(repo.id,await api.githubCiRuns(repo.id));ciPollHealth.delete(repo.id);}
+        try{await recordAutomationCiRuns(repo.id,await api.githubCiRuns(repo.id));ciPollHealth.delete(repo.id);}
         catch(error){
           const failure=ciFailure(error),failures=(previous?.failures||0)+1;
           const backoff=Math.min(900,60*2**Math.min(failures-1,4))*(0.85+Math.random()*0.15);

@@ -55,6 +55,14 @@ export const api = {
   async workflowConfigOpen():Promise<void>{return invoke('workflow_config_open');},
 
   async cleanupAutomationCheckout(repositoryId:string,runId:string):Promise<boolean>{if(!inTauri())return false;return invoke('cleanup_automation_checkout',{repositoryId,runId});},
+  async readArchitectState():Promise<{revision:number;document:import('./architectQueue').ArchitectState|null}>{
+    if(!inTauri())return {revision:0,document:null};
+    return invoke('read_architect_state');
+  },
+  async saveArchitectState(revision:number,document:import('./architectQueue').ArchitectState):Promise<number>{
+    if(!inTauri())return revision+1;
+    return invoke('save_architect_state',{revision,document});
+  },
   async agentConversationPage(before?:{updated:number;id:string}):Promise<{records:AgentChat[];next?:{updated:number;id:string}|null}>{
     return invoke('agent_conversation_page',{before:before||null});
   },

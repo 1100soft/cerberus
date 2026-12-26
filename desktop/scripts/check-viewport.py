@@ -43,9 +43,9 @@ const architectChecks = [];
 const split = document.querySelector('.codex-conversations');
 const normalReader=split.querySelector('.codex-messages');
 normalReader.hidden=true;
-split.insertAdjacentHTML('beforeend', `<section class="chat-message-column architect-reader"><div class="architect-reader-header"><strong>Architect</strong><button class="architect-toggle" type="button">»</button></div>
+split.insertAdjacentHTML('beforeend', `<section class="chat-message-column architect-reader"><div class="architect-reader-header"><strong>Architect</strong><button class="app-select" type="button">Work account · 26 Dec</button><label><input type="checkbox"> Automated turns</label><button class="architect-toggle" type="button">»</button></div>
   <div class="message-display"><div class="codex-messages"><p>Conversation history</p></div></div>
-  <form class="chat-composer"><textarea aria-label="Message"></textarea><small>History carries over. Internal reasoning stays private.</small>
+  <form class="chat-composer"><textarea aria-label="Message"></textarea><small>Interactive and automated turns use separate native sessions with shared project context.</small><details class="architect-queue"><summary>2 queued messages</summary></details>
   <div class="chat-composer-actions"><button class="app-select" type="button">Claude · Work account</button>
   <button class="app-select" type="button">Project access</button><button class="app-select" type="button">Architect model</button>
   <button class="app-select" type="button">Reasoning effort</button><button type="button">Send</button></div></form></section>`);

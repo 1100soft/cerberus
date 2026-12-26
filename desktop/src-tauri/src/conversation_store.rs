@@ -2,7 +2,11 @@
 use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
-use std::{path::Path, sync::Mutex};
+use std::{
+    fs::{File, OpenOptions},
+    path::{Path, PathBuf},
+    sync::Mutex,
+};
 #[derive(Serialize, Deserialize)]
 pub struct Cursor {
     updated: i64,
@@ -16,13 +20,97 @@ pub struct Page {
 const PAGE_BYTES: usize = 4_000_000;
 const PAGE_ROWS: usize = 32;
 
-pub struct ConversationStore(Mutex<Connection>);
+pub struct ConversationStore(Mutex<Connection>, PathBuf, Mutex<Option<File>>);
 impl ConversationStore {
     pub fn open(root: &Path) -> Result<Self, String> {
         let connection =
             Connection::open(root.join("agent-conversations.db")).map_err(|e| e.to_string())?;
-        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, updated INTEGER NOT NULL, payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS conversation_order ON conversations(updated DESC, id DESC);").map_err(|e|e.to_string())?;
-        Ok(Self(Mutex::new(connection)))
+        connection.execute_batch("PRAGMA journal_mode=WAL; PRAGMA synchronous=FULL; CREATE TABLE IF NOT EXISTS conversations(id TEXT PRIMARY KEY, updated INTEGER NOT NULL, payload TEXT NOT NULL); CREATE INDEX IF NOT EXISTS conversation_order ON conversations(updated DESC, id DESC); CREATE TABLE IF NOT EXISTS architect_state (id INTEGER PRIMARY KEY CHECK (id = 1), revision INTEGER NOT NULL, payload TEXT NOT NULL);").map_err(|e|e.to_string())?;
+        Ok(Self(
+            Mutex::new(connection),
+            root.join("architect-coordinator.lock"),
+            Mutex::new(None),
+        ))
+    }
+    fn claim_architect_owner(&self) -> Result<(), String> {
+        let mut owner = self.2.lock().map_err(|e| e.to_string())?;
+        if owner.is_some() {
+            return Ok(());
+        }
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(false)
+            .open(&self.1)
+            .map_err(|e| e.to_string())?;
+        file.try_lock()
+            .map_err(|_| "Another Cerberus process owns the Architect queue.".to_owned())?;
+        *owner = Some(file);
+        Ok(())
+    }
+    pub fn architect_state(&self) -> Result<Value, String> {
+        self.claim_architect_owner()?;
+        let connection = self.0.lock().map_err(|e| e.to_string())?;
+        let saved: Option<(i64, String)> = connection
+            .query_row(
+                "SELECT revision, payload FROM architect_state WHERE id=1",
+                [],
+                |row| Ok((row.get(0)?, row.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?;
+        match saved {
+            Some((revision, payload)) => {
+                let document: Value = serde_json::from_str(&payload).map_err(|e| e.to_string())?;
+                Ok(serde_json::json!({"revision":revision, "document":document}))
+            }
+            None => Ok(serde_json::json!({"revision":0, "document":null})),
+        }
+    }
+
+    /// Compare and replace the complete coordinator state in one SQLite transaction.
+    /// A stale renderer cannot overwrite newer reservations or queued inputs.
+    pub fn save_architect_state(&self, revision: i64, document: Value) -> Result<i64, String> {
+        self.claim_architect_owner()?;
+        if revision < 0
+            || document["schema"] != 2
+            || !document["turns"].is_array()
+            || !document["conditions"].is_object()
+            || !document["bindings"].is_object()
+        {
+            return Err("Invalid Architect coordinator state".into());
+        }
+        let payload = serde_json::to_string(&document).map_err(|e| e.to_string())?;
+        if payload.len() > 16_000_000 {
+            return Err("Architect queue exceeds the 16 MB state limit".into());
+        }
+        let mut connection = self.0.lock().map_err(|e| e.to_string())?;
+        let transaction = connection
+            .transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)
+            .map_err(|e| e.to_string())?;
+        let current: i64 = transaction
+            .query_row(
+                "SELECT revision FROM architect_state WHERE id=1",
+                [],
+                |row| row.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?
+            .unwrap_or(0);
+        if current != revision {
+            return Err(
+                "Architect coordinator changed in another session. Reload before dispatching."
+                    .into(),
+            );
+        }
+        let next = revision
+            .checked_add(1)
+            .ok_or("Architect revision exhausted")?;
+        transaction.execute("INSERT INTO architect_state VALUES (1,?1,?2) ON CONFLICT(id) DO UPDATE SET revision=excluded.revision,payload=excluded.payload", params![next,payload])
+            .map_err(|e| e.to_string())?;
+        transaction.commit().map_err(|e| e.to_string())?;
+        Ok(next)
     }
     pub fn save(&self, chat: Value) -> Result<(), String> {
         let id = chat["id"].as_str().ok_or("Missing conversation ID")?;
@@ -118,6 +206,25 @@ impl ConversationStore {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn architect_state_persists_and_rejects_stale_reservations() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(root.path()).unwrap();
+        let other = ConversationStore::open(root.path()).unwrap();
+        let mut queued = serde_json::json!({"schema":2,"turns":[{"id":"turn","state":"queued"}],"conditions":{},"bindings":{}});
+        assert_eq!(store.save_architect_state(0, queued.clone()).unwrap(), 1);
+        queued["turns"][0]["state"] = "dispatching".into();
+        assert_eq!(store.save_architect_state(1, queued.clone()).unwrap(), 2);
+        assert!(store.save_architect_state(1, queued.clone()).is_err());
+        assert!(other.architect_state().is_err());
+        assert!(other.save_architect_state(2, queued.clone()).is_err());
+        drop(store);
+        let reopened = ConversationStore::open(root.path()).unwrap();
+        assert_eq!(
+            reopened.architect_state().unwrap(),
+            serde_json::json!({"revision":2,"document":queued})
+        );
+    }
     #[test]
     fn pages_keep_equal_timestamp_records_and_scope_direct_reads() {
         let root = tempfile::tempdir().unwrap();

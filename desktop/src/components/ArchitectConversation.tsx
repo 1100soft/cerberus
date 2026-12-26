@@ -1,4 +1,5 @@
 import {useState, type ComponentProps} from 'react';
+import {useArchitectSession,selectArchitectSession} from '../lib/architectQueue';
 import {AgentComposer} from './AgentComposer';
 import {useExternalIdentities} from '../lib/externalIdentities';
 
@@ -6,14 +7,12 @@ const defaultRole = `You are the architect for this project. Read AGENTS.md and 
 
 export function useArchitectConversation(repositoryId:string) {
   const key = `gitcerberus.architect:${repositoryId}`;
-  const [session,setSession] = useState(() => localStorage.getItem(key) || '');
+  const session=useArchitectSession(repositoryId);
   const [role,setRole] = useState(() => localStorage.getItem(`${key}:role`) || defaultRole);
   return {
     session,role,
     select(id:string) {
-      if (id) localStorage.setItem(key,id);
-      else localStorage.removeItem(key);
-      setSession(id);
+      void selectArchitectSession(repositoryId,id).catch(error=>window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)})));
     },
     saveRole(value:string) {
       if (value === defaultRole) localStorage.removeItem(`${key}:role`);

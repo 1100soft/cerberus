@@ -60,7 +60,10 @@ sampling real Review verdicts, architecture bypasses and native delivery receipt
 Batch 3 follow-up is accepted and integrated at dd69941. See the [coordinator
 review and integration](03-recovery-review.md). Recovery is active through
 the runtime; existing enabled states and optional CI startup rerun are preserved.
-The first real native delivery succeeded for 9200fa5. Continue with Batch 2b.
+The first real native delivery succeeded for 9200fa5.
+Batch 2b is now integrated at 9f2b40a; see [implementation and coordinator
+acceptance](02b-implementation.md). The shared Architect coordinator is active.
+Continue with Batch 4, addressing observed missing Review verdicts first.
 
 ## Common assignment instructions
 
