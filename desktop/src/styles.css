@@ -1048,7 +1048,8 @@ input[type="number"] { text-align: right; }
 .automation-page .saved-prompt-list article strong, .automation-page .saved-prompt-list article small { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; }
 .automation-page .saved-prompt-list article > div:first-child { overflow: visible; }
 
-.automation-list-header { flex-wrap: wrap; }
+.automation-list-header { flex-wrap: nowrap; }
+.automation-list-header > div { min-width: 0; flex: 1 1 auto; }
 .automation-runtime-dialog .automation-dialog-content { display: flex; flex-direction: column; gap: 12px; }
 .handoff-retention-field { display: flex; align-items: center; flex-wrap: wrap; gap: 12px; }
 .handoff-retention-field input { width: 8em; }
@@ -1446,6 +1447,7 @@ input[type="number"] { text-align: right; }
 .automation-panes { display: grid; grid-template-columns: minmax(0, 2fr) minmax(0, 3fr); gap: 14px; flex: 1; min-height: 0; min-width: 0; }
 .automation-list-pane, .automation-graph-pane { display: flex; flex-direction: column; min-width: 0; min-height: 0; }
 .automation-graph-pane { border: 1px solid var(--border-control); border-radius: 8px; }
+.automation-graph-pane > header, .automation-graph-controls, .automation-loop-warning, .automation-graph-pane > .panel-copy { flex: none; }
 .automation-graph-pane > header { display: flex; align-items: center; flex-wrap: wrap; justify-content: space-between; gap: 6px; padding: 8px 10px; }
 .automation-graph-pane h3 { margin: 0; font-size: .95rem; }
 .automation-graph-pane > header .app-select { max-width: 100%; }
@@ -1500,7 +1502,7 @@ input[type="number"] { text-align: right; }
 .automation-graph-event > button { border-radius: 50%; padding-inline: 15px; }
 .automation-graph-controls { display: flex; justify-content: flex-end; flex-wrap: wrap; align-items: center; gap: 6px 12px; padding-inline: 10px; }
 .automation-graph-controls button { display: inline-grid; place-items: center; padding: 4px; }
-.automation-graph-legend { display: flex; flex-wrap: wrap; gap: 4px 12px; font-size: .75rem; }
+.automation-graph-legend { display: flex; flex-wrap: nowrap; gap: 4px 12px; font-size: .75rem; }
 .automation-graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .automation-graph-legend svg { color: var(--accent-codex); }
 .automation-graph-pane [data-automation-type="agent"] { --automation-contour: var(--accent-codex-border); }
