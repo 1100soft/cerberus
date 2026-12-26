@@ -1,85 +1,133 @@
-# Batch 2b implementation handoff
+# Batch 2b implementation and review follow-up
 
-Branch `automation/batch-2b-architect`, based on e495671 (accepted Batch 3
-integration). Implementation commits 5eb1bee and 2c5e638. Implementation is isolated in the sibling worktree. No live
-workflow definitions, account assignments or project checkouts were modified
-during implementation. No paid provider turn, live delivery or email was
-initiated for validation.
+Branch `automation/batch-2b-architect`, rebased from the reviewed checkpoint
+76c78de onto current wip 806df17 (including the accepted Batch 3 recovery,
+writer-conflict recovery and 150% zoom fix). Follow-up implementation 2459cee. The work remains isolated for
+coordinator review. The user's live Tauri process and workflow definitions
+were left in place. The validation used disposable repositories and mocked
+provider/network operations.
 
-## Implementation
+## Shared Architect
 
-- `agentChats.ts` owns the project Architect lease, turn metadata and
-  context exchange. The project preference for the currently selected
-  interactive chat continues to identify the canonical interactive session.
-  Previously separate interactive conversations stay available through the
-  session selector. Completed historical responses from another context are
-  bounded and supplied as context data. Repository decision documents remain
-  the durable architecture record.
-- `architectQueue.ts` persists interactive messages before dispatch, with
-  the selected session, account, model, effort, permissions and input.
-  Dispatch uses the existing agent transport. On restart, a dispatching input
-  with a durable conversation record belongs to conversation recovery; a
-  dispatch without evidence remains blocked for inspection. The interactive
-  reader offers explicit continuation of a recorded interrupted turn in its
-  original session with the original account and permissions. Queued messages
-  retain their original input across provider switches. A different selected
-  session requires restoring the original selection before retry.
-- The scheduler coordinates maintenance and repair through the same lease
-  and retains native handoff queues. Commit-only Architect events persist
-  until the first durable run log; restart reconciles them against existing
-  logs. The critical reviewer remains independent. Existing recovery
-  reservations and worktree/commit guards remain in use.
-- The transcript records schema-1 origin, run/turn identity, profile,
-  mode, checkout and commit, provider session and completion state. The
-  Architect reader defaults to interactive messages and can reveal automation
-  history. The run log captures the assistant messages tagged for its own
-  run. Untagged legacy records continue through the previous recovery path.
+- `agentChats.ts` presents one project transcript across its native sessions.
+  The canonical interactive session remains the user's execution selection.
+  Earlier sessions and their original provider IDs are retained; copied
+  messages are deduplicated by original message ID. The transcript shows
+  interactive history by default and can reveal tagged maintenance and repair
+  prompts, progress and responses. Its scroll key belongs to the project.
+  Run logs retain only messages belonging to the original run ID.
+- `architectQueue.ts` owns the version-2 coordinator document in the existing
+  native conversation database (`conversation_store.rs`). A native process
+  lock and SQLite compare-and-replace transaction guard the revision.
+  Interactive input, canonical session selection, account binding, ready
+  automatic turns and partial condition sets share this storage. A turn is
+  reserved durably before dispatch; separate projects can proceed concurrently.
+  Browser quota does not limit desktop queue writes. A failed write leaves the
+  previously committed document intact. The state record has a 16 MB limit.
+- The scheduler transfers complete Architect condition sets into that queue
+  transactionally before removing them or claiming a handoff. Automatic turns
+  retain the exact branch/SHA, selected handoff, CI attempt, conditions and
+  workflow revision. The account resolved from existing settings is captured
+  when available. A disconnected explicit assignment retains its identity.
+  Execution revalidates the definition, target, account and original native
+  handoff flags. A changed definition or account produces a visible blocked
+  input or run rather than switching accounts silently. Manual Run once uses
+  the same queue. The existing durable retry attempt reservation remains the
+  recovery owner, subject to the Architect process ownership and project lease.
+- After a restart, a reserved interactive turn with a conversation checkpoint,
+  or an automatic turn with its exact run log, belongs to existing recovery.
+  A dispatch with no checkpoint remains blocked for inspection. Deferred
+  preflight conditions retain the original queue input and retry after a delay.
+  Queued follow-ups bind to a preceding turn's newly created session when the
+  intended account, provider, permissions, model and effort agree. Other
+  session/account changes remain explicit. Interrupted interactive turns can
+  continue in their saved native session through the queue.
+- The current session preference is migrated to native storage. A sole legacy
+  interactive session with a saved provider reference is selected automatically
+  when there is no existing preference. Multiple earlier sessions remain
+  explicitly selectable. Legacy browser interactive and commit inputs migrate
+  after their native replacement is durable; incompatible legacy commit
+  revisions remain retained for inspection. No workflow definition schema change
+  is required. Existing enabled states, role instructions and account routes
+  remain in use.
 
-## Provider capability boundary
+## Provider capability and authority
 
-The Codex native resume resolver checks the session's repository and account,
-and validates its rollout cwd. Existing Cursor/Claude/Copilot adapters do
-not establish a verified combined cross-checkout, per-turn credential and
-permission transition. This batch therefore uses the separate-native-session
-fallback for all providers. Existing automation session groups may reuse a
-native session in their established isolated worktree when its provider,
-profile, permission and model are compatible. A maintenance turn retains the
-approved revision and existing worktree advance guard. Interactive transitions
-use the existing fresh-session behavior, with historical data supplied to the
-new context. No provider history IDs are merged.
+The project transcript is shared even when native provider sessions require
+different execution contexts. The native Codex resolver validates the exact
+repository location, provider/account and rollout. A new native fixture creates
+a disposable Git repository and linked checkout at the same approved SHA,
+proves that an interactive session resolves in its original checkout, and
+proves that resuming it in the linked automation checkout is refused. Both
+working trees remain at the approved commit.
 
-No workflow schema change is required. Historical automation conversations
-that can be matched to existing role definitions are identified without
-deleting their sessions. An ambiguous legacy session remains available
-through its original log. The original automation account and provider
-configuration continue to govern automated work.
+The existing Codex subscription transport fixture now checks read-only,
+workspace-write and full-access resume parameters, including cwd, exact
+session ID, account verification, workspace writable roots and turn approval
+policy. The CLI adapter also sets its explicit sandbox on resume. Codex can
+therefore reuse an existing verified session in the same checkout when the
+user changes permission mode. Cross-checkout reuse would require changing
+the native resolver's ownership contract and verifying safe transitions in
+the actual provider runtime. Other providers have no verified combined
+cross-checkout, per-turn credential and tool-permission contract; the fallback
+retains their separate native sessions. The current interactive binding and
+the automated workflow's configured account remain explicit, so this limitation
+cannot force a configured provider change.
 
-## Validation and outstanding acceptance
+Bounded recent authored history and completed responses from other Architect
+sessions supply context when changing providers or native execution contexts.
+The current repository's architecture documents remain the durable source of
+accepted decisions. Automated maintenance and repair preserve their established
+isolated worktree and approved-revision guard. Critical architecture review
+remains independent. Native delivery and selective maintenance contracts are
+unchanged.
 
-Passed the production build (type checks, dropdown/style checks and Vite),
-`check-chat.mjs`, `check-conversations.mjs`,
-`check-conversation-display.mjs`, `check-conversation-activity.mjs`,
-`check-conversation-recovery.mjs`, `check-agents.mjs`,
-`check-automation-config.mjs`, and `check-automation-recovery.mjs`.
-The recovery fixture also exercises different checkout and permission
-transitions, concurrent project leases, filtered transcripts, exact run
-slices and restart of queued user messages. The chat fixture was updated to
-use the typed busy preflight contract introduced by Batch 3.
+## Review findings and verification
 
-The standalone WebKitGTK viewport fixture passed at 900×620, 1100×700,
-1720×1080 and 2200×700, including the new Architect controls at 100%, 140%
-and 150% zoom. Live-component WebKit checks including saved prompts,
-handoffs, and dropdown interaction remain pending. The user's existing Tauri development server owns
-port 3000 and serves the original checkout, so it was left running. There are
-no Rust source changes. The provider capability checks exercise the
-conservative frontend policy and existing native contract, without live
-provider invocations.
+The follow-up addresses the review's split-queue, browser-quota, pending-event
+reservation, shared-transcript, canonical migration and missing-test findings.
+Automatic and interactive turns use the same coordinator document and
+reservation lifecycle, with per-run recovery delegated to the existing native
+conversation and automation-log owners. Cross-checkout native sessions remain
+the explicit, verified/conservative provider capability fallback.
 
-Remaining acceptance gaps include verifying the shared queue across
-composite automatic conditions and manual automation requests, comprehensive
-crash windows for queued automatic dispatch, explicit recovery of ambiguous
-legacy sessions, and actual provider-specific resume capability evidence.
-The interactive queue and queued commit inputs use browser storage
-subject to its quota. A durable cross-process queue transaction and unified
-authoritative account selection across existing workflow definitions remain
-follow-up work. Verify these boundaries before live activation or integration.
+Actual checks on the rebased implementation:
+
+- Production build, TypeScript, stylesheet and dropdown integrity checks passed.
+- `check-chat.mjs`, `check-chat-persistence.mjs`,
+  `check-conversations.mjs`, `check-conversation-display.mjs`,
+  `check-conversation-activity.mjs`, `check-conversation-recovery.mjs`,
+  `check-agents.mjs`, `check-automation-config.mjs`,
+  `check-automation-recovery.mjs`, and `check-ci-access-notice.mjs` passed.
+- The coordinator fixture covers native revisioned writes while browser quota
+  is exhausted, composite automatic inputs, project ordering, independent
+  projects, newly created session binding and uncertain dispatch on restart.
+- `check-saved-prompts.py` and `check-handoffs.py` passed on an isolated
+  HTTP fixture server using Vite middleware and an OS-selected local port.
+  The existing Tauri development server on port 3000 was left in place.
+- `check-architect-ui.py` passed in WebKitGTK, covering earlier native-session
+  history, deduplication, automated reveal, keyboard selection, Escape,
+  outside-click dismissal and scroll preservation at 100%, 140% and 150%
+  zoom. One early attempt caught the fixture opening the dropdown during
+  layout-generated scrolling; the settled-layout check subsequently passed.
+- `check-viewport.py` passed at 900×620, 1100×700, 1720×1080 and 2200×700.
+- `check-native-delivery-dispatch.py` passed ordinary delivery, selective
+  bypass, staged maintenance, critical review, repair, release, fallback and
+  retry paths. Its new interleaving case holds an interactive Architect turn
+  open while a complete commit + handoff maintenance input queues, then checks
+  the exact approved SHA, isolated checkout, original account and automated
+  permission mode on execution. The fixture counted 13 native deliveries and
+  25 automation model calls, including the necessary review/repair paths.
+- Native `cargo check` and `cargo test` passed (294 library tests, six
+  intentionally ignored, four integration tests). The new checkout and
+  coordinator state tests passed. The expanded Codex permission-mode
+  transport fixture passed a subsequent targeted native test. The repository
+  already fails whole-crate `cargo fmt --check` on wip (546 diff hunks).
+  The new native storage code and added native functions/test are formatted;
+  the remaining formatting hunks are existing code.
+
+No live paid model invocations verified cross-checkout provider behavior.
+The existing strict native resolver and explicit transport parameters are the
+acceptance evidence for retaining separate cross-checkout native sessions.
+Coordinator review and the existing revision-aware rollout gate still apply;
+the implementation has not been activated against production workflows.
