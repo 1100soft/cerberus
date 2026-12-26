@@ -1,4 +1,4 @@
-import {useState, type ComponentProps} from 'react';
+import {useEffect, useState, type ComponentProps} from 'react';
 import {AgentComposer} from './AgentComposer';
 import {useExternalIdentities} from '../lib/externalIdentities';
 
@@ -7,6 +7,11 @@ const defaultRole = `You are the architect for this project. Read AGENTS.md and 
 export function useArchitectConversation(repositoryId:string) {
   const key = `gitcerberus.architect:${repositoryId}`;
   const [session,setSession] = useState(() => localStorage.getItem(key) || '');
+  useEffect(()=>{
+    const changed=(event:Event)=>{if((event as CustomEvent<string>).detail===repositoryId)setSession(localStorage.getItem(key)||'');};
+    window.addEventListener('architect-session-changed',changed);
+    return()=>window.removeEventListener('architect-session-changed',changed);
+  },[repositoryId,key]);
   const [role,setRole] = useState(() => localStorage.getItem(`${key}:role`) || defaultRole);
   return {
     session,role,

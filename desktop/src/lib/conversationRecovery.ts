@@ -16,10 +16,11 @@ export function conversationFromLog(log:AutomationLog,profile:AgentProfile,name:
   }catch{/* Formatted output remains readable even when it is not JSON. */}
   const newer=existing&&existing.updatedAt>log.createdAt;
   const complete=log.status==='completed'||log.status==='running'&&!log.operationFailure&&!log.conversation?.operationFailure&&!existing?.operationFailure&&(idle&&!!reply||newer&&existing.status==='Completed');
-  const messages=newer?complete&&existing.status!=='Completed'?[...existing.messages.slice(0,-1),{...existing.messages.at(-1)!,text:reply}]:existing.messages:[{id:`${log.runId}-prompt`,role:'user',text:log.conversation?.prompt||existing?.messages.find(message=>message.role==='user')?.text||log.command},{id:`${log.runId}-reply`,role:'assistant',text:reply}];
+  const turn=log.conversation?.architectTurn;
+  const messages=newer?complete&&existing.status!=='Completed'?[...existing.messages.slice(0,-1),{...existing.messages.at(-1)!,text:reply}]:existing.messages:[{architectTurn:turn,id:`${log.runId}-prompt`,role:'user',text:log.conversation?.prompt||existing?.messages.find(message=>message.role==='user')?.text||log.command},{architectTurn:turn,id:`${log.runId}-reply`,role:'assistant',text:reply}];
   const metadata=log.conversation;
   return {...existing,id:metadata?.id||existing?.id||log.retry?.chatId||`recovered-${log.runId}`,repositoryId:log.repositoryId,profile:metadata?.profile||profile,name:existing?.name||metadata?.name||name,
-    operationFailure:metadata?.operationFailure??existing?.operationFailure,externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
+    architectTurn:metadata?.architectTurn??existing?.architectTurn,operationFailure:metadata?.operationFailure??existing?.operationFailure,externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
     stopRequested:metadata?.stopRequested??existing?.stopRequested,
     mode:metadata?.mode||existing?.mode||'full',model:metadata?.model||existing?.model,reasoningEffort:metadata?.reasoningEffort||existing?.reasoningEffort,
     activity:newer?existing.activity||log.activity:log.activity,messages,

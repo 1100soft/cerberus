@@ -209,7 +209,11 @@ The following workflow fields are available in the JSON editor:
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
   configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
-  repair rule use the same conversation.
+  repair rule use the same conversation. Maintenance and repair roles also
+  share the project's Architect turn lease with interactive messages. Existing
+  account assignments and isolated checkout guards still determine execution.
+  A change in native session permissions, account, model or checkout requires
+  a separate native session when cross-context reuse cannot be verified.
 - For the same path list, `commitContent: "ordinary"` selects mixed or
   non-architecture commits, `"architecture"` selects architecture-only
   commits passing Git's diff checks, and `"architectureInvalid"` selects

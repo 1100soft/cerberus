@@ -2,6 +2,7 @@ import { CerberusAgentPanel } from './components/CerberusAgentPanel';
 import {useAutomationGraphPreload, type GraphAccounts} from './lib/useAutomationGraph';
 import {IssueFeedbackPage} from './components/IssueFeedbackPage';
 import {FeedbackPanel} from './components/FeedbackPanel';
+import { startArchitectQueue } from './lib/architectQueue';
 import { initializeAgentChats, useAgentsRunning } from './lib/agentChats';
 import { useAutomationRuns } from './lib/automationRuns';
 import { subscribe as subscribeConversationCache, repositoryHistoryWorking } from './lib/conversationCache';
@@ -44,7 +45,7 @@ function sameRepositoryList(current:Repository[],next:Repository[]){
 
 export function App() {
   const agentsRunning=useAgentsRunning(),liveAutomationRuns=useAutomationRuns();
-  useEffect(()=>{void initializeAgentChats();},[]);
+  useEffect(()=>{void initializeAgentChats();return startArchitectQueue();},[]);
   const [conversationStorageError,setConversationStorageError]=useState('');
   useEffect(()=>{const notice=(event:Event)=>setConversationStorageError(String((event as CustomEvent).detail));window.addEventListener('chat-storage-error',notice);return()=>window.removeEventListener('chat-storage-error',notice);},[]);
   useEffect(() => { document.body.classList.add("custom-tooltips"); return () => document.body.classList.remove("custom-tooltips"); }, []);

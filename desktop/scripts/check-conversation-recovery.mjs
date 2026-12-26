@@ -135,3 +135,81 @@ for(const provider of ['copilot','cursor','claude','codex']){
     error=>error.category==='unknown'&&!error.safeToRetry);
 }
 console.log('All four providers preserve typed preflight and accepted-session failures through returned errors and events');
+
+// A provider adapter must retain separate sessions when checkout or permission
+// changes. The logical project lease still allows unrelated projects to work.
+const profile={id:'architect-account',provider:'codex',label:'Architect'};
+const interactive={profile,mode:'edit',model:'chosen-model'};
+const maintenance={...interactive,mode:'full',automationContext:{runId:'isolated-checkout',commit:'approved-sha',architectOrigin:'maintenance'}};
+assert(chats.architectSessionTransition(interactive,maintenance));
+assert(chats.architectSessionTransition(maintenance,{...maintenance,automationContext:{...maintenance.automationContext,runId:'other-checkout'}}));
+assert(chats.architectSessionTransition(maintenance,{...maintenance,mode:'analyze'}));
+assert(!chats.architectSessionTransition(maintenance,maintenance));
+assert(chats.reserveArchitectAutomation('architect-one'));
+assert(!chats.reserveArchitectAutomation('architect-one'));
+assert(chats.reserveArchitectAutomation('architect-two'));
+chats.releaseArchitectAutomation('architect-one');
+assert(!chats.architectProjectBusy('architect-one'));
+assert(chats.architectProjectBusy('architect-two'));
+chats.releaseArchitectAutomation('architect-two');
+const turn=(runId)=>({schema:1,origin:'maintenance',runId,turnId:runId,mode:'full',accountId:profile.id,provider:profile.provider});
+const automatic={...record,...maintenance,id:'architect-maintenance',repositoryId:'architect-one',updatedAt:2000,messages:[
+  {id:'old',role:'assistant',text:'Old result',createdAt:10,architectTurn:turn('old')},
+  {id:'new',role:'assistant',text:'New result',createdAt:20,architectTurn:turn('new')},
+]};
+chats.restoreAgentConversation(automatic);
+assert.deepEqual(chats.architectRunMessages(automatic,'new').map(message=>message.text),['New result']);
+assert.deepEqual(chats.architectRunMessages(automatic,'unknown'),[]);
+assert.deepEqual(chats.architectTranscript('architect-one',undefined,false),[]);
+assert.equal(chats.architectTranscript('architect-one',undefined,true).length,2);
+assert.match(chats.architectContext('architect-one',undefined,true),/New result/);
+assert.equal(chats.architectContext('architect-two',undefined,true),'');
+console.log('Architect capability fallback, independent project leases, per-run transcript and bounded cross-context history passed');
+
+// A queued input survives a restart and keeps the selected account and mode.
+// Work on a different project is independent of the occupied checkout.
+const queueSource=await readFile(new URL('../src/lib/architectQueue.ts',import.meta.url),'utf8');
+const queueBusy=new Set(['queue-one']),queueCalls=[];
+globalThis.__architectQueueFixture={
+  busy:id=>queueBusy.has(id),chats:()=>[],
+  send:async(...args)=>{queueCalls.push(args);return 'session-'+args[0];},
+};
+const queueDependencies=moduleUrl(`
+export const architectProjectBusy=id=>globalThis.__architectQueueFixture.busy(id);
+export const currentAgentChats=()=>globalThis.__architectQueueFixture.chats();
+export const initializeAgentChats=async()=>{};
+export const subscribeAgentChats=()=>()=>{};
+export const sendAgentMessage=(...args)=>globalThis.__architectQueueFixture.send(...args);
+`);
+const queueModule=queueSource.replace("'./agentChats'",JSON.stringify(queueDependencies)).replace("'react'",JSON.stringify(moduleUrl('export const useSyncExternalStore=(_,read)=>read();')));
+const queue=await import(moduleUrl(queueModule));
+const stopQueue=queue.startArchitectQueue();
+await Promise.resolve();
+queue.enqueueArchitectTurn(['queue-one',profile,'Pending architectural decision','analyze']);
+queue.enqueueArchitectTurn(['queue-two',profile,'Independent decision','edit']);
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(queueCalls.length,1);
+assert.equal(queueCalls[0][0],'queue-two');
+assert.equal(queue.useArchitectQueue()[0].input[2],'Pending architectural decision');
+stopQueue();
+const restartedQueue=await import(moduleUrl(queueModule+'\n// Simulated restart'));
+assert.equal(restartedQueue.useArchitectQueue().length,1);
+queueBusy.clear();
+const stopRestarted=restartedQueue.startArchitectQueue();
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(queueCalls.length,2);
+assert.equal(queueCalls[1][1].id,profile.id);
+assert.equal(queueCalls[1][3],'analyze');
+assert.equal(restartedQueue.useArchitectQueue().length,0);
+stopRestarted();
+console.log('Queued Architect input survives restart, preserves account and mode, and allows concurrent independent projects');
+const interruptedInput=['queue-interrupted',profile,'Possibly accepted turn','analyze'];
+stored.set('gitcerberus.architectQueue.v1',JSON.stringify([{schema:1,id:'uncertain-turn',input:interruptedInput,state:'dispatching'}]));
+const interruptedQueue=await import(moduleUrl(queueModule+'\n// Interrupted dispatch fixture'));
+const stopInterrupted=interruptedQueue.startArchitectQueue();
+await new Promise(resolve=>setTimeout(resolve,0));
+assert.equal(queueCalls.length,2,'An uncertain dispatch was replayed after restart');
+assert.equal(interruptedQueue.useArchitectQueue()[0].state,'blocked');
+assert.match(interruptedQueue.useArchitectQueue()[0].error,/interrupted/i);
+stopInterrupted();
+console.log('Unacknowledged dispatch survives restart without an automatic replay');

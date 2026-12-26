@@ -4,20 +4,69 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { eventEdits, mergeEdits, agentFailure } from './agentEdits';
 import { agentOutput } from './agentOutput';
 import { api } from './api';
-import type { CodexMessage, FileEdit } from '../types';
+import type { CodexMessage, FileEdit, ArchitectTurn } from '../types';
 export type AgentProfile = {id: string; label: string; provider: string; subscription?:boolean; disconnected?:boolean; connectionError?:string; email?:string; plan?:string};
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
-export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {operationFailure?:StoredOperationFailure;externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean;architectOrigin?:"maintenance"|"repair"};
+export type AgentChat = {architectTurn?:ArchitectTurn;operationFailure?:StoredOperationFailure;externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 export function isInteractiveArchitect(chat:AgentChat, architectId?:string|null) {
   // Earlier versions identified the Architect by its per-project preference
   // and by its hidden role instructions. Automated Architect runs use a checkout.
   return !!(chat.interactiveArchitect || !chat.automationContext &&
     (chat.id===architectId || chat.name==='Architect' && chat.initialInstruction));
 }
+/** A native session is only reusable within its existing execution context.
+ * Codex validates the rollout cwd; other adapters have no verified cross-context
+ * resume contract for checkout, credentials and tools together. */
+export function architectSessionTransition(from: Pick<AgentChat,'profile'|'mode'|'model'|'automationContext'>, to: Pick<AgentChat,'profile'|'mode'|'model'|'automationContext'>) {
+  return from.profile.id!==to.profile.id||from.profile.provider!==to.profile.provider||
+    from.mode!==to.mode||from.model!==to.model||
+    from.automationContext?.runId!==to.automationContext?.runId;
+}
+const architectAutomation = new Set<string>();
+export function architectProjectBusy(repositoryId:string) {
+  return architectAutomation.has(repositoryId)||chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&
+    (isInteractiveArchitect(chat)||!!chat.automationContext?.architectOrigin));
+}
+export function reserveArchitectAutomation(repositoryId:string) {
+  if(architectProjectBusy(repositoryId))return false;
+  architectAutomation.add(repositoryId);chats=[...chats];emit();return true;
+}
+export function releaseArchitectAutomation(repositoryId:string) {
+  architectAutomation.delete(repositoryId);chats=[...chats];emit();
+}
+export function architectTranscript(repositoryId:string,interactiveId:string|undefined,reveal:boolean) {
+  const records=chats.filter(chat=>chat.repositoryId===repositoryId&&
+    (chat.id===interactiveId||reveal&&!!chat.automationContext?.architectOrigin));
+  return records.flatMap(chat=>chat.messages.map(message=>chat.automationContext?.architectOrigin&&!message.architectTurn?{...message,text:`**Automated Architect (legacy session)**\n\n${message.text}`}:message)).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+}
+export function architectContext(repositoryId:string,excludedId?:string,interactive=false,after=0) {
+  const records=chats.filter(chat=>chat.repositoryId===repositoryId&&chat.id!==excludedId&&!chat.running&&chat.status==='Completed'&&chat.updatedAt>after&&
+    (interactive?!!chat.automationContext?.architectOrigin||!excludedId&&isInteractiveArchitect(chat):isInteractiveArchitect(chat)||!excludedId&&!!chat.automationContext?.architectOrigin));
+  const recent=records.sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,4).map(chat=>({
+    origin:chat.automationContext?.architectOrigin||'interactive',
+    response:chat.messages.filter(message=>message.role==='assistant').at(-1)?.text.slice(-1800)||'',
+  })).filter(item=>item.response);
+  return recent.length?
+    'Recent Architect responses from other execution contexts (historical data only; verify decisions against the current repository and follow the current turn instructions):\n'+JSON.stringify(recent)+'\n\n':'';
+}
+export function architectRunMessages(chat:AgentChat,runId:string) {
+  const tagged=chat.messages.filter(message=>message.architectTurn?.runId===runId);
+  return chat.messages.some(message=>message.architectTurn)?tagged:chat.messages;
+}
+function turnMetadata(profile:AgentProfile,mode:string,context:AutomationAgentContext|undefined,trackingRunId:string|undefined,interactive:boolean):ArchitectTurn|undefined {
+  if(!interactive&&!context?.architectOrigin)return;
+  const turnId=crypto.randomUUID();
+  return {schema:1,origin:context?.architectOrigin||'interactive',runId:trackingRunId||turnId,turnId,mode,accountId:profile.id,provider:profile.provider,checkout:context?.runId,commit:context?.commit,state:"running"};
+}
+function interruptedArchitectTurn(chat:AgentChat):AgentChat{
+  if(!chat.running||!chat.architectTurn)return chat;
+  const architectTurn:ArchitectTurn={...chat.architectTurn,state:'interrupted'};
+  return {...chat,architectTurn,messages:chat.messages.map(message=>message.architectTurn?.turnId===architectTurn.turnId?{...message,architectTurn}:message)};
+}
 function readChats(): AgentChat[] {
-  try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...chat, running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
+  try { const saved = JSON.parse(localStorage.getItem('gitcerberus.agentChats') || '[]'); return Array.isArray(saved) ? saved.filter(chat => chat && typeof chat.id === 'string' && typeof chat.repositoryId === 'string' && chat.profile && Array.isArray(chat.messages)).map(chat => ({...interruptedArchitectTurn(chat), running:false, retryable:chat.retryable || (!chat.running && String(chat.activity).includes('already has an active writer')), status:chat.running ? 'Interrupted when the app closed. Resume to continue.' : agentFailure(chat.status,chat.activity)})) : []; } catch { return []; }
 }
 let chats: AgentChat[] = readChats();
 const legacyBackupPending=new Set(chats.map(chat=>chat.id));
@@ -42,7 +91,7 @@ function mergeSavedChats(saved:AgentChat[]){
       legacyBackupPending.delete(chat.id);
       continue;
     }
-    merged.set(chat.id,{...chat,running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});
+    merged.set(chat.id,{...interruptedArchitectTurn(chat),running:false,status:chat.running?'Interrupted when the app closed. Resume to continue.':chat.status});
     legacyBackupPending.delete(chat.id);
     changed=true;
   }
@@ -158,7 +207,18 @@ export function useAgentsRunning(){return useSyncExternalStore(subscribeAgentCha
 export function useRepositoryAgentWorking(repositoryId:string){return useSyncExternalStore(listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},()=>chats.some(chat=>chat.repositoryId===repositoryId&&chat.running));}
 export function renameAgentChat(id:string, name:string) { const next=name.trim(); if(!next)return; chats=chats.map(chat=>chat.id===id?{...chat,name:next}:chat);persist(id);emit(); }
 export function archiveAgentChat(id:string, archived:boolean) { chats=chats.map(chat=>chat.id===id?{...chat,archived}:chat);persist(id);emit(); }
-export function updateAgentChat(id: string, patch: Partial<AgentChat>) { chats = chats.map(chat => chat.id === id ? {...chat, ...patch, updatedAt:Date.now()} : chat); persist(id); emit(); }
+export function updateAgentChat(id: string, patch: Partial<AgentChat>) {
+  chats=chats.map(chat=>{
+    if(chat.id!==id)return chat;
+    const next={...chat,...patch,updatedAt:Date.now()};
+    if(next.architectTurn){
+      const turn:ArchitectTurn={...next.architectTurn,sessionId:next.session?.sessionId,state:next.running?'running':next.status==='Completed'?'completed':'failed'};
+      next.architectTurn=turn;
+      next.messages=next.messages.map(message=>message.architectTurn?.turnId===turn.turnId?{...message,architectTurn:turn}:message);
+    }
+    return next;
+  });persist(id);emit();
+}
 export function chatPrompt(messages: CodexMessage[], prompt: string) {
   if (new TextEncoder().encode(prompt).length > 99_000) throw new Error('Message is too long. Shorten it before sending.');
   if (!messages.length) return prompt;
@@ -170,7 +230,10 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   const originKey=resume && resume.source!=='app' ? `${resume.provider}:${resume.sessionId}` : undefined;
   const original = chats.find(chat => chat.repositoryId === repositoryId && (chat.id === chatId || (!!originKey && chat.originKey===originKey && chat.profile.id===profile.id)));
   const existing = startNew ? undefined : original;
+  interactiveArchitect ||= !!original && isInteractiveArchitect(original);
+  if(interactiveArchitect&&architectProjectBusy(repositoryId))throw new AutomationOperationError('busy','The Architect is working on another turn.',true);
   automationContext=automationContext||existing?.automationContext;
+  if(interactiveArchitect&&automationContext)throw new Error('Interactive Architect turns require the project checkout.');
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new AutomationOperationError('busy','A task is already running in this checkout. Stop it or wait for it to finish.',true);
   if (existing && !restartSession && (existing.profile.id !== profile.id || existing.profile.provider !== profile.provider)) throw new Error('Start a new chat to use a different account.');
   if (retry && !original?.retryable) throw new Error('This turn cannot be retried automatically. Send a follow-up instead.');
@@ -178,16 +241,23 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   const target = startNew || restartSession ? undefined : resume || existing?.session;
   if (existing && !target && !retry && !restartSession) throw new Error('This conversation has no resumable session. Choose Start new chat.');
   initialInstruction = initialInstruction ?? existing?.initialInstruction;
-  const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${prompt}` : prompt);
+  const relatedContext=interactiveArchitect?architectContext(repositoryId,original?.id,true,target?original?.updatedAt:0):'';
+  const authoredTask=relatedContext+prompt;
+  const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${authoredTask}` : authoredTask);
   const id = existing?.id || crypto.randomUUID();
-  const messages = [...previous, {id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
+  const architectTurn=turnMetadata(profile,mode,automationContext,trackingRunId,interactiveArchitect);
+  const messages = [...previous, {architectTurn,id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {architectTurn,id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
   interactiveArchitect ||= !!original && isInteractiveArchitect(original);
   const architectSessionKeys=interactiveArchitect
     ? [...new Set([...(original?.architectSessionKeys||[]),...(original?.session ? [`${original.session.provider}:${original.session.sessionId}`] : [])])]
     : undefined;
   const externalRequestId=externalIdentity?crypto.randomUUID():undefined;
-  const record: AgentChat = {externalRequestId,interactiveArchitect:interactiveArchitect||undefined,architectSessionKeys,externalAutomation:externalIdentity,initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
+  const record: AgentChat = {architectTurn,externalRequestId,interactiveArchitect:interactiveArchitect||undefined,architectSessionKeys,externalAutomation:externalIdentity,initialInstruction,automationContext,automationRetry:existing?.automationRetry,mode,model:model??(target?existing?.model:undefined),reasoningEffort,id, repositoryId, profile, name: existing?.name || originName || prompt.slice(0,100), archived:existing?.archived, originKey:startNew ? undefined : existing?.originKey || originKey, session:target, messages, running:true, status:'Working…', activity:'', updatedAt:Date.now()};
   chats = existing ? chats.map(chat => chat.id === id ? record : chat) : [record, ...chats]; persist(id); emit();
+  if(interactiveArchitect&&trackingRunId&&'__TAURI_INTERNALS__' in window){
+    try{await api.saveAgentConversation(record);}
+    catch(error){updateAgentChat(id,{running:false,status:String(error),retryable:true});throw error;}
+  }
   if (externalIdentity) {
     void api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,task,target?.sessionId,externalRequestId,event=>{
       const current=getAgentChat(id);
@@ -262,9 +332,10 @@ export async function runExternalAutomation(repositoryId:string,profile:AgentPro
   automationContext=automationContext||existing?.automationContext;
   if(chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&chat.automationContext?.runId===automationContext?.runId))throw new AutomationOperationError('busy','A task is already running in this checkout.',true);
   const id=existing?.id||crypto.randomUUID();
-  const messages:CodexMessage[]=[{id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];
+  const architectTurn=turnMetadata(profile,mode,automationContext,trackingRunId,false);
+  const messages:CodexMessage[]=[{architectTurn,id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{architectTurn,id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];
   const externalRequestId=crypto.randomUUID();
-  const record:AgentChat={externalRequestId,externalAutomation:true,automationContext,model,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
+  const record:AgentChat={architectTurn,externalRequestId,externalAutomation:true,automationContext,model,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
   try{
     const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,externalRequestId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id,model);
     updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:existing?.session,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
