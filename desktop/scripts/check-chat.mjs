@@ -13,7 +13,8 @@ source = source.replace("'./api'", JSON.stringify(dataModule('export const api =
  .replace("'react'", JSON.stringify(dataModule('export const useSyncExternalStore = (_,snapshot) => snapshot();')))
  .replace("'@tauri-apps/api/core'", JSON.stringify(dataModule('export class Channel {} export const invoke = (...args) => globalThis.__chatTestInvoke(...args);')))
  .replace("'./agentEdits'", JSON.stringify(dataModule(await readFile(new URL('../src/lib/agentEdits.ts',import.meta.url),'utf8'))))
- .replace("'./agentOutput'", JSON.stringify(dataModule(await readFile(new URL('../src/lib/agentOutput.ts',import.meta.url),'utf8'))));
+ .replace("'./agentOutput'", JSON.stringify(dataModule(await readFile(new URL('../src/lib/agentOutput.ts',import.meta.url),'utf8'))))
+ .replace("'./automationRecovery'", JSON.stringify(dataModule(await readFile(new URL('../src/lib/automationRecovery.ts',import.meta.url),'utf8'))));
 const {sendAgentMessage,useAgentChats,chatPrompt,stopAgentChat} = await import(dataModule(source));
 const profile = {id:'work',provider:'codex',label:'Work'};
 const id = await sendAgentMessage('repo1',profile,'Review this','analyze');
