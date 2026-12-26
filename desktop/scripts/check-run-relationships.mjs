@@ -17,3 +17,10 @@ assert.equal(runRelationships({...review,handoffName:'revise',handoffId:'origina
 // Enrichment is used when a full dialog entry lacks the separately stored producer index.
 assert.equal(runRelationships({...producer,producedCommits:undefined},[producer,review]).children.length,1);
 console.log('Commit/handoff relationship joins use full SHAs, repository scope and actual trigger conditions');
+
+const native={...base,automationId:'delivery',runId:'native-run',handoffId:'review-run',handoffName:'publish',emittedHandoffs:['release-ready'],emittedHandoffIds:{'release-ready':'review-run'}};
+const originalReview={...review,emittedHandoffs:['publish']};
+const release={...base,automationId:'release',runId:'release-run',handoffName:'release-ready',handoffId:'review-run'};
+assert.equal(runRelationships(release,[originalReview,native,release]).parents[0].run.runId,'native-run');
+assert.deepEqual(runRelationships(originalReview,[originalReview,native,release]).children.map(edge=>edge.run.runId),['native-run']);
+assert.deepEqual(runRelationships(native,[originalReview,native,release]).children.map(edge=>edge.run.runId),['release-run']);

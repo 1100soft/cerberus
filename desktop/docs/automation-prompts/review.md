@@ -119,3 +119,28 @@ During review, record concise architectural consequences in the final response w
 For ordinary successful reviews, emit only the one approved delivery route with the exact implementation SHA and verified target. Cerberus holds that approval through Architect when the project has the staged architecture workflow enabled. Release reviews continue to use the exact manually authorized release contract.
 
 For an ordinary reconciliation or correction branch with explicitly configured Git tracking and no separate CI, Release, or Revise contract, independently verify that configured remote/ref against the original publication evidence. For an active branch, compare the trigger SHA to the local branch tip before reviewing for delivery. If it is a strict ancestor of the current tip, report SUPERSEDED and leave delivery to Review of the latest tip. For the current tip, review the complete outstanding delta against the verified destination. If a temporary branch has no verified delivery destination but the commit passes review, report LOCAL_ONLY and emit architecture-local-approved when architecture follow-up is appropriate. Preserve the commit and explain which authorization is missing. Use BLOCKED when necessary evidence for the review itself is unavailable or known delivery authorization conflicts.
+
+Native delivery approval contract (schema 1). Emit a JSON object for every
+approved publication or integration. Set reviewRun to this Review's outgoing
+handoff filename stem, even for ordinary non-release approvals. Include
+sourceBranch, reviewedSha, remoteUrl, and the exact observed destination tip
+under upstreamSha (null is allowed only with firstPublication:true). Publication
+uses remoteName and upstreamRef; integration uses targetRemote and targetRef.
+All refs are full refs/heads/... names. For a correction integration preserve
+its original saved Review, CI or release authorization evidence as required
+above. Preserve the complete releasePlan and flags when applicable. If the
+approved destination or exact checkpoint cannot be independently established,
+report BLOCKED. A native delivery action revalidates this evidence before any
+remote effect.
+
+
+Use the native contract's optional authorizationType only when it is
+established: trackedPublication, verifiedSameName, reviewedRevision,
+ciCorrection, or releasePreparation. The native resolver also accepts
+legacy approvals with the same verified fields and an omitted reviewRun
+when its original emission ID identifies a completed Review. Do not omit
+reviewRun in a newly authored approval. The scheduler owns staged
+architecture forwarding and may add deliverySha for a reviewed direct
+architecture child, architectureReviewRun and architecturePaths. Never
+supply or alter those fields in ordinary Review. A changed SHA requires a
+new actual review and completed producer checkpoint.

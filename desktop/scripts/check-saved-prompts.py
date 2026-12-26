@@ -26,7 +26,9 @@ script = r"""
  const accountPath=apiPath.replace('/lib/api.ts','/lib/automationAccounts.ts');
  const {automationAccount}=await import(accountPath);
  const githubAssignment=automationAccount({id:'fixture',displayName:'Fixture',localPath:'/tmp/fixture',identity:{id:'github-1',label:'GitHub user',connected:false}},'copilot',[],{defaultAccount:null,initialized:false,repositories:{}},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[]);
- assert(githubAssignment?.profile.id==='github-1'&&githubAssignment.route==='identity','Copilot ignored the project GitHub assignment when the identity list was stale');
+ assert(!githubAssignment,'Copilot accepted an unverified disconnected GitHub assignment');
+ const connectedGithub=automationAccount({id:'fixture',displayName:'Fixture',localPath:'/tmp/fixture',identity:{id:'github-1',label:'GitHub user',connected:true}},'copilot',[],{defaultAccount:null,initialized:false,repositories:{}},{identities:[],settings:{defaultAccounts:{},repositories:{}}},[{id:'github-1',label:'GitHub user',connected:true,providerUsername:'github-user'}]);
+ assert(connectedGithub?.profile.id==='github-1'&&connectedGithub.route==='identity','Copilot ignored the verified project GitHub assignment');
  const codexProfiles=['default-codex','project-codex'].map(id=>({id,label:id,provider:'codex',subscription:true}));
  const codexSettings={defaultAccount:'default-codex',initialized:true,repositories:{fixture:'project-codex'}};
  const noExternal={identities:[],settings:{defaultAccounts:{},repositories:{}}};

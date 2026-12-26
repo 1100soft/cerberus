@@ -31,6 +31,79 @@ fn file(repository:&Path,area:&str,name:&str,id:&str)->Result<PathBuf,String>{
     if !valid_id(id){return Err("Invalid handoff emission ID.".into());}
     Ok(folder(repository,area,name)?.join(format!("{id}.txt")))
 }
+pub fn delivery_emission_id(repository: &Path, name: &str, id: &str) -> Result<String, String> {
+    let path = file(repository, "forks", name, id)?;
+    match fs::read_to_string(path) {
+        Ok(original) if valid_id(original.trim()) => Ok(original.trim().into()),
+        Ok(_) => Err("Invalid original handoff emission ID.".into()),
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(id.into()),
+        Err(e) => Err(e.to_string()),
+    }
+}
+
+pub fn delivery_payload(
+    repository: &Path,
+    name: &str,
+    id: &str,
+) -> Result<serde_json::Value, String> {
+    let path = file(repository, "claimed", name, id)?;
+    validate_release_plan(repository, name, &path)?;
+    architecture_payload(&path)
+}
+
+pub fn retained_delivery_payload(
+    repository: &Path,
+    name: &str,
+    id: &str,
+) -> Result<serde_json::Value, String> {
+    for area in ["claimed", "consumed", "pending", "archived"] {
+        let path = file(repository, area, name, id)?;
+        if path.exists() {
+            return architecture_payload(&path);
+        }
+    }
+    Err("The original approval handoff is no longer retained.".into())
+}
+
+/// Delivery outputs use an approval-scoped ID so an interrupted run can
+/// reconcile emission even after a downstream subscriber claims the payload.
+pub fn delivery_emitted(repository: &Path, name: &str, id: &str) -> Result<bool, String> {
+    for area in ["pending", "claimed", "consumed", "archived"] {
+        if file(repository, area, name, id)?.exists() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+
+pub fn publish_delivery_once(
+    repository: &Path,
+    name: &str,
+    id: &str,
+    payload: &str,
+) -> Result<bool, String> {
+    if delivery_emitted(repository, name, id)? {
+        return Ok(false);
+    }
+    let path = file(repository, "outgoing", name, id)?;
+    if !path.exists() {
+        use std::io::Write;
+        let mut temporary =
+            tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid handoff directory")?)
+                .map_err(|e| e.to_string())?;
+        temporary
+            .write_all(payload.as_bytes())
+            .map_err(|e| e.to_string())?;
+        temporary.as_file().sync_all().map_err(|e| e.to_string())?;
+        temporary
+            .persist_noclobber(&path)
+            .map_err(|e| e.to_string())?;
+    } else if fs::read_to_string(&path).map_err(|e| e.to_string())? != payload {
+        return Err("Existing delivery output differs from the saved receipt.".into());
+    }
+    publish(repository, name, id)
+}
+
 pub fn architecture_revision(repository: &Path, name: &str, id: &str) -> Result<String, String> {
     if !matches!(name, "architecture-reviewed" | "architecture-check" | "architecture-repair") {
         return Err("Unknown architecture handoff".into());
@@ -64,10 +137,15 @@ pub fn outgoing_architecture_approval(repository: &Path, name: &str, id: &str) -
 }
 
 pub fn stage_architecture_approval(repository: &Path, name: &str, id: &str, reviewed_sha: &str) -> Result<bool, String> {
-    let approval = outgoing_architecture_approval(repository, name, id)?
+    let mut approval = outgoing_architecture_approval(repository, name, id)?
         .ok_or("The original Review approval is missing.")?;
     if approval.reviewed_sha != reviewed_sha || approval.delivery.is_none() {
         return Err("The original Review approval changed or is not eligible for combined delivery.".into());
+    }
+    if let Some(delivery) = approval.delivery.as_mut() {
+        let original = delivery.get_mut("approval").ok_or("Missing staged approval.")?;
+        if original.get("reviewRun").is_none() { original["reviewRun"] = serde_json::json!(id); }
+        if original["reviewRun"] != id { return Err("Original approval run conflicts with its emission ID.".into()); }
     }
     let payload = serde_json::to_string(&approval).map_err(|error| error.to_string())?;
     write_payload(repository, "architecture-reviewed", id, &payload)?;
@@ -136,7 +214,13 @@ fn architecture_target_at(repository: &Path, area: &str, name: &str, id: &str) -
         .ok_or("Architecture handoff has no verified remote")?;
     let reference = value["upstreamRef"].as_str().filter(|reference| reference.starts_with("refs/heads/"))
         .ok_or("Architecture handoff has no verified branch")?;
-    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None, delivery: value.get("delivery").cloned() })
+    let mut delivery = value.get("delivery").cloned();
+    if name == "architecture-reviewed" {
+        if let Some(original) = delivery.as_mut().and_then(|d| d.get_mut("approval")) {
+            if original.get("reviewRun").is_none() { original["reviewRun"] = serde_json::json!(id); }
+        }
+    }
+    Ok(ArchitectureApproval { reviewed_sha, remote_name: Some(remote.into()), upstream_ref: Some(reference.into()), local_only: None, delivery })
 }
 
 /// Return a delivered base for an architecture approval. Only the exact
@@ -438,6 +522,11 @@ pub fn fork_claim(repository: &Path, name: &str, original: &str) -> Result<Claim
     let mut input = fs::File::open(source).map_err(|error| error.to_string())?;
     std::io::copy(&mut input, &mut temp).map_err(|error| error.to_string())?;
     temp.persist_noclobber(&destination).map_err(|error| error.to_string())?;
+    let origin = delivery_emission_id(repository, name, original)?;
+    if let Err(error) = fs::write(file(repository, "forks", name, &id)?, origin) {
+        let _ = fs::remove_file(&destination);
+        return Err(error.to_string());
+    }
     Ok(Claim { id, path: destination.to_string_lossy().into_owned() })
 }
 pub fn finish(repository:&Path,name:&str,id:&str)->Result<(),String>{
@@ -538,7 +627,9 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         assert_eq!(architecture_delivery_base(repo, "staged", false).unwrap(), Some(reviewed.clone()));
         claim_selected(repo, "architecture-reviewed", "staged", &[]).unwrap();
         let claimed = architecture_target(repo, "architecture-reviewed", "staged").unwrap();
-        assert_eq!(claimed.delivery.unwrap()["approval"], source);
+        let mut expected = source;
+        expected["reviewRun"] = serde_json::json!("staged");
+        assert_eq!(claimed.delivery.unwrap()["approval"], expected);
 
         git(&["update-ref", "refs/remotes/origin/main", &tip]);
         assert_eq!(architecture_delivery_base(repo, "approval", false).unwrap(), None);

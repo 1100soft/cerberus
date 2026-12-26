@@ -4,6 +4,8 @@ use std::{fs,path::{Path,PathBuf}};
 #[derive(Clone,Default,Serialize,Deserialize)]
 #[serde(rename_all="camelCase")]
 pub struct Context {
+    #[serde(default,skip_serializing_if="Option::is_none")] pub emitted_handoff_ids:Option<std::collections::HashMap<String,String>>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub produced_commits:Option<Vec<String>>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_staged:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_target:Option<serde_json::Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub feedback:Option<crate::feedback::MailRef>,

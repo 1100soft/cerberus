@@ -1,5 +1,6 @@
 """Shared runner for standalone JavaScript fixtures against the local Vite app."""
 import json
+import os
 import sys
 import urllib.request
 
@@ -9,7 +10,7 @@ gi.require_version("Gtk", "3.0")
 gi.require_version("WebKit2", "4.1")
 from gi.repository import GLib, Gtk, WebKit2
 
-APP_URL = "http://127.0.0.1:3000"
+APP_URL = os.environ.get("CERBERUS_FIXTURE_URL", "http://127.0.0.1:3000").rstrip("/")
 CLIPBOARD = """
 let fixtureClipboard = '';
 Object.defineProperty(navigator, 'clipboard', {

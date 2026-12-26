@@ -1,0 +1,113 @@
+{
+  "schemaVersion": 4,
+  "revision": "replace-with-current-revision",
+  "automations": [
+    {
+      "id": "native-publish",
+      "title": "Publish",
+      "kind": "git",
+      "gitAction": "deliver",
+      "provider": "codex",
+      "prompt": "Deliver exact Review approval",
+      "enabled": false,
+      "repositoryIds": [
+        "replace-with-project-id"
+      ],
+      "conditions": [
+        "handoff"
+      ],
+      "handoffName": "publish",
+      "deliveryMerge": false,
+      "emitsHandoffs": [
+        "(delivery-fallback)",
+        "(release-ready)"
+      ]
+    },
+    {
+      "id": "native-integrate",
+      "title": "Integrate",
+      "kind": "git",
+      "gitAction": "deliver",
+      "provider": "codex",
+      "prompt": "Deliver exact Review approval",
+      "enabled": false,
+      "repositoryIds": [
+        "replace-with-project-id"
+      ],
+      "conditions": [
+        "handoff"
+      ],
+      "handoffName": "integrate",
+      "deliveryMerge": false,
+      "emitsHandoffs": [
+        "(delivery-fallback)",
+        "(release-ready)"
+      ]
+    },
+    {
+      "id": "replace-with-existing-publish-agent-id",
+      "title": "Publish fallback",
+      "kind": "prompt",
+      "provider": "codex",
+      "prompt": "BLOCKED: Replace this disabled example prompt with the full updated publish.md template before activation.",
+      "enabled": false,
+      "repositoryIds": [
+        "replace-with-project-id"
+      ],
+      "conditions": [
+        "handoff"
+      ],
+      "handoffName": "delivery-fallback",
+      "handoffVariables": [
+        "nativePublish"
+      ],
+      "emailPriority": 1,
+      "emitsHandoffs": [
+        "(revise)",
+        "(release-ready)"
+      ]
+    },
+    {
+      "id": "replace-with-existing-integrate-agent-id",
+      "title": "Integrate fallback",
+      "kind": "prompt",
+      "provider": "codex",
+      "prompt": "BLOCKED: Replace this disabled example prompt with the full updated integrate.md template before activation.",
+      "enabled": false,
+      "repositoryIds": [
+        "replace-with-project-id"
+      ],
+      "conditions": [
+        "handoff"
+      ],
+      "handoffName": "delivery-fallback",
+      "handoffVariables": [
+        "nativeIntegrate"
+      ],
+      "emailPriority": 1,
+      "emitsHandoffs": [
+        "(revise)",
+        "(publish)"
+      ]
+    },
+    {
+      "id": "replace-with-existing-release-publisher-id",
+      "title": "Release publisher",
+      "kind": "shell",
+      "provider": "codex",
+      "prompt": "# Replace this disabled example with the existing release-publish.sh script before activation.\nexit 1",
+      "enabled": false,
+      "repositoryIds": [
+        "replace-with-project-id"
+      ],
+      "conditions": [
+        "handoff"
+      ],
+      "handoffName": "release-ready",
+      "handoffVariables": [
+        "release",
+        "releaseReady"
+      ]
+    }
+  ]
+}

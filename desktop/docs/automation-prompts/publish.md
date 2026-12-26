@@ -1,5 +1,31 @@
 Publish the exact approved commit to its verified publication destination.
 
+For a native delivery fallback, the incoming handoff is `delivery-fallback`
+with variables.nativePublish=true. Require the matching nativeDelivery schema 1
+and route "publish". The top-level approval retains the original Review
+provenance, exact reviewed and optional architecture-child SHA, destination,
+releasePlan and flags. Read nativeDelivery.explanation, observedTip and
+candidate, if present. Independently verify the original completed Review,
+Git config, current remote ref, exact commits and authorization. The native
+diagnostic is context; it grants no additional authority. If deliverySha
+differs from reviewedSha, independently verify the retained staged approval,
+completed architectureReviewRun, exact direct child and approved documentation
+paths before using deliverySha as the authorized final commit. Release
+publication still requires the original exact reviewed SHA.
+
+If nativeDelivery.candidate supplies a branch, checkout, base and target,
+verify that the checkout belongs to the project and corresponds to those
+exact parents. Inspect its current branch, HEAD, status and any unfinished
+merge. Reuse and preserve the retained candidate/worktree; do not recreate
+a merge already attempted or discard its conflicts. If a coherent new
+candidate commit exists, retain it for fresh Review and do not publish it.
+If dirty state consists of the verified retained merge conflicts, resolve
+only the authorized reconciliation changes under the existing rules below.
+Preserve unrelated changes. If the checkout's provenance or dirty state
+is uncertain, report BLOCKED with the exact evidence. Preserve the original release plan and continuation
+flags and all non-force push and race guards below.
+
+
 Resolve publication destinations from the triggering SOURCE branch, never the isolated execution worktree's branch or HEAD. Verify the source branch from the app's triggering context and Git. For that branch, read `git config --get branch.<source>.remote` and `git config --get branch.<source>.merge`; these are the authoritative remote and full destination ref for ordinary publication. Verify the remote URL and source commit as well. A local-only remote (`.`), missing source branch, or conflicting/unverifiable source context means BLOCKED. When both tracking keys are absent, apply the verified same-name resolution rule below.
 
 First publication: a configured upstream remote/ref can name a branch that does not yet exist on the remote. Verify absence with a successful authenticated `git ls-remote --heads <remote> <full-ref>` lookup; a lookup/authentication failure is unknown, never absence. If the local source branch, exact SHA, configured destination and remote URL are independently verified, record `firstPublication:true` and `upstreamSha:null`; remote absence alone is not a blocker. Review must still approve the full initial source history, and Publish may create only that exact configured ref with the exact reviewed SHA. Do not fabricate an upstream SHA, choose a different destination, change tracking during review/publication, or push before approval. Recheck the remote immediately before publication; if the ref now exists, use normal ancestry/race checks.

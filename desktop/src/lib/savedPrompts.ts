@@ -4,13 +4,13 @@ import { contextKey, currentAutomationRuns, hasAutomationRun, isAutomationContex
 export { currentAutomationRuns, isAutomationContextRunning, useAutomationRuns } from './automationRuns';
 import { pollAutomationCi as readAutomationCi, pollGithubEvents as readGithubEvents } from './automationHostedPolling';
 import { commitRefs, observeAutomationCommit, seedAutomationCommitHeads, type CommitSnapshot } from './automationCommitIntake';
-import { interruptedMessage, recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail } from './automationCheckpointRecovery';
+import { interruptedMessage, recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail, recoverNativeDeliveryRuns } from './automationCheckpointRecovery';
 import { processHistoryCommands } from './automationHistoryRequests';
 import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
 import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
 export { savedPrompts, subscribeSavedPrompts } from './automationStore';
 import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
+import { completedProducerHandoffs, requiresCompletedHandoffProducer, nativeDeliveryDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
@@ -147,7 +147,7 @@ export async function retryBlockedAutomation(log:AutomationLog,automatic=false,c
       }
     }
     if(automatic&&!await invoke<boolean>('claim_automation_resume',{automationId:log.automationId,repositoryId:log.repositoryId,runId:log.runId}))return;
-    if(incoming)incoming={...incoming,...await api.retryHandoff(incoming.repositoryId,incoming.name,incoming.id)};
+    if(incoming)incoming={...incoming,...await api.retryHandoff(incoming.repositoryId,incoming.name,incoming.id),retained:true};
     const outcome={completed:false};
     await runSavedPrompt(log.automationId,true,log.repositoryId,incoming,retry.ciRun,retry.eventBranch,retry.eventSha,retry.matchedConditions,retry,undefined,undefined,undefined,outcome);
     if(removeRecoveredFailure){
@@ -264,6 +264,9 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
+ const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+ if(nativeError)throw Error(nativeError);
+
  if(job.scope==='app'){
    const conditions=automationConditionSets(job);
    if(job.kind==='git'||conditions.length!==1||conditions[0].length!==1||conditions[0][0]!=='automationFailed'||
@@ -508,11 +511,40 @@ function appFailureEnvironment(failure?:AutomationLog):Record<string,string>{
  };
 }
 
+function deliveryStatus(job:SavedPrompt,reason:string,blocked=false){
+  const message=(blocked?'Delivery blocked · ':'Delivery deferred · ')+reason;
+  if(job.lastResult!==message)change(job.id,{lastResult:message,...(blocked?{state:'error' as const,errorUnread:false}: {})},false);
+}
+async function producerEligible(job:SavedPrompt,repositoryId:string,name:string,id:string){
+  if(!requiresCompletedHandoffProducer(job,name))return true;
+  try{
+    const state=await api.deliveryProducerReadiness(repositoryId,name,id);
+    if(state.state==='ready')return true;
+    deliveryStatus(job,state.reason,state.state==='blocked');
+  }catch(error){deliveryStatus(job,String(error),true);}
+  return false;
+}
+
 export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?:string,incoming?:HandoffClaim,ciRun?:GithubCiRun,eventBranch?:string,eventSha?:string,matchedConditions?:Trigger[],retry?:AutomationRetry,manualInputValues?:AutomationInputValues,feedbackInput?:MailRef,appContext?:AppFailureContext,outcome?:{completed:boolean}):Promise<void>{
   const originalMail=retry?.feedback||feedbackInput;
   const mail=originalMail?mailReference(originalMail):undefined;
   const job=retry?.job||jobs.find(item=>item.id===id);if(!job||(job.scope==='app')!==!!appContext||job.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
   if(!manual&&(!job.enabled||triggerConflict(job,jobs))){if(incoming)await releaseIncomingHandoff(incoming);return;}
+  const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+  if(nativeError){
+    if(incoming)await releaseIncomingHandoff(incoming);
+    deliveryStatus(job,nativeError,true);
+    if(manual)throw Error(nativeError);
+    return;
+  }
+  if(incoming&&requiresCompletedHandoffProducer(job,incoming.name)){
+    let reason='';
+    try{const state=await api.deliveryProducerReadiness(incoming.repositoryId,incoming.name,incoming.id);
+      if(state.state!=='ready'){reason=state.reason;deliveryStatus(job,reason,state.state==='blocked');}}
+    catch(error){reason=String(error);deliveryStatus(job,reason,true);}
+    if(reason){await releaseIncomingHandoff(incoming);if(manual)throw Error(reason);return;}
+  }
+
   let architectureBase: string|undefined;
   if(incoming?.name==='architecture-reviewed'&&job.architectureRole==='maintain'){
     try {
@@ -606,7 +638,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       currentLog=log;
       await beginAutomationLog(log);
       // Snapshot the original configuration and inputs before sending a turn.
-      if(!appContext&&(job.kind==='prompt'||!job.kind||mail)){
+      if(!appContext&&(job.kind==='prompt'||!job.kind||job.gitAction==='deliver'||mail)){
         Object.assign(log,{retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,autoResumeAttempted:retry?.autoResumeAttempted}});
         await checkpointAutomationLog(log);
         if(mail&&!(retry?.manual??manual))await feedback.request(repositoryId,{action:'ack',message:mail,subscription:id,since:job.feedbackSince});
@@ -615,9 +647,10 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         incomingStarted=true;
         addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} · ${repositoryLabel}`,message:job.prompt,status:'message'});
         const emissionId=runId;let emissionError='';
-        for(const {name,conditional} of (job.emitsHandoffs||[]).map(emittedHandoff)){if(conditional)continue;try{if(await api.publishHandoff(handoffRepository,name,emissionId,job.prompt)){log.emittedHandoffs!.push(name);wakeHandoff(handoffRepository,name);}}catch(error){failures++;emissionError+=` Could not emit ${name}: ${String(error)}`;}}
+        for(const {name,conditional} of (job.emitsHandoffs||[]).map(emittedHandoff)){if(conditional)continue;try{if(await api.publishHandoff(handoffRepository,name,emissionId,job.prompt)){log.emittedHandoffs!.push(name);if(!completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);}}catch(error){failures++;emissionError+=` Could not emit ${name}: ${String(error)}`;}}
         const finalLog:AutomationLog={...log,retry:undefined,status:emissionError?'error':'completed',response:job.prompt,stderr:emissionError};
         await finishAutomationLog(finalLog);
+        if(!emissionError)for(const name of finalLog.emittedHandoffs||[])if(completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
         if(emissionError){correctionCandidates.push(finalLog);if(appContext)appError=emissionError;}
         currentLog=undefined;
         if(emissionError)addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} failed`,message:`${repositoryLabel} · ${emissionError}`,status:'failed'});
@@ -635,7 +668,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       const emitArchitectureHandoff=async(name:string,payload:object)=>{
         if(await api.publishHandoff(repositoryId,name,runId,JSON.stringify(payload))){
           log.emittedHandoffs!.push(name);
-          wakeHandoff(repositoryId,name);
+          if(!completedProducerHandoffs.has(name))wakeHandoff(repositoryId,name);
         }
       };
       let agentChatId:string|undefined;
@@ -697,9 +730,23 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         else if(job.kind==='git'){
           if(!job.gitAction)throw new Error('Choose a Git action.');
           incomingStarted=true;
-          const args=job.gitAction==='commit'?{message:job.prompt}:job.gitAction==='stage'||job.gitAction==='unstage'?{path:job.prompt}:{};
-          await api.git(repositoryId,job.gitAction,args);
-          result=`Git ${job.gitAction} completed.`;
+          if(job.gitAction==='deliver'){
+            if(!incoming||incoming.repositoryId!==repositoryId)throw Error('Native delivery requires a claimed approval handoff.');
+            const delivery=await api.deliverAutomationApproval(repositoryId,incoming.name,incoming.id,runId,Object.keys(outgoing),job.deliveryMerge===true);
+            const {approval: _approval,...receipt}=delivery;
+            response=JSON.stringify(receipt,null,2);
+            result=delivery.explanation||delivery.disposition;
+            if(delivery.input){log.branch=delivery.input.sourceBranch;log.commitSha=delivery.input.deliverySha;}
+            if(delivery.candidate?.sha)log.producedCommits=[delivery.candidate.sha];
+            log.emittedHandoffIds=Object.fromEntries(delivery.emitted.map(name=>[name,delivery.emissionId]));
+            for(const name of delivery.emitted){log.emittedHandoffs!.push(name);if(!completedProducerHandoffs.has(name))wakeHandoff(repositoryId,name);}
+            // Native delivery has its own durable output receipts.
+            for(const name of Object.keys(outgoing))delete outgoing[name];
+          }else{
+            const args=job.gitAction==='commit'?{message:job.prompt}:job.gitAction==='stage'||job.gitAction==='unstage'?{path:job.prompt}:{};
+            await api.git(repositoryId,job.gitAction,args);
+            result=`Git ${job.gitAction} completed.`;
+          }
         }else if(appContext){
           if(!appContext.performAgent)throw Error('App agent execution is unavailable.');
           response=result=await appContext.performAgent();
@@ -885,7 +932,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
                 deferred.add(name);
                 if(await api.stageArchitectureApproval(repositoryId,name,runId,approval.reviewedSha)){
                   log.emittedHandoffs!.push('architecture-reviewed');
-                  wakeHandoff(repositoryId,'architecture-reviewed');
+
                 }
               }else{
                 await emitArchitectureHandoff('architecture-reviewed',{...approval,delivery:undefined,reviewRun:runId,sourceBranch:eventBranch,changedPaths:change.paths});
@@ -895,12 +942,12 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }catch(error){failure=`Could not route architecture review: ${String(error)}`;failures++;}
       }
       for(const name of outputNames){
-        if((appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
+        if((job.gitAction==='deliver'&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
           if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name])){
             log.emittedHandoffs!.push(name);
-            wakeHandoff(handoffRepository,name);
+            if(!completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
           }
         }catch(error){failure=[failure,`Could not emit ${name}: ${String(error)}`].filter(Boolean).join(' · ');failures++;}
       }
@@ -908,6 +955,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         const finalLog:AutomationLog={...log,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':'agent',status:failure?'error':'completed',command:job.prompt,stdout,stderr:failure?[stderr,failure].filter(Boolean).join('\n'):stderr,response,activity,retry:failure&&!appContext?retryContext:undefined};
         if(failure&&!appContext){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);if(agentChatId)updateAgentChat(agentChatId,{automationRetry:true});}
         await finishAutomationLog(finalLog);
+        if(!failure)for(const name of finalLog.emittedHandoffs||[])if(completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
         if(failure)correctionCandidates.push(finalLog);
         if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext)await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
       }catch(error){failure=[failure,`Log could not be saved: ${String(error)}`].filter(Boolean).join(' · ');if(!failure.includes(' · '))failures++;}
@@ -1017,6 +1065,8 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
     }
     const ready: {key:string;job:SavedPrompt;pending:PendingConditions;conditions:Trigger[];handoffId?:string}[]=[];
     for(const job of jobs.filter(item=>item.enabled&&composite(item)&&!triggerConflict(item,jobs))){
+      const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+      if(nativeError){deliveryStatus(job,nativeError,true);continue;}
       const conditions=automationConditions(job);
       if(conditions.includes('handoff')&&validHandoffName(job.handoffName||'')){
         const signaled=handoffTargets?.get(job.handoffName!);
@@ -1064,7 +1114,10 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
             const key=handoffKey(job,pending.repositoryId);
             let list=selections.get(key);
             if(!list){list=api.listMatchingHandoffs(pending.repositoryId,job.handoffName||'',job.handoffVariables);selections.set(key,list);}
-            const selected=(await list).filter(item=>!item.retained);
+            const selected=[];
+            for(const item of (await list).filter(item=>!item.retained)){
+              if(await producerEligible(job,pending.repositoryId,job.handoffName||'',item.id))selected.push(item);
+            }
             if(job.architectureRole==='maintain'&&job.handoffName==='architecture-reviewed'){
               for(const candidate of selected){
                 if(await api.architectureDeliveryBase(pending.repositoryId,candidate.id).catch(()=>null)){
@@ -1273,6 +1326,10 @@ async function resumeInterruptedAutomations(){
   for(const log of [...blockedRuns.values()].sort((a,b)=>b.createdAt-a.createdAt)){
     const retry=log.retry;
     const job=jobs.find(item=>item.id===log.automationId);
+    if(retry?.job.gitAction==='deliver'&&job?.enabled&&retry.interrupted&&!retry.autoResumeAttempted&&!log.dismissed&&Date.now()-log.createdAt<=retentionHours*3_600_000){
+      try{await retryBlockedAutomation(log,true,undefined,true);}catch(error){console.warn('Could not reconcile interrupted delivery:',error);}
+      continue;
+    }
     if(!retry||!job?.enabled||job.resumeInterrupted===false||Date.now()-log.createdAt>retentionHours*3_600_000||log.dismissed||retry.feedback||log.emittedHandoffs?.length||!isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log))continue;
     if(job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
@@ -1382,7 +1439,7 @@ export function startSavedPromptScheduler(){
     }
   }catch(error){console.warn('App automation migration:',error);}
   installInboxTriage();
-  void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
+  void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(()=>recoverNativeDeliveryRuns(checkpointRuntime)).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
   // The dashboard remains mounted when the Tauri window is hidden. A crash or
   // restart preserves interrupted runs for explicit retry. Saved job state is
   // presentation metadata; only execution context leases prevent duplicates.

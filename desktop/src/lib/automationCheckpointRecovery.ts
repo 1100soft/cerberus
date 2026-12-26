@@ -79,3 +79,20 @@ export async function recoverFeedbackRuns(runtime: RecoveryRuntime){
     }
   }catch(reason){console.warn('Could not recover email run:',reason);}
 }
+
+export async function recoverNativeDeliveryRuns(runtime: RecoveryRuntime){
+  for(const job of savedPrompts())try{
+    for(const summary of await api.listAutomationLogs(job.id)){
+      if(summary.kind!=='git'||summary.status!=='running'||runtime.isRunActive(summary.runId))continue;
+      const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
+      if(runtime.isRunActive(log.runId)||log.status!=='running'||log.retry?.job.gitAction!=='deliver')continue;
+      const incoming=log.retry?.incoming;
+      if(!incoming)continue;
+      // The native receipt and exact remote verification make retries safe.
+      await api.finishHandoff(incoming.repositoryId,incoming.name,incoming.id);
+      const interrupted:AutomationLog={...log,status:'error',stderr:'Native delivery was interrupted. Retry to reconcile its saved receipt and remote state.',retry:{...log.retry!,interrupted:true}};
+      await finishAutomationLog(interrupted);runtime.recordBlocked(interrupted);
+      if(!runtime.isJobActive(job.id))runtime.change(job.id,{state:'error',lastResult:interrupted.stderr});
+    }
+  }catch(error){console.warn('Could not recover native delivery:',error);}
+}

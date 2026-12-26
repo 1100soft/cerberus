@@ -1504,6 +1504,7 @@ input[type="number"] { text-align: right; }
 .automation-graph-legend > span { display: inline-flex; align-items: center; gap: 5px; }
 .automation-graph-legend svg { color: var(--accent-codex); }
 .automation-graph-pane [data-automation-type="agent"] { --automation-contour: var(--accent-codex-border); }
+.automation-graph-pane [data-automation-type="delivery"],
 .automation-graph-pane [data-automation-type="script"] { --automation-contour: var(--status-success); }
 .automation-graph-pane [data-automation-type="notification"] { --automation-contour: var(--status-warning); }
 .automation-graph-node > button[data-automation-type] {

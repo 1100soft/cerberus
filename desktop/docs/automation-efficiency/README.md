@@ -51,8 +51,9 @@ Do not pin speculative model IDs or infer entitlement from a model catalog.
 
 Batch 1 follow-up delivered at 04899e7 and accepted as the development base
 for Batch 2a. See the [coordinator review and integration gate](01-delivery-review.md).
-Five existing Vite fixtures remain to be verified before live activation;
-isolated Batch 2a development may proceed now.
+Batch 1 is now integrated into wip and native Publish/Integrate are active,
+with agent fallback on divergence. Observe real runs during subsequent development.
+See rollout notes for validation results, including the intermittent saved-prompts fixture failure followed by a complete pass.
 
 ## Common assignment instructions
 

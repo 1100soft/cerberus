@@ -7,6 +7,8 @@ export type HandoffOutput = {
   name: string;
   conditional: boolean;
   flags?: string[];
+  knownTrueFlags?: string[];
+  knownFalseFlags?: string[];
   declarationIndex?: number;
   generated?: 'reviewed' | 'repair' | 'integrate' | 'check' | 'publish';
 };
@@ -30,7 +32,11 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
     if (!validHandoffName(output.name) || (job.kind === 'notification' && output.conditional)) continue;
     if (names.has(output.name)) continue;
     names.add(output.name);
-    outputs.push({ ...output, declarationIndex, id: JSON.stringify(['declared', output.name]) });
+    const nativeFlags=job.gitAction==='deliver'?(output.name==='delivery-fallback'?{
+      knownTrueFlags:[job.handoffName==='publish'?'nativePublish':'nativeIntegrate'],
+      knownFalseFlags:[job.handoffName==='publish'?'nativeIntegrate':'nativePublish'],
+    }:output.name==='release-ready'?{knownTrueFlags:['release','releaseReady']}:{}):{};
+    outputs.push({ ...output, ...nativeFlags, declarationIndex, id: JSON.stringify(['declared', output.name]) });
   }
   if (job.kind !== 'notification' && architectureReviewEnabled(job, repositoryId) &&
     !names.has('architecture-reviewed') && outputs.some(output => isArchitectureApprovalOutput(output.name))) {
@@ -56,6 +62,8 @@ export function incomingHandoffs(job: SavedPrompt) {
 
 export function handoffCompatibility(output: HandoffOutput, flags: string[]) {
   if (!flags.length) return 'compatible';
+  if(output.knownFalseFlags?.some(flag=>flags.includes(flag)))return 'incompatible';
+  if(output.knownTrueFlags&&flags.every(flag=>output.knownTrueFlags!.includes(flag)))return 'compatible';
   if (!output.flags) return 'uncertain';
   const available = output.flags;
   return flags.every(flag => available.includes(flag)) ? 'compatible' : 'incompatible';

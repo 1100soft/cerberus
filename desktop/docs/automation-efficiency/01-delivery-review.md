@@ -125,3 +125,34 @@ schema-4 and completed producer evidence, and extend the minimal Review
 verdict and selective architecture routing as described in
 02a-selective-architecture.md. Do not alter native receipt semantics without
 coordinating with Batch 1. Keep current fallback routes for unknown verdicts.
+
+## Live rollout
+
+At the user's request, fast-forwarded wip to 04899e7 on December 26 and
+allowed the existing Tauri development session to rebuild. The integrated
+source passed the branch-sync, handoffs, automation-actions and CI automation
+WebKit fixtures. The saved-prompts fixture initially failed on a stale
+disconnected-account expectation (the current resolver correctly requires
+a verified connected GitHub identity); the assertion was updated to check
+both disconnected rejection and verified assignment. The first rerun stopped at the OR condition selector at 140% zoom; a second
+rerun passed the entire saved-prompts fixture. All five previously outstanding
+fixtures therefore passed on the integrated source, with an intermittent
+selector failure observed. The focused delivery editor and scheduler checks
+previously passed independently.
+
+Applied live configuration through the approved, compare-and-apply workflow
+file request interface. The initial request rejected a stale export; rebuilt
+the patch against the current persisted definition snapshot and received
+the successful schema-4 acknowledgement
+`batch1-native-delivery-5c44dc31-6a66-4c9c-97cd-8daef5051cd1`.
+Preserved the user-customized Review prompt and appended the new approval
+contract. Existing Publish and Integrate agent IDs, accounts, settings
+and prompts were retained as route-specific fallbacks, with the native
+fallback context guidance added. Native Publish and Integrate are enabled
+for all current/future projects with the original trigger/branch filters.
+Native merge preparation is initially off; divergent delivery routes to the
+existing specialist agent. Existing release-ready subscriber and Architect
+chain are retained. No force push or deliberate production test commit was
+performed. Observe the next real approved delivery and inspect its receipt,
+run time, fallback, and release continuation if applicable before expanding
+native merge policy. No native live run had occurred at the time of rollout.

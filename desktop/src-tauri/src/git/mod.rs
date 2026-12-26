@@ -1,4 +1,5 @@
 use std::{
+    cell::RefCell,
     collections::HashMap,
     path::{Path, PathBuf},
     process::{Command, Output},
@@ -19,6 +20,18 @@ pub enum GitError {
 #[derive(Clone, Default)]
 pub struct GitService {
     locks: Arc<Mutex<HashMap<PathBuf, Arc<Mutex<()>>>>>,
+}
+
+// A composed synchronous operation may call mutate again through a linked
+// checkout. Re-enter only its own lock on the same blocking thread.
+thread_local! {
+    static HELD_REPOSITORY_LOCKS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+}
+struct HeldRepositoryLock(usize);
+impl Drop for HeldRepositoryLock {
+    fn drop(&mut self) {
+        HELD_REPOSITORY_LOCKS.with(|held| held.borrow_mut().retain(|id| *id != self.0));
+    }
 }
 
 impl GitService {
@@ -52,12 +65,32 @@ impl GitService {
     }
 
     pub fn mutate(&self, repo: &Path, args: &[&str]) -> Result<(), GitError> {
+        self.with_repository_lock(repo, || self.output(repo, args).map(|_| ()))
+    }
+
+    pub fn with_repository_lock<T, E>(
+        &self,
+        repo: &Path,
+        action: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let key = self
+            .text(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .ok()
+            .map(PathBuf::from)
+            .and_then(|path| path.canonicalize().ok())
+            .unwrap_or_else(|| repo.to_path_buf());
         let lock = {
             let mut locks = self.locks.lock().expect("repository lock map poisoned");
-            locks.entry(repo.to_path_buf()).or_default().clone()
+            locks.entry(key).or_default().clone()
         };
+        let identity = Arc::as_ptr(&lock) as usize;
+        if HELD_REPOSITORY_LOCKS.with(|held| held.borrow().contains(&identity)) {
+            return action();
+        }
         let _guard = lock.lock().expect("repository lock poisoned");
-        self.output(repo, args).map(|_| ())
+        HELD_REPOSITORY_LOCKS.with(|held| held.borrow_mut().push(identity));
+        let _held = HeldRepositoryLock(identity);
+        action()
     }
 
     /// User-requested checkout only: never carry edits across branches or force.
@@ -201,6 +234,20 @@ pub fn host_type(remote: Option<&str>) -> &'static str {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn nested_legacy_mutation_shares_the_linked_worktree_lock() {
+        let root=tempfile::tempdir().unwrap();
+        let repo=root.path().join("repo");
+        let linked=root.path().join("linked");
+        std::fs::create_dir(&repo).unwrap();
+        let service=GitService::default();
+        service.mutate(&repo,&["init","-q","-b","main"]).unwrap();
+        service.mutate(&repo,&["-c","user.name=Fixture","-c","user.email=test@example.test","commit","--allow-empty","-qm","base"]).unwrap();
+        service.mutate(&repo,&["worktree","add","-b","linked",linked.to_str().unwrap()]).unwrap();
+        service.with_repository_lock(&repo,||service.mutate(&linked,&["config","test.nested","yes"])).unwrap();
+        assert_eq!(service.text(&repo,&["config","--get","test.nested"]).unwrap(),"yes");
+    }
+
     #[test]
     fn creating_before_first_commit_preserves_initial_branch() {
         let _test=crate::awake::TEST_ACTIVITY_LOCK.lock().unwrap();

@@ -23,8 +23,8 @@ export const inTauri = () => "__TAURI_INTERNALS__" in window;
 export type BranchListEntry={name:string;latestTag?:string;kind:'permanent'|'used'|'retained';worktree?:string;cleanupAt?:number;cleanupNote?:string};
 export type BranchSyncStatus={upstream?:string;ahead:number;behind:number;safe:boolean;reason:string};
 export type AutomationLogEvent={at:number;stream:'stdout'|'stderr'|'response'|'activity'|'status';text:string};
-export type AutomationLog={triage?:{checkedAt:number;diagnosis:string};architectureStaged?:boolean;architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
-export type AutomationLogSummary=Pick<AutomationLog,'triage'|'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
+export type AutomationLog={triage?:{checkedAt:number;diagnosis:string};architectureStaged?:boolean;architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];emittedHandoffIds?:Record<string,string>;events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
+export type AutomationLogSummary=Pick<AutomationLog,'triage'|'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'emittedHandoffIds'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
 export type GithubCiRun={id:number;runAttempt:number;name:string;headBranch?:string|null;headSha:string;conclusion?:string|null;updatedAt:string;htmlUrl:string};
 export type GithubRepositoryEvent={id:string;kind:'push'|'pullRequest';branch:string;sha?:string|null;action?:string|null;createdAt:string;htmlUrl:string};
 let repositoryRead:Promise<Repository[]>|undefined;
@@ -212,6 +212,17 @@ export const api = {
   async writeAutomationLog(entry:AutomationLog):Promise<void>{
     if(!inTauri()){demoAutomationLogs.set(`${entry.automationId}:${entry.repositoryId}:${entry.runId}`,entry);return;}
     return invoke('write_automation_log',{entry});
+  },
+  async deliveryProducerReadiness(repositoryId:string,name:string,id:string):Promise<{state:'ready'|'pending'|'blocked';reason:string}>{
+    if(!inTauri()){
+      const logs=[...demoAutomationLogs.values()].filter(log=>log.repositoryId===repositoryId);
+      if(logs.some(log=>log.status==='completed'&&log.emittedHandoffs?.includes(name)&&(log.emittedHandoffIds?.[name]||log.runId)===id))return {state:'ready',reason:''};
+      return logs.some(log=>log.runId===id&&log.status==='running')?{state:'pending',reason:'Waiting for the producing checkpoint.'}:{state:'blocked',reason:'The producing run has no completed checkpoint.'};
+    }
+    return invoke('delivery_producer_readiness',{repositoryId,name,id});
+  },
+  async deliverAutomationApproval(repositoryId:string,route:string,id:string,runId:string,outputs:string[],allowMerge:boolean):Promise<{schema:1;disposition:'delivered'|'alreadyDelivered'|'fallback'|'awaitingReview'|'alreadyReleased';approval:Record<string,unknown>;approvalRun:string;emissionId:string;input?:{schema:1;sourceBranch:string;deliverySha:string};candidate?:{branch:string;sha?:string};observedTip:string|null;verifiedTip:string|null;explanation:string;emitted:string[]}>{
+    return invoke('deliver_automation_approval',{repositoryId,route,id,runId,outputs,allowMerge});
   },
   async architectureApprovalRevision(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval|null>{return invoke('architecture_approval_revision',{repositoryId,name,id});},
   async architectureDeliveryBase(repositoryId:string,id:string,claimed=false):Promise<string|null>{

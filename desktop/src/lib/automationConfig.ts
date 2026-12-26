@@ -1,12 +1,12 @@
-import {validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, normalizeHandoffName, validDeclaredOutputs} from './automationDefinition';
+import {automationConditionSets,validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, nativeReleaseSubscriptionError, normalizeHandoffName, validDeclaredOutputs} from './automationDefinition';
 import {triggerConflict,validEmailRecipient} from './emailPrecedence';
 import type { SavedPrompt } from './automationTypes';
 import type {AgentProfile} from './agentChats';
 import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
-export type WorkflowDocument={schemaVersion:1|2|3;revision:string;automations:Record<string,unknown>[]};
-export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown};
-const fields=['scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction'] as const;
+export type WorkflowDocument={schemaVersion:1|2|3|4;revision:string;automations:Record<string,unknown>[]};
+export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown;validationErrors?:string[]};
+const fields=['scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
@@ -33,6 +33,7 @@ export function exportAutomationDefinitions(jobs:SavedPrompt[]){return jobs.map(
 });}
 function object(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value);}
 function outputVersion(row: Record<string,unknown> | null) {
+ if(row?.gitAction==='deliver'||row?.deliveryMerge!==undefined)return 4;
  const outputs=row?.declaredOutputs;
  return Array.isArray(outputs)&&outputs.some(output=>object(output)&&output.kind==='mail-move')?3:
    row&&Object.hasOwn(row,'declaredOutputs')?2:1;
@@ -41,11 +42,11 @@ const configurationVersion=(rows:Record<string,unknown>[])=>rows.reduce<Workflow
  const required=outputVersion(row);
  return required>version?required:version;
 },1);
-const supportedVersion=(version:unknown):version is WorkflowDocument['schemaVersion']=>version===1||version===2||version===3;
+const supportedVersion=(version:unknown):version is WorkflowDocument['schemaVersion']=>version===1||version===2||version===3||version===4;
 
 export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:SavedPrompt[],repositoryIds:string[],profiles:AgentProfile[]):SavedPrompt[]{
  if(new TextEncoder().encode(text).length>8*1024*1024)throw Error('Workflow proposals must be at most 8 MiB.');
- const doc:unknown=JSON.parse(text);if(!object(doc)||!supportedVersion(doc.schemaVersion)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1, 2, or 3, revision, and an automations array.');
+ const doc:unknown=JSON.parse(text);if(!object(doc)||!supportedVersion(doc.schemaVersion)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1, 2, 3, or 4, revision, and an automations array.');
  if(Object.keys(doc).some(k=>!['schemaVersion','revision','automations','$schema'].includes(k)))throw Error('Unknown document field. Use schema.json.');
  if(doc.revision!==current.revision)throw Error('Configuration changed since this proposal was exported. Merge your edits into the latest current.json revision, then reload.');
  if(canonical(exportAutomationDefinitions(jobs))!==canonical(current.automations))throw Error('Configuration changed in the app. Reload before applying.');
@@ -62,7 +63,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
      fail('Invalid declaredOutputs. Use schemaVersion 2 for commits or schemaVersion 3 for distinct mailbox-wide mail destinations.');
  const existing=jobs.find(j=>j.id===row.id);
  const prior=existing&&exportAutomationDefinitions([existing])[0];
- if(existing&&canonical(row)===canonical(prior))return existing;
+ if(existing&&canonical(row)===canonical(prior)){const error=nativeDeliveryDefinitionError(existing,automationConditionSets(existing));if(error)fail(error);return existing;}
  const unchanged=(field:string)=>!!prior&&canonical(row[field])===canonical(prior[field]);
  if(typeof row.title!=='string'||!row.title.trim()||typeof row.prompt!=='string'||!row.prompt.trim())fail('title and prompt are required.');
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
@@ -73,7 +74,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(row.approval==='unattended'&&!unchanged('approval'))fail('enable unattended mode in the automation editor.');
  if(app&&(row.kind==='git'||row.includeFutureRepositories||row.runtimeTarget))fail('app workflows require a supported action and no project targets.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
- for(const key of ['architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
+ for(const key of ['architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly','deliveryMerge'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['architectureProjectIds','repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if(!unchanged('repositoryIds')&&(row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
@@ -90,8 +91,11 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(row.architectureRole!==undefined&&(row.kind!=='prompt'||!['maintain','review','repair'].includes(String(row.architectureRole))))fail('Architecture roles require an agent workflow.');
  if(row.emailPriority!==undefined&&(!Number.isSafeInteger(row.emailPriority)||Number(row.emailPriority)<1))fail('emailPriority must be a positive integer.');
  if(row.mode!==undefined&&!['analyze','edit'].includes(String(row.mode)))fail('mode must be analyze or edit.');
- if(row.gitAction!==undefined&&!['fetch','pull','push','stage','unstage','commit'].includes(String(row.gitAction)))fail('unsupported gitAction.');
+ if(row.gitAction!==undefined&&!['fetch','pull','push','stage','unstage','commit','deliver'].includes(String(row.gitAction)))fail('unsupported gitAction.');
  if(row.kind==='git'&&!row.gitAction)fail('gitAction is required for Git actions.');
+ if(row.gitAction==='deliver'&&version<4)fail('Use schemaVersion 4 for native delivery.');
+ const nativeError=nativeDeliveryDefinitionError(row as SavedPrompt,sets);
+ if(nativeError)fail(nativeError);
  const handoffName=typeof row.handoffName==='string'?(unchanged('handoffName')?row.handoffName:normalizeHandoffName(row.handoffName)):undefined;
  if((sets.flat().includes('handoff')||handoffName)&&!validHandoffName(handoffName||''))fail('invalid handoffName.');
  const outputsUnchanged=unchanged('emitsHandoffs');
@@ -112,6 +116,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  // Runtime state and per-project account assignments are never accepted from files.
  return {...runtime,...definition,declaredOutputs:declaredOutputs?.length?declaredOutputs:undefined,handoffName,emitsHandoffs,id:row.id,title:row.title,prompt:row.prompt,enabled:row.enabled,kind:row.kind,provider:row.provider,conditions:sets[0],conditionSets:row.conditionSets===undefined?undefined:sets,trigger:sets[0][0],repositoryId:(row.repositoryIds as string[])[0]||'',repositoryIds:row.repositoryIds,threadId:'',target:'new',editor:existing?.editor||'vscode',minutes:row.minutes??60,nextAt:existing?.nextAt??Date.now(),profile,route:accountId===undefined||accountId===existing?.profile?.id?existing?.route:'profile',accountsByRepository:existing?.provider===row.provider&&(accountId===undefined||accountId===existing?.profile?.id)?existing?.accountsByRepository:undefined,lastAt:existing?.lastAt,lastResult:existing?.lastResult,errorUnread:existing?.errorUnread,state:existing?.state} as SavedPrompt;
  });
+ for(const job of next){const error=nativeReleaseSubscriptionError(job,next);if(error)throw Error(`${job.title}: ${error}`);}
  if(next.some(job=>!jobs.includes(job)&&triggerConflict(job,next)))throw Error('Confirm priorities for overlapping automations.');
  return next;
 }

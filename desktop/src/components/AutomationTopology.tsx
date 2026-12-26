@@ -16,7 +16,7 @@ type Props = {
   edit: (id: string, target?: GraphEditorTarget, origin?: HTMLElement | SVGElement) => void;
 };
 
-const automationTypeLabels = {agent:'Agent',script:'Script',notification:'Notification'} as const;
+const automationTypeLabels = {agent:'Agent',script:'Script',notification:'Notification',delivery:'Delivery'} as const;
 
 const mailboxLabel: Record<Exclude<MailboxAvailability, 'available'>, string> = {
   checking: 'Checking mailbox eligibility…',
