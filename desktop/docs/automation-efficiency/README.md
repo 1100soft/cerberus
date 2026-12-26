@@ -5,7 +5,9 @@ Cerberus agents. They describe proposed changes, not completed functionality.
 
 ## Objective
 
-Make a successful ordinary commit require one model invocation whenever possible.
+Make an approved ordinary fast-forward commit requiring no architecture change
+complete with one model invocation. Divergence, revisions, release preparation
+and material architecture work retain the additional necessary judgment.
 Keep substantive review, correction, and project architectural judgment. Move
 repeatable Git, routing, recovery, and reporting decisions to existing application
 owners. Preserve project and app automation configurability.
@@ -21,15 +23,24 @@ Review, Publish, Integrate and Revise prompts total about 63,000 characters.
 | Batch | Assignment | Suggested model and effort | Dependencies |
 |---|---|---|---|
 | [1](01-delivery.md) | Native delivery | GPT-6.2 Sol, Medium | None |
-| [2](02-architect.md) | Shared Architect and selective maintenance | GPT-6.2 Sol, Medium | Batch 1 delivery contract |
+| [2a](02a-selective-architecture.md) | Selective maintenance and Review verdict | GPT-6.2 Sol, Medium | Batch 1 delivery contract |
+| [2b](02-architect.md) | Shared Architect session | GPT-6.2 Sol, Medium | Batch 2a and Batch 3 recovery |
 | [3](03-recovery.md) | Failure classification, recovery and correction | GPT-6.2 Sol, Medium | Batch 1 result contract |
 | [4](04-contracts.md) | Compact prompts, outputs and operational reporting | GPT-6 Luna, Extra High | Batches 1–3 |
 | [5](05-email.md) | Email routing, idempotency and cost | GPT-6.2 Sol, Medium for native security and replay; GPT-6 Luna, Extra High for prompt/UI work | Batch 3 recovery contract; Batch 4 output conventions |
 
-Independent discovery and fixture work can proceed in parallel. Batches 1 and 2
-share the delivery routing boundary; batches 1–3 touch execution and recovery.
-Land the delivery contract first, then rebase the others and integrate separately.
-Avoid simultaneous edits to the scheduler, definition schema, or live config.
+Integration sequence: 1 → 2a → 3 → 2b → 4 → 5. Batch 3 discovery and
+failure fixtures can begin once Batch 1's receipt contract is settled.
+Independent discovery and fixture work can proceed in parallel. Batches 1–3
+share the scheduler, definition schema and recovery boundary. The coordinator
+owns changes to those shared contracts and assigns one writer per integration
+step; rebase dependent work onto each accepted checkpoint. Extract tightly
+scoped common owners where needed, with caller migration, rather than rewriting
+the scheduler wholesale. Avoid simultaneous edits to shared files or live config.
+
+An independent [maintenance assignment](00-maintenance.md) can begin now, with
+scheduler changes integrated at a coordinated checkpoint. It is not on the
+critical path for agent call savings.
 Batch 5 mailbox-local work can start early. Grok 4.7 is a candidate for independent
 design review and prompt critique; validate actual coding/tool reliability on a
 small fixture before assigning it a stateful Git or security implementation.
@@ -72,7 +83,8 @@ pending work before switching a chain. Rollback must restore previous definition
 without replaying completed delivery or mail operations. Audit live definitions
 again at rollout; prompt templates and local-storage projections can be older.
 
-Measure provider invocations per approved commit, architect runs with no edits,
+Measure provider invocations per approved commit, Review architecture verdict
+distribution and sampled false-negative/false-positive decisions, Architect runs with no edits,
 duplicate review/delivery, resumptions vs fresh retries, failures by category,
 prompt/response bytes, available provider usage, and wall time. Compare equivalent
 workload windows; do not count log size as billable tokens. Acceptance includes

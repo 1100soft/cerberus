@@ -1,4 +1,4 @@
-# Batch 2 — one Architect per project
+# Batch 2b — one Architect per project
 
 Suggested agent: GPT-6.2 Sol Medium. Requires careful session, permission,
 worktree, recovery and presentation design.
@@ -43,31 +43,23 @@ and existing session/recovery checks.
    drafts, activity indicators, normal conversation exclusion, provider switching,
    log retry/resume, checkpoint-only rendering and archived history. Avoid
    duplicate transcript storage and repeated full bootstrap prompts.
-5. Selective maintenance: extend Review's validated verdict with architecture
-   disposition (none, needed, uncertain) and concise durable decision evidence.
-   Default legacy/missing/uncertain verdict to current maintenance behavior.
-   Use deterministic paths/provenance to bypass architecture-only loops; do not
-   infer architectural significance solely from filenames. Existing documented
-   changes, typo fixes and routine implementation can pass directly to native
-   delivery. Significant invariants, ownership, interfaces and design decisions
-   enter Architect. No-change maintenance emits exact original approved delivery.
-6. Reuse native architecture child validation. Check eligible paths, provenance,
-   parent, diff diagnostics and local links; run applicable documentation checks.
-   Routine validated documentation can proceed to delivery under explicit policy.
-   Changes to global agent instructions, critical invariants or unresolved
-   contradictions require semantic Architect review; repair amends exact rejected
-   unpublished child. No recursive architecture review of architecture-only work.
-   Maintain current approval and release context through Batch 1.
+5. Keep the selective maintenance and delivery contracts from Batch 2a intact.
+   Start with a provider-adapter capability fixture for resume in a different
+   checkout with per-turn permissions. If a provider cannot enforce this, retain
+   separate native sessions for that provider while sharing the logical Architect,
+   durable architectural records and relevant bounded context. Make the limitation
+   visible. The session migration must never stall automatic delivery or force a
+   provider change. Reuse an existing supported session when possible.
 
 ## Acceptance fixtures
 
 Two projects concurrently; interactive/automation interleaving, restart with
 queued and active turns, model and provider switch, old dual-session migration,
 unavailable/account mismatch, hidden versus revealed messages, per-run log
-slices, prompt bootstrap only on first valid session, repeated no-change
-maintenance, architecture child and rejected repair, missing/uncertain Review
-verdict, release and local-only delivery. Test exact checkout and parent SHA
-under resume, unchanged user checkout, scroll restoration and zoom.
+slices, prompt bootstrap only on first valid session. Test exact checkout and
+parent SHA under resume, unchanged user checkout, scroll restoration and zoom.
+Verify that providers without safe per-turn context transitions continue the
+established automation path and that interactive use remains available.
 
 Run npm run build and check-conversations.mjs, check-conversation-display.mjs,
 check-conversation-activity.mjs, check-conversation-recovery.mjs,

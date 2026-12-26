@@ -6,6 +6,7 @@ to the responsible implementation agent.
 
 ## Owners and deliverables
 
+Read the minimal Review verdict from Batch 2a. Do not redefine that schema.
 Read desktop/docs/automation-prompts (including release and CI contracts),
 handoffs.md, automation-config.md, and the implementation handoffs from batches
 1–3. Trace automationOutput.ts, automationDefinition.ts, automationTypes.ts,
@@ -34,14 +35,11 @@ do not copy user-specific paths, IDs, provider details or secrets into templates
    prior response, raw diff or full prompt into new messages. Load referenced
    evidence only when needed; retain bounded diagnostics and provider usage
    where already available. Do not add an agent solely to summarize logs.
-5. Review non-agent jobs: Autosave snapshots locally first, skips identical
-   trees, preserves existing lease and ignores autosave-triggered CI/review;
-   queue remote retry safely. Commit reminder dedup by HEAD and meaningful
-   growth/quiet interval. CI pass notification configurable using existing
-   settings/automation enablement. Release remains manual deterministic entry,
-   agent for necessary docs/complex preparation, publication after verified
-   release-ready; preserve enabled/disabled intent when replacing templates.
-   Flag any needed native execution changes to the owning batch.
+5. Review release scripts and prompts: Release remains manual deterministic
+   entry, agent for necessary docs/complex preparation, publication after
+   verified release-ready. Preserve enabled/disabled intent when replacing
+   templates. Autosave, commit reminder and CI pass are covered in the separate
+   maintenance assignment; incorporate its results without duplicating changes.
 6. Update versioned templates, docs and migration examples. The coordinator
    applies live changes only after contract and end-to-end verification.
 
