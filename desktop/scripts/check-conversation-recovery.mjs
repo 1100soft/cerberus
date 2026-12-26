@@ -13,7 +13,7 @@ window.addEventListener('chat-storage-error',event=>storageNotices.push(event.de
 globalThis.__recoveryApi={agentConversations:async()=>[...durable.values()],saveAgentConversation:async chat=>{durable.set(chat.id,structuredClone(chat));}};
 let source=await readFile(new URL('../src/lib/agentChats.ts',import.meta.url),'utf8');
 source=source.replace("'./api'",JSON.stringify(moduleUrl('export const api=globalThis.__recoveryApi;'))).replace("'react'",JSON.stringify(moduleUrl('export const useSyncExternalStore=(_,read)=>read();'))).replace("'@tauri-apps/api/core'",JSON.stringify(moduleUrl('export class Channel{};export const invoke=async()=>{};')));
-for(const name of ['agentEdits','agentOutput'])source=source.replace(`'./${name}'`,JSON.stringify(moduleUrl(await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8'))));
+for(const name of ['agentEdits','agentOutput','automationRecovery'])source=source.replace(`'./${name}'`,JSON.stringify(moduleUrl(await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8'))));
 const chats=await import(moduleUrl(source));
 await chats.initializeAgentChats();
 const record={id:'large-chat',repositoryId:'repo',profile:{id:'account',provider:'copilot',label:'Account'},name:'Review',running:false,status:'Completed',updatedAt:100,messages:[{id:'p',role:'user',text:'Original prompt'},{id:'a',role:'assistant',text:'Complete'}],activity:'💬'.repeat(1500000)};
@@ -104,3 +104,34 @@ forceQuota=true;browser.updateAgentChat('browser-39',{status:'Completed'});
 assert(storageNotices.at(-1).includes('not agent credits'),'Browser-only storage error was not explained');
 forceQuota=false;browser.updateAgentChat('browser-39',{status:'Completed'});assert.equal(storageNotices.at(-1),'');
 console.log('Native saves survive exhausted browser quota; backup migration, bounds, real failures and warning recovery passed');
+
+// Mock native error objects and events for each configured provider. Both
+// transports must preserve phase evidence and the selected account.
+for(const provider of ['copilot','cursor','claude','codex']){
+  const profile={provider,id:'account-'+provider,label:provider};
+  let diagnostic={version:1,category:'authentication',diagnostic:'Credential revoked',phase:'preTurn'};
+  let chatId;
+  globalThis.__recoveryApi.runNewAgentConversation=async(_repo,_provider,_account,_mode,_task,_session,_request,onOutput)=>{
+    assert.equal(_provider,provider);assert.equal(_account,profile.id);
+    onOutput({type:'automation.failure',failure:diagnostic});
+    throw diagnostic;
+  };
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','analyze','Fixture',{runId:'pre-'+provider,commit:'immutable'},id=>chatId=id),
+    error=>error.category==='authentication'&&error.safeToRetry&&error.envelope.phase==='preTurn');
+  assert.equal(browser.getAgentChat(chatId).operationFailure.envelope.phase,'preTurn');
+  diagnostic={version:1,category:'usageLimit',diagnostic:'Limit',phase:'accepted',sessionId:'saved-'+provider,retryAfterSeconds:42};
+  globalThis.__recoveryApi.runNewAgentConversation=async(_repo,_provider,_account,_mode,_task,_session,_request,onOutput)=>{
+    onOutput({type:'session.start',data:{sessionId:diagnostic.sessionId}});
+    onOutput({type:'automation.failure',failure:diagnostic});
+    // Legacy result transport can still carry a plain string; the event retains evidence.
+    throw 'Limit';
+  };
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','analyze','Fixture',{runId:'post-'+provider,commit:'immutable'},id=>chatId=id),
+    error=>error.category==='usageLimit'&&!error.safeToRetry&&error.envelope.retryAfterSeconds===42);
+  assert.equal(browser.getAgentChat(chatId).session.sessionId,diagnostic.sessionId);
+  assert.equal(browser.getAgentChat(chatId).operationFailure.envelope.phase,'accepted');
+  globalThis.__recoveryApi.runNewAgentConversation=async()=>{throw 'Quota exceeded 429';};
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','full','Fixture',{runId:'unknown-'+provider,commit:'immutable'}),
+    error=>error.category==='unknown'&&!error.safeToRetry);
+}
+console.log('All four providers preserve typed preflight and accepted-session failures through returned errors and events');

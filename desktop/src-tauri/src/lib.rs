@@ -37,6 +37,7 @@ mod script_runtime;
 mod azure;
 pub use azure::cli_main as azure_cli_main;
 mod automation_logs;
+mod operation_failure;
 mod native_delivery;
 mod automation_history_cli;
 mod handoffs;
@@ -333,7 +334,7 @@ async fn cleanup_automation_checkout(repository_id:String,run_id:String,state:St
     }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
-async fn run_agent(profile_id: String, repository_id: String, prompt: String, mode: String, model: Option<String>, reasoning_effort: Option<String>, resume: Option<agent_sessions::ResumeTarget>, automation_run_id:Option<String>, automation_commit:Option<String>, refresh_checkout:Option<bool>, tracking_run_id:Option<String>, output: tauri::ipc::Channel<setup_terminal::SetupOutput>, state: State<'_, AppState>) -> Result<(), String> {
+async fn run_agent(profile_id: String, repository_id: String, prompt: String, mode: String, model: Option<String>, reasoning_effort: Option<String>, resume: Option<agent_sessions::ResumeTarget>, automation_run_id:Option<String>, automation_commit:Option<String>, refresh_checkout:Option<bool>, tracking_run_id:Option<String>, output: tauri::ipc::Channel<setup_terminal::SetupOutput>, state: State<'_, AppState>) -> Result<(), operation_failure::OperationFailure> {
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -349,8 +350,8 @@ async fn run_agent(profile_id: String, repository_id: String, prompt: String, mo
                 automation_worktrees::advance_session_checkout(Path::new(&repo.local_path),revision)?;
             }
         }
-        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output)
-    }).await.map_err(|e| e.to_string())?
+        agents.run(&root, tracking_run_id.as_deref().or(automation_run_id.as_deref()), &profile_id, agents::AgentWorkspace::Repository(&repo), &prompt, &mode, model.as_deref(), reasoning_effort.as_deref(), resume.as_ref(), &codex, output, None)
+    }).await.map_err(|e| operation_failure::OperationFailure::from(e.to_string()))?
 }
 #[tauri::command]
 async fn agent_resume_status(profile_id: String, repository_id: String, target: agent_sessions::ResumeTarget, automation_run_id:Option<String>, automation_commit:Option<String>, state: State<'_, AppState>) -> Result<agent_sessions::ResumeStatus, String> {
@@ -395,7 +396,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,String>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,operation_failure::OperationFailure>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -406,12 +407,12 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
     let selected_account = identity_id.clone();
     let read_only = mode == "analyze";
     let (repo, key, mut tracking, mut mail_env, issue_env) = tauri::async_runtime::spawn_blocking(move || {
-        let record = db.list()?.into_iter().find(|item| item.id == repository_id).ok_or("Repository not found")?;
+        let record = db.list()?.into_iter().find(|item| item.id == repository_id).ok_or_else(||operation_failure::OperationFailure::preflight("staleContext","Repository not found"))?;
         let mut repo = db.repository_path(&repository_id)?;
         let key = prompt_repository_key(&record);
         if provider_for_account == "copilot" &&
             !db.identities()?.iter().any(|identity| identity.id == selected_account && identity.provider_username.is_some() && identity.azure_organization.is_none()) {
-            return Err("Select a saved GitHub identity for Copilot.".into());
+            return Err(operation_failure::OperationFailure::preflight("configuration","Select a saved GitHub identity for Copilot."));
         }
         if let Some(run_id) = automation_run_id.as_deref() {
             repo = automation_worktrees::prepare(&environment_root, &repo, &repository_id, run_id, automation_commit.as_deref())?;
@@ -426,8 +427,9 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             .transpose()?;
         let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
-        Ok::<_, String>((repo, key, tracking, mail_env, issue_env))
-    }).await.map_err(|error| error.to_string())??;
+        Ok::<_, operation_failure::OperationFailure>((repo, key, tracking, mail_env, issue_env))
+    }).await.map_err(|error| operation_failure::OperationFailure::preflight("applicationDefect",error.to_string()))?
+      .map_err(|mut error|{error.phase=operation_failure::Phase::PreTurn;error})?;
     let _attachments = feedback::attachment_workspace(&mut mail_env)?;
     let has_mail = !mail_env.is_empty();
     let has_issues = !issue_env.is_empty();
@@ -506,8 +508,9 @@ async fn run_cerberus_agent(
     model: Option<String>,
     reasoning_effort: Option<String>,
     output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
+    structured_correction: Option<bool>,
     state: State<'_, AppState>,
-) -> Result<String, String> {
+) -> Result<String, operation_failure::OperationFailure> {
     let _awake = awake::acquire();
     let root = state.data_dir.clone();
     let agents = state.agents.clone();
@@ -518,7 +521,7 @@ async fn run_cerberus_agent(
     if provider == "copilot" && account_kind == "connected" {
         let result = copilot::new_conversation(
             &root, &account_id, workspace.path(), "analyze", &prompt, None, None, None, None,
-        ).await?;
+         ).await?;
         return Ok(result["text"].as_str().unwrap_or_default().into());
     }
     tauri::async_runtime::spawn_blocking(move || {
@@ -527,8 +530,17 @@ async fn run_cerberus_agent(
                 if !agents.profiles(&root)?.iter().any(|p| p.id == account_id && p.provider == provider && !p.disconnected) {
                     return Err("Connect the selected agent account first.".into());
                 }
+                let schema = structured_correction.filter(|enabled| *enabled && provider == "codex").map(|_| serde_json::json!({
+                    "type":"object", "additionalProperties":false,
+                    "required":["diagnosis","disposition","replacement"],
+                    "properties":{
+                        "diagnosis":{"type":"string"},
+                        "disposition":{"type":"string","enum":["retry","delete","keep"]},
+                        "replacement":{"type":["string","null"]}
+                    }
+                }));
                 agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
-                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output)?;
+                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output, schema.as_ref())?;
                 Ok(String::new())
             }
             ("cursor" | "claude", "connected") => {
@@ -540,7 +552,7 @@ async fn run_cerberus_agent(
             }
             _ => Err("Unsupported Cerberus agent account.".into()),
         }
-    }).await.map_err(|error| error.to_string())?
+    }).await.map_err(|error| operation_failure::OperationFailure::from(error.to_string()))?
 }
 
 #[tauri::command]
@@ -820,6 +832,78 @@ async fn claim_automation_resume(automation_id:String,repository_id:String,run_i
     tauri::async_runtime::spawn_blocking(move||automation_logs::claim_resume(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
+async fn reserve_automation_retry(
+    automation_id: String,
+    repository_id: String,
+    run_id: String,
+    input: String,
+    definition_revision:String,
+    successor_id: String,
+    automatic: bool,
+    deferred: bool,
+    state: State<'_, AppState>,
+) -> Result<automation_logs::RetryClaim, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        automation_logs::reserve_retry(
+            &root,
+            &automation_id,
+            &repository_id,
+            &run_id,
+            &input,
+            &definition_revision,
+            &successor_id,
+            automatic,
+            deferred,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn release_automation_retry(
+    automation_id: String,
+    repository_id: String,
+    run_id: String,
+    successor_id: String,
+    state: State<'_, AppState>,
+) -> Result<(), String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        automation_logs::release_retry(
+            &root,
+            &automation_id,
+            &repository_id,
+            &run_id,
+            &successor_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn automation_retry_successor_active(
+    automation_id: String,
+    repository_id: String,
+    parent_id: String,
+    successor_id: String,
+    state: State<'_, AppState>,
+) -> Result<bool, String> {
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        automation_logs::retry_successor_active(
+            &root,
+            &automation_id,
+            &repository_id,
+            &parent_id,
+            &successor_id,
+        )
+    })
+    .await
+    .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 async fn delete_automation_log(automation_id:String,repository_id:String,run_id:String,state:State<'_,AppState>)->Result<(),String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||automation_logs::delete(&root,&automation_id,&repository_id,&run_id)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 async fn automation_history_pending(state: State<'_, AppState>) -> Result<Option<automation_history_cli::Request>, String> {
@@ -924,6 +1008,27 @@ async fn github_ci_runs(repository_id: String, state: State<'_, AppState>) -> Re
         else { github::ci_runs(&db, &repository_id) }
     }).await.map_err(|e| github::CiPollError::from(e.to_string()))?
 }
+#[tauri::command]
+async fn retry_ci_startup(
+    repository_id: String,
+    expected: github::CiRun,
+    authorized: bool,
+    state: State<'_, AppState>,
+) -> Result<String, github::CiPollError> {
+    if !authorized {
+        return Err(github::CiPollError::from(
+            "CI infrastructure retry requires explicit authorization.".to_owned(),
+        ));
+    }
+    let root = state.data_dir.clone();
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        github::retry_ci_startup(&root, &db, &repository_id, &expected)
+    })
+    .await
+    .map_err(|error| github::CiPollError::from(error.to_string()))?
+}
+
 #[tauri::command]
 async fn github_repository_events(repository_id:String,state:State<'_,AppState>)->Result<Vec<github::RepositoryEvent>,String>{
     let db=state.db.clone();
@@ -1109,11 +1214,11 @@ async fn list_identities(state: State<'_,AppState>) -> Result<Vec<Identity>, Str
     let connected = std::thread::scope(|scope| {
         let checks = identities.iter().map(|identity| {
             let id = identity.id.clone();
-            scope.spawn(move || if identity.azure_organization.is_some() { azure::connection(identity) } else { oauth::github_connection(&id) })
+            scope.spawn(move || if identity.azure_organization.is_some() { let (connected,error)=azure::connection(identity);(connected,error,None,None) } else { oauth::github_connection(&id) })
         }).collect::<Vec<_>>();
-        checks.into_iter().map(|check| check.join().unwrap_or((false,Some("Account verification failed; retry the check.".into())))).collect::<Vec<_>>()
+        checks.into_iter().map(|check| check.join().unwrap_or((false,Some("Account verification failed; retry the check.".into()),Some("unknown".into()),None))).collect::<Vec<_>>()
     });
-    for (identity, (connected,error)) in identities.iter_mut().zip(connected) { identity.connected = connected; identity.connection_error=error; }
+    for (identity, (connected,error,category,retry_after)) in identities.iter_mut().zip(connected) { identity.connected = connected; identity.connection_error=error; identity.connection_failure=category; identity.connection_retry_after_seconds=retry_after; }
     Ok(identities)
     }).await.map_err(|error|error.to_string())?
 }
@@ -1845,7 +1950,7 @@ pub fn run() {
             repository_change_summary,
             repository_commit_state,
             repository_commit_states_batch,
-            delete_automation_log, claim_automation_resume,
+            delete_automation_log, claim_automation_resume, reserve_automation_retry, release_automation_retry, automation_retry_successor_active,
             automation_history_pending,
             automation_history_finish,
             sweep_automation_checkouts,
@@ -1896,7 +2001,7 @@ pub fn run() {
             github_repositories,
             azure_connect, open_azure_token_settings, azure_disconnect, azure_projects, azure_repositories, clone_azure_repository,
             github_organizations,
-            github_ci_runs,
+            github_ci_runs, retry_ci_startup,
             github_repository_events,
             repository_folder_picker::select_link_repository_folder,
             link_repository_folder,

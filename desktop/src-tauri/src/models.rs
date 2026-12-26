@@ -15,6 +15,10 @@ pub struct Identity {
     pub connected: bool,
     #[serde(default)]
     pub connection_error: Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub connection_failure:Option<String>,
+    #[serde(default,skip_serializing_if="Option::is_none")]
+    pub connection_retry_after_seconds:Option<u64>,
 }
 
 #[derive(Debug, Serialize, Deserialize)]

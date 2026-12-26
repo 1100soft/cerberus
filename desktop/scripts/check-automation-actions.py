@@ -7,6 +7,7 @@ from webkit_fixture import run_fixture
 
 script = r"""
 (async()=>{
+ window.__actionStage="initial actions";
  const pause=(ms=80)=>new Promise(resolve=>setTimeout(resolve,ms));const assert=(ok,message)=>{if(!ok)throw Error(message)};const wait=async(get)=>{for(let i=0;i<100;i++){const result=get();if(result)return result;await pause();}throw Error('Timed out waiting for UI: '+String(get));};
  const cacheSource=await (await fetch('/src/lib/conversationCache.ts')).text();const apiPath=cacheSource.match(/from "([^"]*\/api\.ts[^"]*)"/)[1];const {api}=await import(apiPath);
  const panelSource=await (await fetch('/src/components/SavedPromptsPanel.tsx')).text();const promptPath=panelSource.match(/from "([^"\n]*\/savedPrompts\.ts[^"\n]*)"/)[1];const {savePrompt,savedPrompts,runSavedPrompt,removePrompt}=await import(promptPath);for(const existing of savedPrompts())removePrompt(existing.id);
@@ -62,9 +63,162 @@ script = r"""
  const realSetTimeout=window.setTimeout;window.setTimeout=(callback,delay,...args)=>realSetTimeout(callback,delay===30000?30:delay,...args);
  let lateHistory;api.history=()=>new Promise(resolve=>{lateHistory=resolve;});document.querySelector('[aria-label="Run Commit inputs now"]').click();await wait(()=>document.querySelector('.automation-runtime-dialog [role="alert"]')?.textContent.includes('timed out'));
  api.history=async()=>[{hash:'after-retry',summary:'Recovered request',author:'Fixture',email:'fixture@example.test',committedAt:'2026-10-07T09:00:00Z'}];[...document.querySelectorAll('.automation-runtime-dialog button')].find(button=>button.textContent==='Refresh commits').click();await wait(()=>document.querySelector('[aria-label="Trigger commit"]')?.textContent.includes('Recovered request'));lateHistory([{hash:'stale',summary:'Stale response',committedAt:'2026-10-07T10:00:00Z'}]);await pause();assert(!document.querySelector('[aria-label="Trigger commit"]').textContent.includes('Stale response'),'Late timed-out response replaced current commits');window.setTimeout=realSetTimeout;
- window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, and concurrent-error acknowledgement'};
+ window.__actionStage="deferred fixture";
+ // Exercise a real blocked-run scheduler pass with a fake clock and saved log.
+ const recoverySource=(await (await fetch(promptPath)).text()).match(/from "([^"\n]*\/automationRecovery\.ts[^"\n]*)"/)[1];
+ const {AutomationOperationError}=await import(recoverySource);
+ const {resumeInterruptedAutomations,retryBlockedAutomation}=await import(promptPath);
+ const delayed={...job,id:'deferred-recovery-fixture',title:'Deferred recovery',kind:'shell',enabled:true};
+ savePrompt(delayed);
+ let deferredCalls=0,restoredInput;
+ api.runAutomationShell=async(_repo,_action,_onOutput,_input,_outputs,context)=>{
+   deferredCalls++;restoredInput=context;
+   if(deferredCalls===1)throw new AutomationOperationError('busy','Fixture checkout busy',true);
+   return {result:'Recovered',stdout:'Recovered',stderr:''};
+ };
+ const originalClock=Date.now;
+ try{
+   const start=originalClock();
+   Date.now=()=>start;
+   await runSavedPrompt(delayed.id,true,repo.id,undefined,undefined,'main','saved-immutable-input');
+   const failed=blockedAutomationRuns(delayed.id)[0];
+   assert(failed.recovery.disposition==='deferred'&&failed.recovery.category==='busy','Typed busy work did not enter deferred recovery');
+   const persisted=await api.readAutomationLog(delayed.id,repo.id,failed.runId);
+   assert(persisted.recovery.nextEligibleAt===failed.recovery.nextEligibleAt,'Retry eligibility was not persisted');
+   await refreshBlockedAutomations();
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===1,'Deferred work ran before eligibility');
+   Date.now=()=>persisted.recovery.nextEligibleAt+1;
+   savePrompt({...savedPrompts().find(item=>item.id===delayed.id),enabled:false});
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===1,'Disabled automation replayed deferred work');
+   savePrompt({...savedPrompts().find(item=>item.id===delayed.id),enabled:true});
+   await resumeInterruptedAutomations();
+   assert(deferredCalls===2&&restoredInput.CERBERUS_COMMIT_SHA==='saved-immutable-input','Deferred retry lost original input');
+   assert(!blockedAutomationRuns(delayed.id).length,'Successful deferred execution remained blocked');
+   const resolved=await api.readAutomationLog(delayed.id,repo.id,failed.runId);
+   assert(resolved.recovery.disposition==='recovered'&&resolved.recovery.reference,'Recovery did not retain a successor receipt');
+ }finally{Date.now=originalClock;removePrompt(delayed.id);}
+ window.__actionStage="provider fixture";
+ // A disconnected assigned Copilot identity must keep its own account
+ // and defer instead of using a different connected account.
+ const providerJob={...job,id:'copilot-recovery-fixture',title:'Copilot recovery',kind:'prompt',provider:'copilot',target:'new',mode:'analyze',resumeInterrupted:true,enabled:true};
+ const oldRepositories=api.repositories,oldIdentities=api.identities,oldAgent=api.runNewAgentConversation;
+ const selectedCopilot={id:'saved-copilot',label:'Saved Copilot',providerUsername:'saved-user',connected:false,connectionFailure:'credentialStore',connectionError:'Fixture credential storage unavailable'};
+ const alternative={id:'other-copilot',label:'Other',providerUsername:'other-user',connected:true};
+ const repoWithIdentity={...repo,identity:selectedCopilot};
+ let connected=false,providerCalls=[],providerMode='success';
+ api.repositories=async()=>[repoWithIdentity];
+ api.identities=async()=>[{...selectedCopilot,connected,connectionFailure:connected?undefined:selectedCopilot.connectionFailure,connectionError:connected?undefined:selectedCopilot.connectionError},alternative];
+ api.runNewAgentConversation=async(_repo,provider,accountId,_mode,_prompt,sessionId,_request,onOutput)=>{
+   providerCalls.push({provider,accountId,sessionId});
+   assert(accountId===selectedCopilot.id,'Retry changed the original account');
+   if(providerMode==='limit'){
+     onOutput({type:'session.start',data:{sessionId:'saved-session'}});
+     throw {version:1,category:'usageLimit',phase:'accepted',sessionId:'saved-session',retryAfterSeconds:120,diagnostic:'Fixture limit'};
+   }
+   if(providerMode==='unknown')throw {version:1,category:'unknown',phase:'uncertain',diagnostic:'429 prose'};
+   return {text:'Recovered',sessionId:sessionId||'fresh-session'};
+ };
+ savePrompt(providerJob);
+ try{
+   const start=originalClock();Date.now=()=>start;
+   await runSavedPrompt(providerJob.id,true,repo.id,undefined,undefined,'main','immutable-copilot');
+   const unavailable=blockedAutomationRuns(providerJob.id)[0];
+   assert(unavailable.recovery.category==='credentialStore'&&unavailable.recovery.disposition==='deferred'&&providerCalls.length===0,'Unavailable selected account did not defer without inference');
+   assert(unavailable.retry.job.accountsByRepository[repo.id].profile.id===selectedCopilot.id,'Failed account context was not saved');
+   connected=true;Date.now=()=>unavailable.recovery.nextEligibleAt+1;
+   await resumeInterruptedAutomations();
+   assert(providerCalls.length===1&&providerCalls[0].sessionId===undefined,'Verified pre-turn refusal did not safely execute original context');
+   providerMode='limit';
+   await runSavedPrompt(providerJob.id,true,repo.id,undefined,undefined,'main','immutable-limited');
+   const limited=blockedAutomationRuns(providerJob.id)[0];
+   assert(limited.recovery.disposition==='deferred'&&limited.recovery.nextEligibleAt>=Date.now()+120000,'Provider reset timing was not preserved');
+   assert(limited.retry.interrupted&&limited.conversation.session.sessionId==='saved-session','Accepted turn lost its exact session');
+   providerMode='success';Date.now=()=>limited.recovery.nextEligibleAt+1;
+   await resumeInterruptedAutomations();
+   assert(providerCalls.at(-1).sessionId==='saved-session','Post-acceptance retry did not resume the original session');
+   const restartRun='restart-'+crypto.randomUUID(),restartChat='chat-'+crypto.randomUUID(),restartSession='session-'+crypto.randomUUID();
+   const restart={...limited,runId:restartRun,createdAt:Date.now(),status:'running',operationFailure:undefined,recovery:undefined,stderr:'',response:'',activity:'',executionPhase:'dispatching',
+      conversation:{...limited.conversation,id:restartChat,session:{sessionId:restartSession,provider:'copilot',source:'app'},operationFailure:undefined,automationContext:{runId:restartRun,commit:'immutable-restart'}},
+      retry:{...limited.retry,chatId:restartChat,eventSha:'immutable-restart',interrupted:false,recovery:undefined,autoResumeAttempted:false}};
+   await api.writeAutomationLog(restart);
+   const {recoverAutomationConversations}=await import(promptPath);
+   await recoverAutomationConversations();
+   const interrupted=await api.readAutomationLog(providerJob.id,repo.id,restart.runId);
+   assert(interrupted.status==='error'&&interrupted.retry.interrupted,'Restart did not preserve the interrupted turn');
+   await resumeInterruptedAutomations();
+   assert(providerCalls.at(-1).sessionId===restartSession,'Restart resumed a different provider session');
+
+   providerMode='unknown';
+   await runSavedPrompt(providerJob.id,true,repo.id,undefined,undefined,'main','immutable-unknown');
+   const unknown=blockedAutomationRuns(providerJob.id)[0],beforeUnknown=providerCalls.length;
+   assert(unknown.recovery.category==='unknown'&&unknown.recovery.disposition==='blocked','Unknown provider result authorized a replay');
+   Date.now=()=>originalClock()+500000;
+   await resumeInterruptedAutomations();
+   assert(providerCalls.length===beforeUnknown,'Uncertain no-session run was retried');
+   let refused=false;try{await retryBlockedAutomation(unknown);}catch{refused=true;}assert(refused&&providerCalls.length===beforeUnknown,'Manual retry blindly replayed an uncertain turn');
+   const mailRun={...unknown,runId:'uncertain-mail-fixture',status:'running',operationFailure:undefined,feedback:{folder:'INBOX',validity:1,uid:2,messageId:'fixture'},retry:{...unknown.retry,feedback:{folder:'INBOX',validity:1,uid:2,messageId:'fixture'}}};
+   await api.writeAutomationLog(mailRun);
+   const {recoverFeedbackRuns}=await import(promptPath);
+   await recoverFeedbackRuns();
+   const mailLog=await api.readAutomationLog(providerJob.id,repo.id,mailRun.runId);
+   assert(mailLog.recovery.category==='uncertainEffect','Uncertain IMAP interruption was not retained');
+   await resumeInterruptedAutomations();assert(providerCalls.length===beforeUnknown,'Uncertain IMAP action was automatically replayed');
+   const expired={...unknown,runId:'expired-handoff-fixture',retry:{...unknown.retry,incoming:{repositoryId:repo.id,name:'fixture',id:'old',path:'',retained:true}}};
+   await api.writeAutomationLog(expired);
+   const retained=api.handoffRetained;api.handoffRetained=async()=>false;
+   try{await refreshBlockedAutomations();assert((await api.readAutomationLog(providerJob.id,repo.id,expired.runId)).recovery.category==='staleContext','Expired handoff was not marked stale');}finally{api.handoffRetained=retained;}
+ }finally{Date.now=originalClock;api.repositories=oldRepositories;api.identities=oldIdentities;api.runNewAgentConversation=oldAgent;removePrompt(providerJob.id);}
+ window.__actionStage="correction fixture";
+ // Correction queue: a common typed defect gets one diagnosis while each
+ // original context retains its own disposition. Fake IPC never calls a model.
+ const correctorPath=(await (await fetch(promptPath)).text()).match(/from "([^"\n]*\/cerberusAgent\.ts[^"\n]*)"/)[1];
+ const corrector=await import(correctorPath);
+ const account={id:'fixture-corrector',provider:'codex',label:'Fixture',kind:'profile'};
+ const oldAccount=corrector.currentCerberusAccount(),oldBridge=window.__TAURI_INTERNALS__;
+ const bridgeExisted='__TAURI_INTERNALS__' in window;
+ let modelCalls=0,applies=0,diagnosed=0,releaseDiagnosis,mode='valid';
+ let requestGate=new Promise(resolve=>releaseDiagnosis=resolve);
+ let callbackId=0;
+ window.__TAURI_INTERNALS__={transformCallback:()=>++callbackId,unregisterCallback:()=>{},invoke:async(command,args)=>{
+   if(command!=='run_cerberus_agent')throw Error('Unmocked fixture IPC '+command);
+   modelCalls++;
+   await requestGate;
+   return mode==='valid'?'{"diagnosis":"Invalid verdict contract","disposition":"retry","replacement":"Corrected action"}':'malformed';
+ }};
+ try{
+   corrector.configureCerberusAgent({account});
+   const workflow={id:'app-fixture',title:'Correction',prompt:'Diagnose',approval:'unattended',provider:'codex',outputs:[],values:{}};
+   const failure={automationId:'shared-defect',repositoryId:repo.id,title:'Shared defect',createdAt:Date.now(),kind:'agent',status:'error',command:'Original action',stdout:'',stderr:'Invalid verdict format',response:'',activity:'',conversation:{profile:{id:'source-account',provider:'codex',label:'Source'}},recovery:{version:1,category:'invalidResponse',reason:'Expected a single JSON architecture verdict.',attempt:1,disposition:'blocked'}};
+   const recovery={canRetry:true,canResume:false,emittedHandoffs:[],laterCompletedSameContext:false};
+   const apply=async()=>{applies++;return '';};
+   const kept=async()=>{diagnosed++;};
+   await corrector.queueAutomationDiagnosis({...failure,runId:'first'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
+   await corrector.queueAutomationDiagnosis({...failure,runId:'second'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
+   releaseDiagnosis();await wait(()=>diagnosed===2&&applies===1);
+   assert(modelCalls===1,'Common defect invoked more than one diagnosis');
+   mode='malformed';requestGate=Promise.resolve();
+   let rejected=false;try{await corrector.queueAutomationDiagnosis({...failure,runId:'malformed'},'new-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,true,recovery,kept);}catch{rejected=true;}
+   assert(rejected&&modelCalls===3&&applies===1,'Malformed correction was not bounded to one format repair');
+   mode='valid';
+   await corrector.queueAutomationDiagnosis({...failure,runId:'required'},'new-revision','Original action','prompt',false,{...workflow,approval:'required'},()=>true,task=>task(),apply,true,recovery,kept);
+   corrector.dismissCerberusCorrection();
+   assert(applies===1,'Rejected approval applied a configuration change');
+   let revisionCurrent=true,releaseConflict;
+   requestGate=new Promise(resolve=>releaseConflict=resolve);
+   const conflict=corrector.queueAutomationDiagnosis({...failure,runId:'revision-conflict'},'stale-revision','Original action','prompt',false,workflow,()=>revisionCurrent,task=>task(),apply,true,recovery,kept);
+   await wait(()=>modelCalls===5);revisionCurrent=false;releaseConflict();
+   let staleRejected=false;try{await conflict;}catch{staleRejected=true;}
+   assert(staleRejected&&applies===1,'A concurrent configuration revision applied a stale correction');
+
+ }finally{
+   corrector.configureCerberusAgent({account:oldAccount});
+   if(bridgeExisted)window.__TAURI_INTERNALS__=oldBridge;else delete window.__TAURI_INTERNALS__;
+ }
+ window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, concurrent-error acknowledgement, persisted deferred retry, one shared diagnosis, bounded format repair, rejected approval, provider phase, original account, reset timing, exact restart session, stale handoff, uncertain mailbox and revision conflict'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 
 """
 
-sys.exit(run_fixture(script, timeout=35, ephemeral=False))
+sys.exit(run_fixture(script, timeout=55, ephemeral=False, timeout_stage="window.__actionStage"))

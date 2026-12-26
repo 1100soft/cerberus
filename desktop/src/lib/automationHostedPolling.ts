@@ -26,14 +26,25 @@ export async function pollGithubEvents(
   finally{checkingGithubEvents=false;}
 }
 type CiPollFailure={kind:string;message:string;retryAfterSeconds?:number|null};
-type CiPollHealth={failures:number;retryAt:number;error:CiPollFailure;notified:boolean};
-const ciPollHealth=new Map<string,CiPollHealth>();
+type CiPollHealth={account?:string;failures:number;retryAt:number;error:CiPollFailure;notified:boolean};
+const ciHealthKey='gitcerberus.ciPollHealth.v1';
+function loadCiHealth():Map<string,CiPollHealth>{
+  try{
+    const rows=JSON.parse(localStorage.getItem(ciHealthKey)||'[]');
+    return new Map(Array.isArray(rows)?rows.filter(row=>Array.isArray(row)&&typeof row[0]==='string'&&
+      Number.isFinite(row[1]?.retryAt)&&Number.isFinite(row[1]?.failures)&&typeof row[1]?.error?.kind==='string'):[]);
+  }catch{return new Map();}
+}
+const ciPollHealth=loadCiHealth();
+function persistCiHealth(){
+  try{localStorage.setItem(ciHealthKey,JSON.stringify([...ciPollHealth]));}catch(error){console.warn('Could not persist CI monitoring recovery:',error);}
+}
 let ciOutageNotified=false;
 function ciFailure(error:unknown):CiPollFailure{
   if(error&&typeof error==='object'&&'kind' in error&&'message' in error)return error as CiPollFailure;
   return {kind:'transport',message:String(error)};
 }
-function transientCiError(error:CiPollFailure){return !['authentication','access','configuration'].includes(error.kind);}
+function transientCiError(error:CiPollFailure){return !['authentication','access','configuration','credentialStore'].includes(error.kind);}
 export async function pollAutomationCi(
   recordAutomationCiRuns: (repositoryId: string, runs: GithubCiRun[]) => void,
   now?: number,
@@ -41,7 +52,7 @@ export async function pollAutomationCi(
   const pollTime=()=>now??Date.now();
   if(checkingCi)return;
   const ciJobs=savedPrompts().filter(job=>job.enabled&&automationConditions(job).some(condition=>condition==='ciPass'||condition==='ciFail'));
-  if(!ciJobs.length){ciPollHealth.clear();ciOutageNotified=false;return;}
+  if(!ciJobs.length){ciPollHealth.clear();persistCiHealth();ciOutageNotified=false;return;}
   checkingCi=true;
   try{
     const repositories=(await api.repositories()).filter(repo=>repo.localPresent!==false&&repo.localPath&&supportsHostedAutomation(repo)&&ciJobs.some(job=>job.includeFutureRepositories||explicitProjectIds(job).includes(repo.id)));
@@ -52,13 +63,16 @@ export async function pollAutomationCi(
     await Promise.allSettled(Array.from({length:Math.min(4,repositories.length)},async()=>{
       while(nextRepository<repositories.length){
         const repo=repositories[nextRepository++];
-        const previous=ciPollHealth.get(repo.id);if(previous&&pollTime()<previous.retryAt)continue;
+        const account=repo.identity?.id;
+        const saved=ciPollHealth.get(repo.id);
+        const previous=saved?.account===account?saved:undefined;
+        if(previous&&pollTime()<previous.retryAt)continue;
         try{recordAutomationCiRuns(repo.id,await api.githubCiRuns(repo.id));ciPollHealth.delete(repo.id);}
         catch(error){
           const failure=ciFailure(error),failures=(previous?.failures||0)+1;
-          const backoff=Math.min(900,60*2**Math.min(failures-1,4));
+          const backoff=Math.min(900,60*2**Math.min(failures-1,4))*(0.85+Math.random()*0.15);
           const retryDelay=Math.max(backoff,Number.isFinite(failure.retryAfterSeconds)?Math.max(0,failure.retryAfterSeconds!):0);
-          ciPollHealth.set(repo.id,{failures,retryAt:pollTime()+retryDelay*1000,error:failure,notified:previous?.error.kind===failure.kind&&previous.notified||false});
+          ciPollHealth.set(repo.id,{account,failures,retryAt:pollTime()+retryDelay*1000,error:failure,notified:previous?.error.kind===failure.kind&&previous.notified||false});
           console.warn(`CI checks for ${repo.displayName} will retry:`,failure.message);
         }
       }
@@ -76,5 +90,5 @@ export async function pollAutomationCi(
       addAutomationNotice({automationId:'ci-monitor',...ciAccessNotice(denied.map(repo=>({repository:repo.displayName,provider:repo.identity?.azureOrganization?'Azure DevOps':'GitHub',message:ciPollHealth.get(repo.id)!.error.message}))),status:'message'});
     }
   }catch(error){console.warn('Could not list projects for CI monitoring:',error);}
-  finally{checkingCi=false;}
+  finally{persistCiHealth();checkingCi=false;}
 }

@@ -99,7 +99,7 @@ script = r"""
  await wait(()=>calls.length===5);await wait(()=>automation.savedPrompts().find(job=>job.id===exceptId)?.state==='completed');
  automation.savePrompt({...automation.savedPrompts().find(job=>job.id===exceptId),enabled:false});
  const handled=JSON.parse(localStorage.getItem('gitcerberus.automationCiHandled.v1'));
- assert(handled[passId+':2'].includes('100:1')&&handled[passId+':2'].includes('100:2'),'Completed workflow attempts were not persisted');
+ assert(handled[passId+':2'].includes(JSON.stringify(['Build',100,1,'a'.repeat(40)]))&&handled[passId+':2'].includes(JSON.stringify(['Build',100,2,'a'.repeat(40)])),'Completed workflow attempts were not persisted');
  automation.savePrompt({...automation.savedPrompts().find(job=>job.id===passId),enabled:true});
  let polled=0;api.githubCiRuns=async(repo)=>{polled++;return repo==='1'?[run(103,'success')]:[];};
  window.__ciStage='polling';
@@ -172,6 +172,27 @@ script = r"""
  await automation.pollAutomationCi(healthNow+1900000);
  assert(monitorNotices().length===noticesAfterAccess,'Repeated account failure spammed another alert');
  automation.savePrompt({...automation.savedPrompts().find(job=>job.id===healthId),enabled:false});
+ window.__ciStage='CI startup recovery';
+ const infrastructureId='ci-startup-'+crypto.randomUUID();
+ automation.savePrompt({...base,id:infrastructureId,title:'CI startup recovery',trigger:'ciFail',retryCiInfrastructure:true});
+ let startupRetries=0;const beforeStartup=calls.length;
+ api.retryCiStartup=async(repo,expected)=>{
+   assert(repo==='2'&&expected.id===707&&expected.runAttempt===1&&expected.workflowId===89,'CI startup retry lost workflow identity');
+   startupRetries++;return 'requested';
+ };
+ const startup={...run(707,'startup_failure'),workflowId:89};
+ automation.recordAutomationCiRuns('2',[startup]);window.__ciStage='CI startup retry dispatch';await wait(()=>{void automation.checkSavedPromptSchedule();return startupRetries===1;});
+ window.__ciStage='CI startup receipt';
+ await wait(()=>JSON.parse(localStorage.getItem('gitcerberus.automationCiHandled.v1'))[infrastructureId+':2']?.includes(JSON.stringify([89,707,1,startup.headSha])));
+ automation.recordAutomationCiRuns('2',[startup]);await pause(100);
+ assert(startupRetries===1&&calls.length===beforeStartup,'Infrastructure retry invoked source correction or repeated the write');
+ const recoveryLog=(await api.listAutomationLogs(infrastructureId)).find(log=>log.recovery?.disposition==='recovered');
+ assert(recoveryLog?.kind==='git'&&recoveryLog.commitSha===startup.headSha,'CI infrastructure request did not retain recovery evidence');
+ automation.recordAutomationCiRuns('2',[{...startup,runAttempt:2,conclusion:'failure'}]);
+ window.__ciStage='CI startup source failure';
+ await wait(()=>{void automation.checkSavedPromptSchedule();return calls.length===beforeStartup+1;});
+ assert(startupRetries===1,'Source failure attempted infrastructure retry');
+ automation.savePrompt({...automation.savedPrompts().find(job=>job.id===infrastructureId),enabled:false});
  window.__ciStage='Azure organization and CI scoping';
  const azureRepo={...repos[0],id:'azure',canonicalRemote:'https://dev.azure.com/organization/project/_git/repo',identity:{id:'azure-account',azureOrganization:'organization'}};
  api.repositories=async()=>[azureRepo,{...azureRepo,id:'other-organization',identity:{id:'wrong-account',azureOrganization:'other'}}];

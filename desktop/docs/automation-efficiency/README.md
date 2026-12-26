@@ -57,6 +57,10 @@ See rollout notes for validation results, including the intermittent saved-promp
 Batch 2a selective maintenance is now active, see the [implementation and
 coordinator acceptance](02a-implementation.md). Continue with Batch 3 while
 sampling real Review verdicts, architecture bypasses and native delivery receipts.
+Batch 3 follow-up is accepted and integrated at dd69941. See the [coordinator
+review and integration](03-recovery-review.md). Recovery is active through
+the runtime; existing enabled states and optional CI startup rerun are preserved.
+The first real native delivery succeeded for 9200fa5. Continue with Batch 2b.
 
 ## Common assignment instructions
 

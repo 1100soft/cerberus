@@ -198,19 +198,32 @@ pub fn complete(
     identity_from_token(db, &access_token).map(Some)
 }
 
-pub fn github_connection(id: &str) -> (bool, Option<String>) {
-    let token = match crate::github_credentials::token(id) {
+pub fn github_connection(id: &str) -> (bool, Option<String>, Option<String>,Option<u64>) {
+    let token = match crate::github_credentials::typed_token(id) {
         Ok(token) => token,
-        Err(error) => return (false, if error.contains("token is missing") { None } else { Some(error) }),
+        Err(error) => {
+            let message=if error.category=="authentication"{None}else{Some(error.diagnostic)};
+            return (false,message,Some(error.category),None);
+        }
     };
-    let result = client().and_then(|http| http.get(format!("{API_URL}/user"))
-        .bearer_auth(token)
-        .header("Accept", "application/vnd.github+json")
-        .timeout(std::time::Duration::from_secs(10))
-        .send().map_err(|_| "GitHub account verification is unavailable. Check your network connection and retry; reconnect only if GitHub rejects the credential.".to_string()));
+    let result=client().and_then(|http| http.get(format!("{API_URL}/user"))
+        .bearer_auth(token).header("Accept","application/vnd.github+json")
+        .timeout(std::time::Duration::from_secs(10)).send()
+        .map_err(|_| "GitHub account verification is unavailable. Check your network connection and retry; reconnect only if GitHub rejects the credential.".to_string()));
     match result {
-        Ok(response) => github_connection_response(response.status().as_u16()),
-        Err(error) => (false, Some(error)),
+        Ok(response)=>{
+            let status=response.status().as_u16();
+            let (connected,error)=github_connection_response(status);
+            let limited=status==429||(status==403&&(response.headers().get("x-ratelimit-remaining").is_some_and(|value|value=="0")||response.headers().contains_key("retry-after")));
+            let category=(!connected).then(||if limited{"usageLimit".into()}else{crate::operation_failure::OperationFailure::http_category(status).to_owned()});
+            let retry_after=if limited{
+                response.headers().get("retry-after").and_then(|value|value.to_str().ok()).and_then(|value|value.parse::<u64>().ok())
+                    .or_else(||response.headers().get("x-ratelimit-reset").and_then(|value|value.to_str().ok()).and_then(|value|value.parse::<u64>().ok())
+                        .map(|reset|reset.saturating_sub(std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_secs())))
+            }else{None};
+            (connected,error,category,retry_after)
+        },
+        Err(error)=>(false,Some(error),Some("network".into()),None),
     }
 }
 fn github_connection_response(status: u16) -> (bool, Option<String>) {

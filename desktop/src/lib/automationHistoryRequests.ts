@@ -1,3 +1,4 @@
+import { unresolvedAutomationFailure } from './automationRecovery';
 import { invoke } from '@tauri-apps/api/core';
 import { api, type AutomationLog } from './api';
 
@@ -30,11 +31,12 @@ export async function processHistoryCommands(operations: {
             const log=await api.readAutomationLog(request.automationId,request.repositoryId,request.runId);
             if(log.status!=='error')throw new Error('Only failed runs can be managed through this command.');
             if(request.action==='retry'){
+              if(!unresolvedAutomationFailure(log))throw Error('This failed run has already been resolved.');
               await operations.retry(log);
             }else{
               await operations.remove(log);
               needsCleanup=true;
-              if(!(await api.listAutomationLogs(log.automationId)).some(run=>run.status==='error'))operations.acknowledgeError(log.automationId);
+              if(!(await api.listAutomationLogs(log.automationId)).some(unresolvedAutomationFailure))operations.acknowledgeError(log.automationId);
             }
           }
         }catch(reason){error=String(reason);}

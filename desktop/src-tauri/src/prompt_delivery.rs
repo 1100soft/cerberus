@@ -1,5 +1,6 @@
 //! Submit a saved prompt only when the selected history ID belongs to a resumable runtime.
 //! Editor history is never modified to manufacture a conversation turn.
+use crate::operation_failure::{OperationFailure,Phase};
 use crate::{codex::CodexService, cursor::CursorService, provider_paths};
 use serde::Serialize;
 use serde_json::{json,Value};
@@ -61,68 +62,292 @@ fn response_text(value:&Value)->Option<&str>{
     None
 }
 
-pub fn new_cli_conversation(root:&Path,repo:&Path,repository_key:Option<&str>,provider:&str,identity_id:&str,mode:&str,prompt:&str,session_id:Option<&str>,cancelled:Option<Arc<AtomicBool>>,output:Option<tauri::ipc::Channel<Value>>,tracking:Option<std::collections::HashMap<String,String>>,model:Option<&str>)->Result<Value,String>{
-    if !matches!(provider,"cursor"|"claude")||!matches!(mode,"analyze"|"edit"|"full") {return Err("Unsupported provider or permission mode".into());}
-    if prompt.trim().is_empty()||prompt.len()>100_000{return Err("Enter a prompt of at most 100,000 characters".into());}
-    if session_id.is_some_and(|id|!valid_id(id)){return Err("Invalid session ID".into());}
-    if let Some(repository_key) = repository_key {
-        let (assigned, identities) = assigned_cli_identity(root, provider, repository_key)?;
-        if !crate::external_identities::same_cli_session(provider, &assigned, identity_id, &identities) {
-            return Err("The selected account is no longer assigned to this repository".into());
-        }
-    } else if !crate::external_identities::identities(root).iter().any(|identity|
-        identity.provider == provider && identity.id == identity_id && identity.connected
-    ) {
-        return Err("Reconnect the selected account before sending.".into());
+// CLI JSON result envelopes are authoritative only when explicitly marked
+// as errors. Cursor and Claude text/unknown status codes carry no phase proof.
+fn cli_result_failure(provider: &str, result: &Value) -> Option<OperationFailure> {
+    if result["is_error"].as_bool() != Some(true) && result["isError"].as_bool() != Some(true) {
+        return None;
     }
-    let tool=if provider=="cursor"{"cursor-agent"}else{"claude"};
-    let program=provider_paths::resolve(root,tool)?.ok_or_else(||format!("Install {tool} in provider setup first"))?;
-    let mut command=Command::new(program);
-    command.current_dir(repo).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
-    if provider=="cursor"{
-        command.args(["--print","--output-format","json"]);
-        if let Some(model)=model.filter(|value|!value.is_empty()){command.args(["--model",model]);}
+    let category = if provider == "claude" && result["type"] == "result" {
+        match result["subtype"].as_str() {
+            Some("error_max_budget_usd") => "usageLimit",
+            Some("error_max_turns") => "configuration",
+            Some("error_max_structured_output_retries") => "invalidResponse",
+            _ => "unknown",
+        }
+    } else {
+        "unknown"
+    };
+    let session = result["session_id"]
+        .as_str()
+        .or_else(|| result["sessionId"].as_str());
+    Some(
+        OperationFailure::new(
+            category,
+            response_text(result).unwrap_or("Agent returned an error result."),
+            Phase::Uncertain,
+        )
+        .with_session(session),
+    )
+}
+
+pub fn new_cli_conversation(
+    root: &Path,
+    repo: &Path,
+    repository_key: Option<&str>,
+    provider: &str,
+    identity_id: &str,
+    mode: &str,
+    prompt: &str,
+    session_id: Option<&str>,
+    cancelled: Option<Arc<AtomicBool>>,
+    output: Option<tauri::ipc::Channel<Value>>,
+    tracking: Option<std::collections::HashMap<String, String>>,
+    model: Option<&str>,
+) -> Result<Value, OperationFailure> {
+    let result = new_cli_conversation_inner(
+        root,
+        repo,
+        repository_key,
+        provider,
+        identity_id,
+        mode,
+        prompt,
+        session_id,
+        cancelled,
+        output.clone(),
+        tracking,
+        model,
+    );
+    if let (Err(failure), Some(output)) = (&result, &output) {
+        let _ = output.send(failure.event());
+    }
+    result
+}
+
+fn new_cli_conversation_inner(
+    root: &Path,
+    repo: &Path,
+    repository_key: Option<&str>,
+    provider: &str,
+    identity_id: &str,
+    mode: &str,
+    prompt: &str,
+    session_id: Option<&str>,
+    cancelled: Option<Arc<AtomicBool>>,
+    output: Option<tauri::ipc::Channel<Value>>,
+    tracking: Option<std::collections::HashMap<String, String>>,
+    model: Option<&str>,
+) -> Result<Value, OperationFailure> {
+    if !matches!(provider, "cursor" | "claude") || !matches!(mode, "analyze" | "edit" | "full") {
+        return Err(OperationFailure::preflight(
+            "configuration",
+            "Unsupported provider or permission mode",
+        ));
+    }
+    if prompt.trim().is_empty() || prompt.len() > 100_000 {
+        return Err(OperationFailure::preflight(
+            "configuration",
+            "Enter a prompt of at most 100,000 characters",
+        ));
+    }
+    if session_id.is_some_and(|id| !valid_id(id)) {
+        return Err(OperationFailure::preflight(
+            "staleContext",
+            "Invalid session ID",
+        ));
+    }
+    if let Some(repository_key) = repository_key {
+        let (assigned, identities) = assigned_cli_identity(root, provider, repository_key).map_err(|e|{
+            let category=if e==crate::external_identities::CURSOR_RECONNECT||e==format!("The assigned {provider} identity is not the active CLI account. Reconnect it before sending."){"authentication"}
+              else if e==format!("Assign a {provider} identity to this repository before scheduling prompts."){"configuration"}else{"unknown"};
+            OperationFailure::preflight(category,e)
+        })?;
+        if !crate::external_identities::same_cli_session(
+            provider,
+            &assigned,
+            identity_id,
+            &identities,
+        ) {
+            return Err(OperationFailure::preflight(
+                "authentication",
+                "The selected account is no longer assigned to this repository",
+            ));
+        }
+    } else if !crate::external_identities::identities(root)
+        .iter()
+        .any(|identity| {
+            identity.provider == provider && identity.id == identity_id && identity.connected
+        })
+    {
+        return Err(OperationFailure::preflight(
+            "authentication",
+            "Reconnect the selected account before sending.",
+        ));
+    }
+    let tool = if provider == "cursor" {
+        "cursor-agent"
+    } else {
+        "claude"
+    };
+    let program = provider_paths::resolve(root, tool)
+        .map_err(|e| OperationFailure::preflight("configuration", e))?
+        .ok_or_else(|| {
+            OperationFailure::preflight(
+                "configuration",
+                format!("Install {tool} in provider setup first"),
+            )
+        })?;
+    let mut command = Command::new(program);
+    command
+        .current_dir(repo)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    if provider == "cursor" {
+        command.args(["--print", "--output-format", "json"]);
+        if let Some(model) = model.filter(|value| !value.is_empty()) {
+            command.args(["--model", model]);
+        }
         if repository_key.is_none() {
             // The App agent uses a fresh, empty Cerberus-owned directory.
-            command.env_remove("CURSOR_API_KEY").args(["--trust", "--sandbox", "enabled"]);
+            command
+                .env_remove("CURSOR_API_KEY")
+                .args(["--trust", "--sandbox", "enabled"]);
         }
-        if mode=="analyze"{command.args(["--mode","ask"]);}else{command.arg("--force");}
-        if let Some(id)=session_id{command.args(["--resume",id]);}
-    }else{
-        command.args(["--print","--output-format","json","--permission-prompts","none","--permission-mode",if mode=="analyze"{"plan"}else if mode=="full"{"bypassPermissions"}else{"acceptEdits"}]);
-        if let Some(id)=session_id{command.args(["--resume",id]);}
+        if mode == "analyze" {
+            command.args(["--mode", "ask"]);
+        } else {
+            command.arg("--force");
+        }
+        if let Some(id) = session_id {
+            command.args(["--resume", id]);
+        }
+    } else {
+        command.args([
+            "--print",
+            "--output-format",
+            "json",
+            "--permission-prompts",
+            "none",
+            "--permission-mode",
+            if mode == "analyze" {
+                "plan"
+            } else if mode == "full" {
+                "bypassPermissions"
+            } else {
+                "acceptEdits"
+            },
+        ]);
+        if let Some(id) = session_id {
+            command.args(["--resume", id]);
+        }
     }
     command.arg(prompt);
-    if let Some(env)=tracking{crate::commit_provenance::configure(&mut command,&env,false);}
-    let mut child=command.spawn().map_err(|e|format!("Could not start {tool}: {e}"))?;
-    let stdout=drain(child.stdout.take().ok_or("Agent output unavailable")?,200_000,output.clone(),"stdout");
-    let stderr=drain(child.stderr.take().ok_or("Agent diagnostic stream unavailable")?,2_000,output,"stderr");
-    let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(900));
-    let status=loop{
-        if cancelled.as_ref().is_some_and(|flag|flag.load(Ordering::SeqCst)){let _=child.kill();let _=child.wait();let _=stdout.join();let _=stderr.join();return Err("Draft stopped".into());}
-        if let Some(status)=child.try_wait().map_err(|e|e.to_string())?{break status;}
-        if deadline.expired(){let _=child.kill();let _=child.wait();let _=stdout.join();let _=stderr.join();return Err(format!("{tool} timed out after 15 minutes. Check the app conversation before retrying."));}
+    if let Some(env) = tracking {
+        crate::commit_provenance::configure(&mut command, &env, false);
+    }
+    if cancelled
+        .as_ref()
+        .is_some_and(|flag| flag.load(Ordering::SeqCst))
+    {
+        return Err(OperationFailure::preflight("interruption", "Draft stopped").cancelled());
+    }
+    let mut child = command.spawn().map_err(|e| {
+        OperationFailure::preflight("applicationDefect", format!("Could not start {tool}: {e}"))
+    })?;
+    let stdout = drain(
+        child.stdout.take().ok_or("Agent output unavailable")?,
+        200_000,
+        output.clone(),
+        "stdout",
+    );
+    let stderr = drain(
+        child
+            .stderr
+            .take()
+            .ok_or("Agent diagnostic stream unavailable")?,
+        2_000,
+        output,
+        "stderr",
+    );
+    let mut deadline = crate::awake::ActiveDeadline::new(Duration::from_secs(900));
+    let status = loop {
+        if cancelled
+            .as_ref()
+            .is_some_and(|flag| flag.load(Ordering::SeqCst))
+        {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout.join();
+            let _ = stderr.join();
+            return Err(
+                OperationFailure::new("interruption", "Draft stopped", Phase::Uncertain)
+                    .cancelled()
+                    .with_session(session_id),
+            );
+        }
+        if let Some(status) = child.try_wait().map_err(|e| e.to_string())? {
+            break status;
+        }
+        if deadline.expired() {
+            let _ = child.kill();
+            let _ = child.wait();
+            let _ = stdout.join();
+            let _ = stderr.join();
+            return Err(OperationFailure::new("interruption",format!("{tool} timed out after 15 minutes. Check the app conversation before retrying."),Phase::Uncertain).with_session(session_id));
+        }
         std::thread::sleep(Duration::from_millis(250));
     };
-    let output=stdout.join().unwrap_or_default();let diagnostic=stderr.join().unwrap_or_default();
-    if !status.success(){
-        if crate::external_identities::cursor_auth_rejected(root,provider,&diagnostic)
-            || crate::external_identities::cursor_auth_rejected(root,provider,&output) {
-            return Err(crate::external_identities::CURSOR_RECONNECT.into());
+    let output = stdout.join().unwrap_or_default();
+    let diagnostic = stderr.join().unwrap_or_default();
+    let parsed = serde_json::from_str::<Value>(&output).ok();
+    if let Some(result) = &parsed {
+        if let Some(failure) = cli_result_failure(provider, result) {
+            return Err(failure);
         }
-        return Err(format!("{tool} exited with {status}. {diagnostic}"));
     }
-    let parsed:Value=serde_json::from_str(&output).map_err(|_|format!("{tool} completed but returned unreadable JSON. Check its conversation before retrying."))?;
-    if parsed["is_error"].as_bool()==Some(true) || parsed["isError"].as_bool()==Some(true) {
-        let detail = response_text(&parsed).unwrap_or("unknown error");
-        if crate::external_identities::cursor_auth_rejected(root,provider,detail) {
-            return Err(crate::external_identities::CURSOR_RECONNECT.into());
+    if !status.success() {
+        if diagnostic.lines().any(|line| {
+            line.trim() == "Error: Authentication required. Please run 'agent login' first"
+        }) && crate::external_identities::cursor_auth_rejected(root, provider, &diagnostic)
+        {
+            return Err(OperationFailure::new(
+                "authentication",
+                crate::external_identities::CURSOR_RECONNECT,
+                Phase::Uncertain,
+            )
+            .with_session(session_id));
         }
-        return Err(format!("{tool} reported an error: {detail}"));
+        return Err(OperationFailure::new(
+            "unknown",
+            format!("{tool} exited with {status}. {diagnostic}"),
+            Phase::Uncertain,
+        )
+        .with_session(session_id));
     }
-    let text=response_text(&parsed).ok_or_else(||format!("{tool} completed without a text response. Inspect its conversation and try again."))?;
-    let session_id=parsed["session_id"].as_str().or_else(||parsed["sessionId"].as_str());
-    Ok(json!({"text":text,"sessionId":session_id}))
+    let parsed=parsed.ok_or_else(||OperationFailure::new("invalidResponse",format!("{tool} completed but returned unreadable JSON. Check its conversation before retrying."),Phase::Uncertain).with_session(session_id))?;
+    let text = response_text(&parsed).ok_or_else(|| {
+        OperationFailure::new(
+            "invalidResponse",
+            format!(
+                "{tool} completed without a text response. Inspect its conversation and try again."
+            ),
+            Phase::Uncertain,
+        )
+        .with_session(session_id)
+    })?;
+    let returned_id = parsed["session_id"]
+        .as_str()
+        .or_else(|| parsed["sessionId"].as_str());
+    if session_id.is_some() && returned_id.is_some() && session_id != returned_id {
+        return Err(OperationFailure::new(
+            "staleContext",
+            "The provider returned a different session than requested.",
+            Phase::Uncertain,
+        ));
+    }
+    Ok(json!({"text":text,"sessionId":returned_id.or(session_id)}))
 }
 
 pub fn capability(root: &Path, repo: &Path, repository_key:&str, provider: &str, id: &str, codex: &CodexService, cursor: &CursorService) -> Capability {
@@ -232,5 +457,22 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
         assert_eq!(response_text(&json!({"message":{"content":[{"type":"text","text":"prompt"}]}})),Some("prompt"));
         assert_eq!(response_text(&json!({"result":"  ","text":"fallback"})),Some("fallback"));
         assert_eq!(response_text(&json!({"result":{}})),None);
+    }
+}
+
+
+#[cfg(test)]
+mod recovery_tests{
+    use super::*;
+    #[test]
+    fn cli_error_envelopes_are_not_assistant_prose(){
+        assert!(cli_result_failure("cursor",&json!({"type":"result","is_error":false,"result":"401 quota exceeded"})).is_none());
+        let cursor=cli_result_failure("cursor",&json!({"type":"result","is_error":true,"result":"429 quota exceeded"})).unwrap();
+        assert_eq!(cursor.category,"unknown");
+        assert_eq!(cursor.phase,Phase::Uncertain);
+        let claude=cli_result_failure("claude",&json!({"type":"result","is_error":true,"subtype":"error_max_budget_usd","session_id":"saved"})).unwrap();
+        assert_eq!(claude.category,"usageLimit");
+        assert_eq!(claude.session_id.as_deref(),Some("saved"));
+        assert_eq!(claude.phase,Phase::Uncertain);
     }
 }

@@ -175,3 +175,8 @@ export function matchingConditionSets(job: SavedPrompt, trigger: Trigger) {
     return [{id: JSON.stringify([signature, count]), conditions, setIndex}];
   });
 }
+
+export function ciInfrastructureDefinitionError(job:Pick<SavedPrompt,'retryCiInfrastructure'|'scope'>,sets:Trigger[][]):string{
+  return job.retryCiInfrastructure!==undefined&&(job.scope==='app'||sets.length!==1||sets[0].length!==1||sets[0][0]!=='ciFail')
+    ? 'Infrastructure retry requires a standalone CI failure condition.' : '';
+}

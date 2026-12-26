@@ -517,7 +517,7 @@ script = r"""
 
  const blockedAgent={...blockedJob,id:'blocked-agent-fixture',title:'Blocked agent fixture',kind:'prompt',target:'new',provider:'claude',route:'identity',accountsByRepository:{[targetId]:{profile:{id:'claude-fixture',provider:'claude',label:'Fixture'},route:'identity'}}};
  promptModule.savePrompt(blockedAgent);
- const agentRequests=[];api.runNewAgentConversation=async(repo,provider,identity,mode,prompt)=>{agentRequests.push(prompt);throw Error('Agent login fixture blocked');};
+ const agentRequests=[];api.runNewAgentConversation=async(repo,provider,identity,mode,prompt)=>{agentRequests.push(prompt);throw {version:1,category:'authentication',phase:'preTurn',diagnostic:'Agent login fixture blocked'};};
  await promptModule.runSavedPrompt(blockedAgent.id,false,targetId,{repositoryId:targetId,name:'revise',id:'original-emission',path:'/fixture/original-handoff.txt'});
  const blockedAgentRun=promptModule.blockedAutomationRuns(blockedAgent.id)[0];
  assert(blockedAgentRun.retry.chatId,'Blocked agent lost its conversation link');

@@ -1,3 +1,4 @@
+import { unresolvedAutomationFailure } from '../lib/automationRecovery';
 import { dialogDismissal } from './dialogDismissal';
 import { requiresCompletedHandoffProducer, nativeDeliveryDefinitionError, automationRequiresMailbox, targetsProject, usesLiveManualScope } from '../lib/automationDefinition';
 import {resolveFeedbackFolder} from '../lib/feedbackFolders';
@@ -29,7 +30,7 @@ export function AutomationRunDialog({job,repositories,onClose,onRun,onAppRun,ini
     let live=true;
     void Promise.all(savedPrompts().map(rule=>api.listAutomationLogs(rule.id))).then(groups=>{
       if(!live)return;
-      const rows=groups.flat().filter(row=>row.status==='error').sort((a,b)=>b.createdAt-a.createdAt);
+      const rows=groups.flat().filter(unresolvedAutomationFailure).sort((a,b)=>b.createdAt-a.createdAt);
       setFailures(rows);setSelectedFailure(rows.length?failureKey(rows[0]):'');setFailureLoading(false);
     }).catch(error=>{if(live){setFailureError(String(error));setFailureLoading(false);}});
     return()=>{live=false;};

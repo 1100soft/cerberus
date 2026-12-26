@@ -1,3 +1,4 @@
+import {decodeOperationFailure} from './automationRecovery';
 import { resolveScriptRuntime } from './scriptRuntime';
 import { refreshExternalIdentities } from './externalIdentities';
 import type { ScriptRuntime, RuntimeStatus } from './scriptRuntime';
@@ -10,12 +11,12 @@ import { identitiesWithRepositoryAccess } from "./repositories";
 
 function refreshIdentityOnAgentError(provider:string) {
   return (error:unknown):never=>{
-    if(provider==='cursor' && String(error).includes('Cursor CLI authentication required.')){
+    if(provider==='cursor' && (decodeOperationFailure(error)?.category==='authentication'||String(error).includes('Cursor CLI authentication required.'))){
       void refreshExternalIdentities(true).then(()=>{
         window.dispatchEvent(new Event('agent-configuration-changed'));
       }).catch(console.error);
     }
-    throw error;
+    throw decodeOperationFailure(error)??error;
   };
 }
 
@@ -23,9 +24,9 @@ export const inTauri = () => "__TAURI_INTERNALS__" in window;
 export type BranchListEntry={name:string;latestTag?:string;kind:'permanent'|'used'|'retained';worktree?:string;cleanupAt?:number;cleanupNote?:string};
 export type BranchSyncStatus={upstream?:string;ahead:number;behind:number;safe:boolean;reason:string};
 export type AutomationLogEvent={at:number;stream:'stdout'|'stderr'|'response'|'activity'|'status';text:string};
-export type AutomationLog={reviewVerdict?:import('./architectureWorkflow').ReviewVerdict;architectureNoChange?:boolean;architectureMaintenanceBypassed?:boolean;triage?:{checkedAt:number;diagnosis:string};architectureStaged?:boolean;architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];emittedHandoffIds?:Record<string,string>;events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
-export type AutomationLogSummary=Pick<AutomationLog,'reviewVerdict'|'architectureNoChange'|'architectureMaintenanceBypassed'|'triage'|'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'emittedHandoffIds'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
-export type GithubCiRun={id:number;runAttempt:number;name:string;headBranch?:string|null;headSha:string;conclusion?:string|null;updatedAt:string;htmlUrl:string};
+export type AutomationLog={executionPhase?:'prepared'|'dispatching';operationFailure?:import('./automationRecovery').OperationFailureEnvelope;recoveryInput?:string;definitionRevision?:string;previousRunId?:string;recovery?:import('./automationRecovery').RecoveryState;reviewVerdict?:import('./architectureWorkflow').ReviewVerdict;architectureNoChange?:boolean;architectureMaintenanceBypassed?:boolean;triage?:{checkedAt:number;diagnosis:string};architectureStaged?:boolean;architectureTarget?:import('./architectureWorkflow').ArchitectureTarget;feedback?:import('./feedback').MailRef;commitTriggered?:boolean;producedCommits?:string[];title?:string;emittedHandoffs?:string[];emittedHandoffIds?:Record<string,string>;events?:AutomationLogEvent[];inputValues?:import('./automationInputs').AutomationInputValues;dismissed?:boolean;automationId:string;repositoryId:string;runId:string;createdAt:number;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;kind:'shell'|'agent'|'git'|'notification';status:'running'|'completed'|'error';command:string;stdout:string;stderr:string;response:string;activity:string;conversation?:Partial<AgentChat>&{id:string;prompt:string};retry?:AutomationRetry};
+export type AutomationLogSummary=Pick<AutomationLog,'previousRunId'|'recovery'|'reviewVerdict'|'architectureNoChange'|'architectureMaintenanceBypassed'|'triage'|'automationId'|'title'|'feedback'|'commitTriggered'|'producedCommits'|'emittedHandoffs'|'emittedHandoffIds'|'repositoryId'|'runId'|'createdAt'|'kind'|'status'|'branch'|'commitSha'|'handoffName'|'handoffId'> & {conversationId?:string};
+export type GithubCiRun={id:number;workflowId?:number;runAttempt:number;name:string;headBranch?:string|null;headSha:string;conclusion?:string|null;updatedAt:string;htmlUrl:string};
 export type GithubRepositoryEvent={id:string;kind:'push'|'pullRequest';branch:string;sha?:string|null;action?:string|null;createdAt:string;htmlUrl:string};
 let repositoryRead:Promise<Repository[]>|undefined;
 const demoAutomationLogs=new Map<string,AutomationLog>();
@@ -93,6 +94,9 @@ export const api = {
     if(inTauri())return invoke('github_ci_runs',{repositoryId});
     return [];
   },
+  async retryCiStartup(repositoryId:string,expected:GithubCiRun):Promise<'requested'|'alreadyRetried'|'notEligible'|'uncertain'|'requiresAttention'> {
+    return invoke('retry_ci_startup',{repositoryId,expected,authorized:true});
+  },
   async githubRepositoryEvents(repositoryId:string):Promise<GithubRepositoryEvent[]> {
     if(inTauri())return invoke('github_repository_events',{repositoryId});
     return [];
@@ -116,6 +120,17 @@ export const api = {
     if (!inTauri()) throw new Error('Agent execution requires the desktop app.');
     const output=new Channel<Record<string,unknown>>();output.onmessage=onOutput||(()=>{});
     return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,model,output}).catch(refreshIdentityOnAgentError(provider));
+  },
+  async reserveAutomationRetry(log:Pick<AutomationLog,'automationId'|'repositoryId'|'runId'>,input:string,definitionRevision:string,successorId:string,automatic:boolean,deferred:boolean):Promise<{state:'reserved'|'busy'|'unavailable'|'successor';successorId?:string}>{
+    if(!inTauri())return {state:'reserved',successorId};
+    return invoke('reserve_automation_retry',{automationId:log.automationId,repositoryId:log.repositoryId,runId:log.runId,input,definitionRevision,successorId,automatic,deferred});
+  },
+  async releaseAutomationRetry(log:Pick<AutomationLog,'automationId'|'repositoryId'|'runId'>,successorId:string):Promise<void>{
+    if(inTauri())await invoke('release_automation_retry',{automationId:log.automationId,repositoryId:log.repositoryId,runId:log.runId,successorId});
+  },
+  async automationRetrySuccessorActive(log:Pick<AutomationLog,'automationId'|'repositoryId'|'runId'|'previousRunId'>):Promise<boolean>{
+    if(!inTauri()||!log.previousRunId)return false;
+    return invoke('automation_retry_successor_active',{automationId:log.automationId,repositoryId:log.repositoryId,parentId:log.previousRunId,successorId:log.runId});
   },
   async cancelDraft(requestId:string):Promise<void>{
     if (!inTauri()) return;

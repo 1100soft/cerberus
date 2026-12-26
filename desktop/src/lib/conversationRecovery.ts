@@ -10,15 +10,16 @@ export function conversationFromLog(log:AutomationLog,profile:AgentProfile,name:
     if(event.type==='session.start'&&event.data?.sessionId)session={sessionId:event.data.sessionId,provider:profile.provider,source:'app'};
     if(event.type==='thread.started'&&event.thread_id)session={sessionId:event.thread_id,provider:profile.provider,source:'app'};
     if(event.type==='assistant.message'&&typeof event.data?.content==='string'){reply=event.data.content;idle=false;}
-    if(event.type==='assistant.idle')idle=true;
+    if(event.type==='assistant.idle'||event.type==='session.idle')idle=event.data?.aborted!==true;
+    if(event.type==='automation.failure'||event.type==='session.error'&&event.data?.errorType!=='model_call')idle=false;
     if(event.type==='model.model_call_started'||event.type==='tool.execution_start')idle=false;
   }catch{/* Formatted output remains readable even when it is not JSON. */}
   const newer=existing&&existing.updatedAt>log.createdAt;
-  const complete=log.status==='completed'||log.status==='running'&&(idle&&!!reply||newer&&existing.status==='Completed');
+  const complete=log.status==='completed'||log.status==='running'&&!log.operationFailure&&!log.conversation?.operationFailure&&!existing?.operationFailure&&(idle&&!!reply||newer&&existing.status==='Completed');
   const messages=newer?complete&&existing.status!=='Completed'?[...existing.messages.slice(0,-1),{...existing.messages.at(-1)!,text:reply}]:existing.messages:[{id:`${log.runId}-prompt`,role:'user',text:log.conversation?.prompt||existing?.messages.find(message=>message.role==='user')?.text||log.command},{id:`${log.runId}-reply`,role:'assistant',text:reply}];
   const metadata=log.conversation;
   return {...existing,id:metadata?.id||existing?.id||log.retry?.chatId||`recovered-${log.runId}`,repositoryId:log.repositoryId,profile:metadata?.profile||profile,name:existing?.name||metadata?.name||name,
-    externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
+    operationFailure:metadata?.operationFailure??existing?.operationFailure,externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
     stopRequested:metadata?.stopRequested??existing?.stopRequested,
     mode:metadata?.mode||existing?.mode||'full',model:metadata?.model||existing?.model,reasoningEffort:metadata?.reasoningEffort||existing?.reasoningEffort,
     activity:newer?existing.activity||log.activity:log.activity,messages,

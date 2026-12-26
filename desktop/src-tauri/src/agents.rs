@@ -1,4 +1,5 @@
 //! Explicit local CLI runs. Provider credentials never come from a GitHub identity.
+use crate::operation_failure::{OperationFailure,Phase};
 use crate::{models::Repository, setup_terminal::SetupOutput};
 use serde::{Deserialize, Serialize};
 use std::{
@@ -137,9 +138,15 @@ impl Agents {
         resume: Option<&crate::agent_sessions::ResumeTarget>,
         codex: &crate::codex::CodexService,
         output: Channel<SetupOutput>,
-    ) -> Result<(), String> {
+        output_schema: Option<&serde_json::Value>,
+    ) -> Result<(), OperationFailure> {
+        let refuse=|category:&str,message:String|{
+            let failure=OperationFailure::preflight(category,message);
+            failure.emit_profile(&output);
+            failure
+        };
         if prompt.trim().is_empty() || prompt.len() > 100_000 {
-            return Err("Enter a task of at most 100,000 bytes".into());
+            return Err(refuse("configuration","Enter a task of at most 100,000 bytes".into()));
         }
         let (repo, workspace) = match workspace {
             AgentWorkspace::Repository(repo) => (Some(repo), Path::new(&repo.local_path)),
@@ -157,7 +164,7 @@ impl Agents {
             .profiles(root)?
             .into_iter()
             .find(|p| p.id == profile_id)
-            .ok_or("Agent profile not found")?;
+            .ok_or_else(||refuse("configuration","Agent profile not found".into()))?;
         profile.executable = crate::provider_paths::resolve(
             root,
             if profile.provider == "codex" {
@@ -166,17 +173,26 @@ impl Agents {
                 "cursor-agent"
             },
         )?
-        .ok_or("Agent executable not found. Open provider setup to install it.")?
+        .ok_or_else(||refuse("configuration","Agent executable not found. Open provider setup to install it.".into()))?
         .to_string_lossy()
         .into_owned();
-        if profile.disconnected { return Err("This ChatGPT identity is disconnected. Reconnect it in Identities.".into()); }
+        if profile.disconnected { return Err(refuse("authentication","This ChatGPT identity is disconnected. Reconnect it in Identities.".into())); }
         if profile.subscription {
             if let Some(model)=selected_model.filter(|model| !model.is_empty()) {
                 let home=crate::chatgpt_accounts::account_home(root,profile_id)?;
                 crate::codex_models::validate(&home,model,&crate::codex_models::runtime_key(Path::new(&profile.executable)))?;
             }
         }
-        let key = if profile.subscription { String::new() } else { entry(profile_id)?.get_password().map_err(|e| format!("Agent key is unavailable: {e}"))? };
+        let key = if profile.subscription { String::new() } else {
+            entry(profile_id).map_err(|e|refuse("credentialStore",e))?.get_password().map_err(|e|{
+                let category=match &e {
+                    keyring::Error::NoEntry=>"authentication",
+                    keyring::Error::NoStorageAccess(_)|keyring::Error::PlatformFailure(_)=>"credentialStore",
+                    _=>"unknown",
+                };
+                refuse(category,format!("Agent key is unavailable: {e}"))
+            })?
+        };
         let enriched;
         let prompt=if profile.provider!="codex"&&!tool_instructions.is_empty(){enriched=format!("{prompt}{tool_instructions}");enriched.as_str()}else{prompt};
         let path = workspace
@@ -186,10 +202,10 @@ impl Agents {
         {
             let mut active = self.active.lock().map_err(|e| e.to_string())?;
             if self.stopping.load(Ordering::SeqCst) {
-                return Err("Application is shutting down".into());
+                return Err(refuse("interruption","Application is shutting down".into()));
             }
             if active.contains_key(&path) {
-                return Err("An agent is already running in this checkout".into());
+                return Err(refuse("busy","An agent is already running in this checkout".into()));
             }
             active.insert(
                 path.clone(),
@@ -209,7 +225,7 @@ impl Agents {
             std::fs::create_dir_all(&home).map_err(|e| e.to_string())?;
             let rollout=if profile.subscription {resume.map(|target|codex.resume_path(&path,&target.session_id).or_else(|error|if target.source=="app"{crate::agent_sessions::rollout_path(&source_home,&target.session_id,&path)}else{Err(error)})).transpose()?}else{None};
             if let Some(file)=&rollout {
-                if crate::codex::rollout_working(file){return Err("This conversation is still working in another client. Wait for its turn to finish before continuing here".into());}
+                if crate::codex::rollout_working(file){let failure=OperationFailure::preflight("busy","This conversation is still working in another client. Wait for its turn to finish before continuing here");failure.emit_profile(&output);return Err(failure);}
                 crate::agent_sessions::prepare_history_bases(&source_home,&home,file,&path)?;
             }
             let mut command = command(&profile, &path, &home, mode, prompt, &key, resume.map(|target| target.session_id.as_str()), repo.is_none(), selected_model)?;
@@ -264,7 +280,7 @@ impl Agents {
             let summary_output = output.clone();
             let result = if profile.subscription {
                 let model=selected_model.map(String::from).or_else(||rollout.as_deref().and_then(crate::agent_sessions::model_at));
-                crate::subscription_run::run(command,&profile,&path,mode,prompt,(!tool_instructions.is_empty()).then_some(tool_instructions.as_str()),resume.map(|target|target.session_id.as_str()),model.as_deref(),reasoning_effort,rollout.as_deref(),cancel,output)
+                crate::subscription_run::run(command,&profile,&path,mode,prompt,(!tool_instructions.is_empty()).then_some(tool_instructions.as_str()),resume.map(|target|target.session_id.as_str()),model.as_deref(),reasoning_effort,rollout.as_deref(),cancel,output,output_schema)
             } else { execute(
                 command,
                 if profile.provider == "codex" {
@@ -278,7 +294,7 @@ impl Agents {
             ) };
             if profile.subscription {
                 if let (Some(model),Err(error))=(selected_model,&result) {
-                    if let Err(storage_error)=crate::codex_models::remember_rejection(&home,model,error,&crate::codex_models::runtime_key(Path::new(&profile.executable))){
+                    if let Err(storage_error)=crate::codex_models::remember_rejection(&home,model,&error.diagnostic,&crate::codex_models::runtime_key(Path::new(&profile.executable))){
                         let _=summary_output.send(SetupOutput{text:format!("Could not remember model rejection: {storage_error}\n")});
                     }
                 }
@@ -292,7 +308,7 @@ impl Agents {
             result
         })();
         self.active.lock().map_err(|e| e.to_string())?.remove(&path);
-        if profile.subscription && result.as_ref().err().is_some_and(|error|error.contains("ChatGPT authentication was rejected") || error.contains("ChatGPT credentials are unavailable") || error.contains("does not match the assigned identity")) {
+        if profile.subscription && result.as_ref().err().is_some_and(|error|error.category=="authentication" || error.diagnostic.contains("ChatGPT authentication was rejected") || error.diagnostic.contains("does not match the assigned identity")) {
             profile.disconnected=true;
             let _=self.store_subscription(root,profile);
         }
@@ -406,22 +422,54 @@ fn command(
 fn exhausted_credits(line: &str) -> bool {
     let lower = line.to_ascii_lowercase();
     let diagnostic = match serde_json::from_str::<serde_json::Value>(line) {
-        Ok(event) => event["type"] == "error" || event["type"] == "turn.failed" || event["item"]["type"] == "error",
-        Err(_) => lower.contains("stream disconnected") || lower.starts_with("error:") || lower.contains("reconnecting"),
+        Ok(event) => {
+            event["type"] == "error"
+                || event["type"] == "turn.failed"
+                || event["item"]["type"] == "error"
+        }
+        Err(_) => lower.starts_with("reconnecting") && lower.contains("stream disconnected"),
     };
     diagnostic && (lower.contains("no credits remaining") || lower.contains("insufficient_quota"))
 }
+fn profile_event_failure(event: &serde_json::Value) -> Option<OperationFailure> {
+    if event["type"] != "error" && event["type"] != "turn.failed" {
+        return None;
+    }
+    let error = event.get("error").unwrap_or(event);
+    let category = match error["code"].as_str() {
+        Some("insufficient_quota" | "rate_limit_exceeded") => "usageLimit",
+        Some("invalid_api_key") => "authentication",
+        Some("invalid_request_error") => "configuration",
+        _ => error["statusCode"]
+            .as_u64()
+            .and_then(|code| u16::try_from(code).ok())
+            .map(OperationFailure::http_category)
+            .unwrap_or("unknown"),
+    };
+    Some(OperationFailure::new(
+        category,
+        error["message"]
+            .as_str()
+            .unwrap_or("Agent CLI reported an error."),
+        Phase::Uncertain,
+    ))
+}
+
 fn execute(
     mut command: Command,
     prompt: Option<&str>,
     cancel: Arc<AtomicBool>,
     output: Channel<SetupOutput>,
     key: &str,
-) -> Result<(), String> {
+) -> Result<(), OperationFailure> {
     #[cfg(unix)]
     {
         use std::os::unix::process::CommandExt;
         command.process_group(0);
+    }
+    if cancel.load(Ordering::SeqCst){
+        let failure=OperationFailure::preflight("interruption","Run stopped.").cancelled();
+        failure.emit_profile(&output);return Err(failure);
     }
     let mut child = command
         .stdin(if prompt.is_some() {
@@ -432,7 +480,10 @@ fn execute(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| format!("Could not start agent CLI: {e}. Check the profile executable."))?;
+        .map_err(|e|{
+            let failure=OperationFailure::preflight("applicationDefect",format!("Could not start agent CLI: {e}. Check the profile executable."));
+            failure.emit_profile(&output);failure
+        })?;
     if let Some(prompt) = prompt {
         let prompt = prompt.to_owned();
         let mut input = child.stdin.take().unwrap();
@@ -443,6 +494,8 @@ fn execute(
     }
     let billing_failure = Arc::new(AtomicBool::new(false));
     let diagnostics = Arc::new(Mutex::new(String::new()));
+    let session=Arc::new(Mutex::new(None::<String>));
+    let terminal=Arc::new(Mutex::new(None::<OperationFailure>));
     let mut readers = Vec::new();
     for pipe in [
         Box::new(child.stdout.take().unwrap()) as Box<dyn std::io::Read + Send>,
@@ -452,10 +505,17 @@ fn execute(
         let key = key.to_owned();
         let diagnostics = diagnostics.clone();
         let billing_failure = billing_failure.clone();
+        let session=session.clone();let terminal=terminal.clone();
         readers.push(std::thread::spawn(move || {
             for line in BufReader::new(pipe).lines().map_while(Result::ok) {
                 let line = if key.is_empty() { line } else { line.replace(&key, "[redacted]") };
                 if exhausted_credits(&line) { billing_failure.store(true, Ordering::SeqCst); }
+                if let Ok(event)=serde_json::from_str::<serde_json::Value>(&line){
+                    let id=if event["type"]=="thread.started"{event["thread_id"].as_str()}
+                      else if event["type"]=="system"&&event["subtype"]=="init"{event["session_id"].as_str()}else{None};
+                    if let (Some(id),Ok(mut current))=(id,session.lock()){*current=Some(id.into());}
+                    if let (Some(failure),Ok(mut current))=(profile_event_failure(&event),terminal.lock()){*current=Some(failure);}
+                }
                 if let Ok(mut tail) = diagnostics.lock() { tail.push_str(&line); tail.push('\n'); if tail.len() > 8000 { let mut start = tail.len()-8000; while !tail.is_char_boundary(start) { start += 1; } tail.drain(..start); } }
                 let _ = output.send(SetupOutput {text:format!("{line}\n")});
             }
@@ -465,13 +525,17 @@ fn execute(
         if billing_failure.load(Ordering::SeqCst) {
             crate::setup_terminal::stop_process_tree(&mut child); let _ = child.wait();
             for reader in readers { let _ = reader.join(); }
-            return Err("The selected API account has no credits remaining. Add API credits or choose another funded account. Your conversation is preserved.".into());
+            let failure=OperationFailure::new("usageLimit","The selected API account has no credits remaining. Add API credits or choose another funded account. Your conversation is preserved.",Phase::Uncertain)
+                .with_session(session.lock().ok().and_then(|id|id.clone()).as_deref());
+            failure.emit_profile(&output);return Err(failure);
         }
         if cancel.load(Ordering::SeqCst) {
             crate::setup_terminal::stop_process_tree(&mut child);
             let _ = child.wait();
             for reader in readers { let _ = reader.join(); }
-            return Err("Run stopped. Any edits already made remain in the checkout.".into());
+            let failure=OperationFailure::new("interruption","Run stopped. Any edits already made remain in the checkout.",Phase::Uncertain)
+                .cancelled().with_session(session.lock().ok().and_then(|id|id.clone()).as_deref());
+            failure.emit_profile(&output);return Err(failure);
         }
         match child.try_wait() {
             Ok(Some(status)) => {
@@ -480,7 +544,12 @@ fn execute(
                 return if status.success() {
                     Ok(())
                 } else {
-                    Err(format!("Agent exited with {status}: {}", diagnostics.lock().map(|tail| tail.trim().to_string()).unwrap_or_default()))
+                    let diagnostic=format!("Agent exited with {status}: {}", diagnostics.lock().map(|tail| tail.trim().to_string()).unwrap_or_default());
+                    let mut failure=terminal.lock().ok().and_then(|item|item.clone()).unwrap_or_else(||OperationFailure::new("unknown",diagnostic.clone(),Phase::Uncertain));
+                    failure.diagnostic=diagnostic.clone();
+                    failure=failure.with_session(session.lock().ok().and_then(|id|id.clone()).as_deref());
+                    failure.emit_profile(&output);
+                    Err(failure)
                 };
             }
             Ok(None) => std::thread::sleep(std::time::Duration::from_millis(100)),
@@ -488,13 +557,22 @@ fn execute(
                 crate::setup_terminal::stop_process_tree(&mut child);
                 let _ = child.wait();
                 for reader in readers { let _ = reader.join(); }
-                return Err(e.to_string());
+                return Err(OperationFailure::new("unknown",e.to_string(),Phase::Uncertain));
             }
         }
     }
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn profile_errors_require_provider_envelopes(){
+        use super::*;
+        let failure=profile_event_failure(&serde_json::json!({"type":"turn.failed","error":{"code":"insufficient_quota","message":"limit"}})).unwrap();
+        assert_eq!(failure.category,"usageLimit");
+        assert_eq!(failure.phase,Phase::Uncertain);
+        assert!(profile_event_failure(&serde_json::json!({"type":"item.completed","item":{"type":"agent_message","text":"insufficient_quota"}})).is_none());
+        assert_eq!(profile_event_failure(&serde_json::json!({"type":"error","message":"401 quota revoked"})).unwrap().category,"unknown");
+    }
     #[test] fn cancelling_one_checkout_does_not_stop_another_context(){
         let agents=super::Agents::default();let left=tempfile::tempdir().unwrap();let right=tempfile::tempdir().unwrap();
         let first=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));let second=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
@@ -614,7 +692,7 @@ mod tests {
             "provider-secret",
         );
         let error = result.unwrap_err();
-        assert!(error.contains("7")); assert!(error.contains("[redacted]")); assert!(!error.contains("provider-secret"));
+        assert!(error.diagnostic.contains("7")); assert!(error.diagnostic.contains("[redacted]")); assert!(!error.diagnostic.contains("provider-secret"));
         let mut text = String::new();
         for _ in 0..2 {
             text.push_str(
@@ -633,7 +711,7 @@ mod tests {
         let mut cmd = Command::new("sh"); cmd.args(["-c", "printf 'Reconnecting: stream disconnected: You have no credits remaining.\n'; sleep 30"]);
         let start = std::time::Instant::now();
         let error = execute(cmd,None,Arc::new(AtomicBool::new(false)),Channel::new(|_|Ok(())),"secret").unwrap_err();
-        assert!(error.contains("no credits remaining")); assert!(!error.contains("Run stopped")); assert!(start.elapsed().as_secs()<3);
+        assert!(error.diagnostic.contains("no credits remaining")); assert!(!error.diagnostic.contains("Run stopped")); assert!(start.elapsed().as_secs()<3);
     }
     #[cfg(unix)]
     #[test]

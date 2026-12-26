@@ -531,7 +531,7 @@ fn scoped_api(db: &Database, identity: &str, remote: &Remote) -> Result<Api, CiP
             "Assign an Azure DevOps identity for this repository’s organization.",
         ));
     }
-    Api::new(token(identity).map_err(|e| error("authentication", e))?)
+    Api::new(token(identity).map_err(crate::github::ci_credential_failure)?)
 }
 
 fn get_repository(api: &Api, remote: &Remote) -> Result<Repository, CiPollError> {
@@ -696,6 +696,8 @@ struct Build {
 }
 #[derive(Deserialize)]
 struct Definition {
+    #[serde(default)]
+    id:Option<u64>,
     name: String,
 }
 
@@ -717,6 +719,7 @@ fn build_run(build: Build, remote: &Remote) -> Option<CiRun> {
         .append_pair("buildId", &build.id.to_string());
     Some(CiRun {
         id: build.id,
+        workflow_id:build.definition.id,
         run_attempt: 1,
         name: build.definition.name,
         head_branch: Some(branch.into()),
@@ -1050,6 +1053,7 @@ mod tests {
             reason: reason.into(),
             result: Some(result.into()),
             definition: Definition {
+                id:None,
                 name: "Desktop CI".into(),
             },
         };

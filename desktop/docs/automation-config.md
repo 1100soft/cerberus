@@ -295,7 +295,7 @@ to target a specific app data directory. Lists omit prompts, logs, and email
 references. Retry and delete queue requests for the running desktop app, including
 when its window is hidden. Retry uses the original saved input and remains
 subject to the usual account, handoff, and active-run checks. After a retry
-command finishes, use `list --status all` to check the new run's outcome. Deletion removes
+command finishes, use `list --status all` to check the recovery disposition and successor run reference. Deletion removes
 the failed run and its log while preserving completed runs and conversations.
 
 Local integrations can submit the same requests by atomically publishing
@@ -333,6 +333,25 @@ dismissed runs, expired contexts, email runs, and runs that already emitted
 handoffs stay available for inspection. A failed automatic continuation
 remains open to manual recovery. A timed-out Copilot run with a saved session
 also offers Resume for manual recovery.
+
+**Deferred recovery.** Typed preflight and provider failures retain version-1
+recovery metadata with a category, attempt, next eligibility, disposition and
+optional successor reference. The scheduler checks eligibility on startup and
+every 30 seconds. Automatic retries require a retained immutable input and an
+enabled automation. Deferred provider continuations reuse the original account
+and saved session when permitted by the interruption setting. Raw diagnostics
+remain in the run log. A successful retry records the previous run as recovered.
+Unknown or uncertain external effects remain available for inspection.
+
+**CI startup recovery.** In a standalone CI failure rule, enable
+**Retry CI startup failures once** to authorize one rerun of a GitHub Actions
+first-attempt startup failure. This setting is `retryCiInfrastructure`; proposed
+workflow files may preserve or disable it, and enabling it requires the editor.
+GitHub Actions write access is required. The native operation verifies the exact
+workflow, run, attempt, branch and head, then reserves the rerun in a durable
+receipt before requesting it. A lost acknowledgement requires verification of
+the current attempt. Ordinary source failures continue to the configured action.
+See the [GitHub workflow run API](https://docs.github.com/en/rest/actions/workflow-runs#re-run-a-workflow).
 
 
 ### Native delivery (schema version 4)
