@@ -6,6 +6,7 @@
 - [Project creation and GitHub accounts](projects.md)
 - [Automation](saved-prompts.md)
 - [Automation topology decision](automation-topology.md)
+- [Automation efficiency implementation programme](automation-efficiency/README.md)
 - [Editable workflow configuration and AI drafting](automation-config.md)
 - [Project email and automation](email.md)
 - [Current handoff](../../HANDOFF.md)

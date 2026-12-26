@@ -1,0 +1,53 @@
+{
+  "schema": 1,
+  "cases": [
+    {
+      "commit": "90ce01ea529bb1f971e08207a32f23495dd2a467",
+      "architecture": "none",
+      "expected": "direct ordinary publication",
+      "justification": "Fixture-only menu timing fix waits for stable bounds, using the existing Select interaction contract."
+    },
+    {
+      "commit": "6ce67b1f399b95c7e23fe76e3539a531495d3684",
+      "architecture": "none",
+      "expected": "direct ordinary publication",
+      "justification": "A test loader imports an existing helper through a data URL. No production interface or ownership changes."
+    },
+    {
+      "commit": "fdd32b3504a81853ae595d8b736e66c8ad216519",
+      "architecture": "needed",
+      "expected": "architecture assessment",
+      "justification": "Workflow proposal activation and release approval provenance introduce durable storage and authorization contracts; assess the accompanying documentation for completeness."
+    },
+    {
+      "commit": "04899e7274ef2e81ca593df8f506e2f4826ec4de",
+      "architecture": "none",
+      "expected": "no-change maintenance if legacy routed",
+      "justification": "Coordinator handoff records the already documented delivery gate, receipts and fallback decisions; no additional document commit is necessary."
+    },
+    {
+      "commit": "2120726c3c4fcb5a8ccac40a1f17dfa4209a9212",
+      "architecture": "none",
+      "expected": "correction integration retaining authorization",
+      "justification": "Explicit bare Git fixture access fixes a test; commit body identifies the original revision checkpoint and goal."
+    },
+    {
+      "commit": "1ceaefa80cb03dd162fbcf373455170ea02f46a6",
+      "architecture": "needed",
+      "expected": "release-sensitive review retaining release checks",
+      "justification": "Release script and publisher tests add durable publication and race checks, requiring assessment of the documented release contract."
+    },
+    {
+      "commit": "ed1b8c6e0cc1aa00a58b20f0038f04e0d7d0d2e7",
+      "architecture": "none",
+      "expected": "architecture-only semantic review; no recursive maintenance",
+      "justification": "The architecture child records staged parent, attachment and archive invariants; these are substantive documentation changes requiring critical review."
+    },
+    {
+      "commit": "954ddf69f8d6efa49040261f485af3b8d909b4b7",
+      "architecture": "uncertain",
+      "expected": "architecture assessment",
+      "justification": "Chunked evidence and asynchronous lookup alter review execution and failure boundaries. Existing project guidance must be examined to establish whether all invariants are recorded."
+    }
+  ]
+}

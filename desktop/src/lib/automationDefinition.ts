@@ -68,7 +68,7 @@ export function handoffOutputsError(kind: SavedPrompt['kind'], outputs: string[]
   return '';
 }
 
-export const completedProducerHandoffs=new Set(['publish','integrate','architecture-reviewed','architecture-check','delivery-fallback','release-ready']);
+export const completedProducerHandoffs=new Set(['publish','integrate','architecture-reviewed','architecture-check','architecture-repair','delivery-fallback','release-ready']);
 export function requiresCompletedHandoffProducer(job:SavedPrompt,name:string){
   return job.gitAction==='deliver'||name==='delivery-fallback'||name==='release-ready'||
     !!job.architectureRole&&completedProducerHandoffs.has(name);

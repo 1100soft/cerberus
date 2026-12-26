@@ -363,6 +363,7 @@
             "type": "boolean"
           },
           "architectureReview": {
+            "description": "Route approved implementations through architecture maintenance, with a validated Review verdict allowing eligible ordinary fast-forward publication to proceed directly.",
             "type": "boolean"
           },
           "sessionGroup": {

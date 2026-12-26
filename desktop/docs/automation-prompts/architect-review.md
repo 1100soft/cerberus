@@ -17,3 +17,8 @@ description of the specific problems and the correction.
 Use "blocked" when the evidence is insufficient; findings must say what is missing.
 Cerberus uses that object with the recorded commit and destination to route
 the next step. Do not edit files, write handoffs, or perform any delivery operations.
+
+Cerberus may mechanically approve a final-newline-only change to an explicitly
+allowed routine document under the approved parent's architecture policy.
+All other changes require this semantic review, including project-wide agent
+instructions, critical invariants and unresolved contradictions.

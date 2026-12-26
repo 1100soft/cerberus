@@ -144,3 +144,28 @@ architecture forwarding and may add deliverySha for a reviewed direct
 architecture child, architectureReviewRun and architecturePaths. Never
 supply or alter those fields in ordinary Review. A changed SHA requires a
 new actual review and completed producer checkpoint.
+
+Selective architecture verdict (schema 1). Inspect the complete actual change
+and the relevant project guidance before choosing the architecture disposition.
+Use needed for an undocumented or affected durable decision, subsystem ownership,
+external interface, architectural invariant, security boundary or storage contract.
+Use none for routine implementation, tests, typos or decisions already accurately
+recorded. Paths alone are insufficient evidence. Use uncertain when the
+architectural consequences or completeness of the existing record are ambiguous.
+
+Include reviewVerdict in the existing approved publish/integrate or local-only
+handoff. For example, alongside the verified native approval fields:
+{"reviewVerdict":{"schema":1,"reviewedSha":"<exact reviewed SHA>","disposition":"approved","approval":{"runId":"<this Review run>","route":"publish"},"architecture":"none","justification":"Routine implementation within the documented interface."}}
+Use the actual chosen route and run ID. For local-only approvals omit approval.
+For revise set disposition to revise, include nonempty findings and omit approval.
+For blocked report the same verdict with disposition blocked and findings in the
+final response as a single-line JSON object containing reviewVerdict, and include
+the standalone CERBERUS_DISPOSITION: BLOCKED label; emit no approval. Keep the native delivery fields and release plan
+unchanged. Cerberus can bypass architecture maintenance for eligible ordinary
+fast-forward publication when the verdict says none. Needed, uncertain and
+legacy approvals retain maintenance. Existing release and correction routes
+remain subject to their original approval requirements. In an ordinary
+publication with no revision, CI or release contract, omit originalCheckpoint
+and other correction-only fields; use reviewedSha and upstreamSha for the
+actual implementation and destination checkpoints. Never omit real correction
+provenance to make a change eligible for bypass.

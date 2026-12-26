@@ -8,6 +8,8 @@ pub struct CommitChange {
     diagnostics: String,
     parent_sha: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    mechanical_review: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     diff: Option<String>,
 }
 
@@ -34,6 +36,7 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
             paths: Vec::new(),
             diagnostics: String::new(),
             parent_sha: None,
+            mechanical_review: None,
             diff: None,
         });
     }
@@ -50,7 +53,7 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
     if !changed.status.success() {
         return Err(String::from_utf8_lossy(&changed.stderr).into_owned());
     }
-    let paths = String::from_utf8(changed.stdout)
+    let paths: Vec<String> = String::from_utf8(changed.stdout)
         .map_err(|error| error.to_string())?
         .split('\0')
         .filter(|path| !path.is_empty())
@@ -68,17 +71,19 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
         }
     };
     let diff = if include_diff {
-        let patch_at_context = |context: &str| git(&[
-            "diff",
-            "--no-ext-diff",
-            "--no-textconv",
-            "--no-color",
-            "--no-renames",
-            context,
-            parent,
-            sha,
-            "--",
-        ]);
+        let patch_at_context = |context: &str| {
+            git(&[
+                "diff",
+                "--no-ext-diff",
+                "--no-textconv",
+                "--no-color",
+                "--no-renames",
+                context,
+                parent,
+                sha,
+                "--",
+            ])
+        };
         let mut patch = patch_at_context("--unified=3")?;
         if patch.status.success() && patch.stdout.len() > 48_000 {
             // Long Markdown lines in surrounding context can dwarf the actual
@@ -94,7 +99,13 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
     } else {
         None
     };
+    let mechanical_review = if diagnostics.is_empty() && include_diff {
+        routine_documentation(repository, parent, sha, &paths)
+    } else {
+        None
+    };
     Ok(CommitChange {
+        mechanical_review,
         paths,
         diagnostics,
         parent_sha: Some(parent.into()),
@@ -102,9 +113,120 @@ pub fn inspect(repository: &Path, sha: &str, include_diff: bool) -> Result<Commi
     })
 }
 
+/// Explicit parent-snapshot policy for a narrowly mechanical edit. Adding the
+/// final newline to plain Markdown cannot change its rendered content. Anything
+/// involving links, instructions, substantive text, modes, or project checks
+/// outside this policy remains subject to semantic review.
+fn routine_documentation(
+    repository: &Path,
+    parent: &str,
+    sha: &str,
+    paths: &[String],
+) -> Option<String> {
+    let git = |args: &[&str]| {
+        let result = Command::new("git")
+            .current_dir(repository)
+            .args(args)
+            .output()
+            .ok()?;
+        result.status.success().then_some(result.stdout)
+    };
+    let policy = git(&[
+        "show",
+        &format!("{parent}:.cerberus/architecture-routine.json"),
+    ])?;
+    let policy: serde_json::Value = serde_json::from_slice(&policy).ok()?;
+    if policy["schema"] != 1 || policy["checks"] != "git-diff-and-final-newline" || paths.is_empty()
+    {
+        return None;
+    }
+    let allowed = policy["paths"].as_array()?;
+    for path in paths {
+        let lower = path.to_ascii_lowercase();
+        if !lower.starts_with("docs/")
+            || !lower.ends_with(".md")
+            || lower.contains("architecture")
+            || lower.ends_with("/agents.md")
+            || !allowed.iter().any(|entry| entry.as_str() == Some(path))
+        {
+            return None;
+        }
+        let tree = git(&["ls-tree", parent, "--", path])?;
+        if !tree.starts_with(b"100644 blob ") {
+            return None;
+        }
+        let summary = git(&["diff", "--summary", "--no-renames", parent, sha, "--", path])?;
+        if !summary.is_empty() {
+            return None;
+        }
+        let before = git(&["show", &format!("{parent}:{path}")])?;
+        let after = git(&["show", &format!("{sha}:{path}")])?;
+        let content = std::str::from_utf8(&before).ok()?;
+        if content.is_empty()
+            || content.ends_with('\n')
+            || content.contains(['[', '<', '\\', '\0'])
+            || after.strip_suffix(b"\n") != Some(before.as_slice())
+        {
+            return None;
+        }
+    }
+    Some("Parent policy permits final-newline-only Markdown changes; exact blobs, paths and Git diff checks passed.".into())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn mechanical_policy_allows_only_explicit_final_newline_changes() {
+        let directory = tempfile::tempdir().unwrap();
+        let repo = directory.path();
+        let git = |args: &[&str]| {
+            let result = Command::new("git")
+                .current_dir(repo)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                result.status.success(),
+                "{}",
+                String::from_utf8_lossy(&result.stderr)
+            );
+            String::from_utf8(result.stdout).unwrap().trim().to_owned()
+        };
+        git(&["init", "-q"]);
+        git(&["config", "user.name", "Test"]);
+        git(&["config", "user.email", "test@example.test"]);
+        std::fs::create_dir(repo.join("docs")).unwrap();
+        std::fs::create_dir(repo.join(".cerberus")).unwrap();
+        std::fs::write(repo.join(".cerberus/architecture-routine.json"),
+            r#"{"schema":1,"checks":"git-diff-and-final-newline","paths":["docs/notes.md","docs/architecture.md","docs/links.md"]}"#).unwrap();
+        std::fs::write(repo.join("docs/notes.md"), "Routine notes").unwrap();
+        std::fs::write(repo.join("docs/architecture.md"), "Invariant").unwrap();
+        std::fs::write(repo.join("docs/links.md"), "[Missing](missing.md)").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Parent policy"]);
+        std::fs::write(repo.join("docs/notes.md"), "Routine notes\n").unwrap();
+        git(&["add", "."]);
+        git(&["commit", "-qm", "Mechanical cleanup"]);
+        assert!(inspect(repo, &git(&["rev-parse", "HEAD"]), true)
+            .unwrap()
+            .mechanical_review
+            .is_some());
+        for (path, content) in [
+            ("docs/architecture.md", "Invariant\n"),
+            ("docs/links.md", "[Missing](missing.md)\n"),
+            ("docs/notes.md", "A new decision\n"),
+        ] {
+            std::fs::write(repo.join(path), content).unwrap();
+            git(&["add", "."]);
+            git(&["commit", "-qm", "Needs semantic review"]);
+            assert!(inspect(repo, &git(&["rev-parse", "HEAD"]), true)
+                .unwrap()
+                .mechanical_review
+                .is_none());
+        }
+    }
 
     #[test]
     fn reports_exact_paths_and_failed_diff_checks() {
@@ -149,7 +271,9 @@ mod tests {
         let report = inspect(repo, &git(&["rev-parse", "HEAD"]), true).unwrap();
         let diff = report.diff.unwrap();
         assert!(diff.contains("-Original") && diff.contains("+Updated"));
-        assert!(!diff.lines().any(|line| line.starts_with(" unchanged context")));
+        assert!(!diff
+            .lines()
+            .any(|line| line.starts_with(" unchanged context")));
         assert!(diff.len() < 48_000);
 
         let large = "architecture note line\n".repeat(6_000);
