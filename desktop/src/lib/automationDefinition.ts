@@ -68,6 +68,15 @@ export function handoffOutputsError(kind: SavedPrompt['kind'], outputs: string[]
   return '';
 }
 
+export function nativeDeliveryDefinitionError(job: Pick<SavedPrompt,'kind'|'gitAction'|'deliveryMerge'|'scope'|'handoffName'|'emitsHandoffs'>, sets:Trigger[][]) {
+  if(job.gitAction!=='deliver')return job.deliveryMerge!==undefined?'Merge policy requires native delivery.':'';
+  if(job.kind!=='git'||job.scope==='app'||!['publish','integrate'].includes(job.handoffName||'')||sets.some(set=>!set.includes('handoff')))
+    return 'Native delivery requires a publish or integrate handoff in every condition set.';
+  if((job.emitsHandoffs||[]).some(value=>!['(delivery-fallback)','(release-ready)'].includes(value)))
+    return 'Native delivery supports conditional delivery-fallback and release-ready outputs.';
+  return '';
+}
+
 export function explicitProjectIds(job: Pick<SavedPrompt, 'repositoryId' | 'repositoryIds'>) {
   return job.repositoryIds?.length ? job.repositoryIds : [job.repositoryId].filter(Boolean);
 }

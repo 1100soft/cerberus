@@ -52,12 +52,26 @@ impl GitService {
     }
 
     pub fn mutate(&self, repo: &Path, args: &[&str]) -> Result<(), GitError> {
+        self.with_repository_lock(repo, || self.output(repo, args).map(|_| ()))
+    }
+
+    pub fn with_repository_lock<T, E>(
+        &self,
+        repo: &Path,
+        action: impl FnOnce() -> Result<T, E>,
+    ) -> Result<T, E> {
+        let key = self
+            .text(repo, &["rev-parse", "--path-format=absolute", "--git-common-dir"])
+            .ok()
+            .map(PathBuf::from)
+            .and_then(|path| path.canonicalize().ok())
+            .unwrap_or_else(|| repo.to_path_buf());
         let lock = {
             let mut locks = self.locks.lock().expect("repository lock map poisoned");
-            locks.entry(repo.to_path_buf()).or_default().clone()
+            locks.entry(key).or_default().clone()
         };
         let _guard = lock.lock().expect("repository lock poisoned");
-        self.output(repo, args).map(|_| ())
+        action()
     }
 
     /// User-requested checkout only: never carry edits across branches or force.

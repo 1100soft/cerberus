@@ -1,0 +1,34 @@
+{
+  "schemaVersion": 4,
+  "revision": "replace-with-current-revision",
+  "automations": [
+    {
+      "id": "native-publish",
+      "title": "Publish",
+      "kind": "git",
+      "gitAction": "deliver",
+      "provider": "codex",
+      "prompt": "Deliver exact Review approval",
+      "enabled": false,
+      "repositoryIds": ["replace-with-project-id"],
+      "conditions": ["handoff"],
+      "handoffName": "publish",
+      "deliveryMerge": false,
+      "emitsHandoffs": ["(delivery-fallback)", "(release-ready)"]
+    },
+    {
+      "id": "native-integrate",
+      "title": "Integrate",
+      "kind": "git",
+      "gitAction": "deliver",
+      "provider": "codex",
+      "prompt": "Deliver exact Review approval",
+      "enabled": false,
+      "repositoryIds": ["replace-with-project-id"],
+      "conditions": ["handoff"],
+      "handoffName": "integrate",
+      "deliveryMerge": false,
+      "emitsHandoffs": ["(delivery-fallback)", "(release-ready)"]
+    }
+  ]
+}

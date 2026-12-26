@@ -26,7 +26,12 @@ pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace
     let rows = automations
         .as_array()
         .ok_or("Expected an automation array")?;
-    let version = if rows.iter().any(|row| {
+    let version = if rows
+        .iter()
+        .any(|row| row["gitAction"] == "deliver" || row.get("deliveryMerge").is_some())
+    {
+        4
+    } else if rows.iter().any(|row| {
         row["declaredOutputs"]
             .as_array()
             .is_some_and(|outputs| outputs.iter().any(|output| output["kind"] == "mail-move"))

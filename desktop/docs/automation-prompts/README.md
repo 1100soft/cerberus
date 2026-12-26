@@ -146,3 +146,39 @@ Ordinary revisions preserve the verified original publication target using
 branch. Review independently verifies the original Review evidence and actual
 source upstream. This is integration authorization, not a fabricated upstream;
 CI/release revisions preserve their own original authorization chain.
+
+## Native delivery
+
+The schema-4 [example definitions](native-delivery.example.json) replace the
+routine Publish and Integrate agent turns with native delivery. They are
+disabled examples, intended to be merged into a revision-aware workflow
+proposal using the existing catalogue, validation and apply interface. Carry
+forward the live project scope, enabled state, conditions, priorities and
+handoff flags from the rules being replaced. Keep the existing provider
+assignment with the agent fallback.
+
+Use the existing Publish and Integrate prompts as fallback agents subscribed to
+`delivery-fallback` with required flags `nativePublish` and
+`nativeIntegrate`, respectively. The original approval remains at the top
+level of the fallback payload. The nested `nativeDelivery` object records the
+failed mechanical decision, current target and any retained merge checkout.
+If a merge checkout is supplied, inspect it before starting additional
+reconciliation. Both native actions can emit `release-ready` directly after
+exact development publication and verification of the unchanged release plan.
+Keep the existing release publisher subscribed with its release flags.
+
+Enable the merge policy only for projects where a clean native merge is
+permitted and ordinary Review watches the correction branch namespace. A
+native merge retains one isolated candidate for Review, with its original
+revision authorization in shared Git configuration. It never publishes the
+new candidate SHA before a fresh approval. A conflict routes to the existing
+agent fallback with the checkout and exact parents.
+
+Existing legacy Git and agent definitions remain valid. Drain or explicitly
+resolve pending Review, Publish, Integrate and release handoffs before applying
+the new routing. The native receipt is keyed to the retained incoming approval
+emission, including tied subscribers and retries, and records the resolved
+schema-1 delivery input and outcome under the app's delivery-receipts directory.
+An interrupted push is reconciled by checking the exact remote ref; completed
+outputs are correlated to the original approval emission so they are not
+replayed by a retry.

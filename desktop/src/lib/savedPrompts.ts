@@ -4,13 +4,13 @@ import { contextKey, currentAutomationRuns, hasAutomationRun, isAutomationContex
 export { currentAutomationRuns, isAutomationContextRunning, useAutomationRuns } from './automationRuns';
 import { pollAutomationCi as readAutomationCi, pollGithubEvents as readGithubEvents } from './automationHostedPolling';
 import { commitRefs, observeAutomationCommit, seedAutomationCommitHeads, type CommitSnapshot } from './automationCommitIntake';
-import { interruptedMessage, recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail } from './automationCheckpointRecovery';
+import { interruptedMessage, recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail, recoverNativeDeliveryRuns } from './automationCheckpointRecovery';
 import { processHistoryCommands } from './automationHistoryRequests';
 import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
 import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
 export { savedPrompts, subscribeSavedPrompts } from './automationStore';
 import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
-import { automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
+import { nativeDeliveryDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
@@ -264,6 +264,9 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
+ const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+ if(nativeError)throw Error(nativeError);
+
  if(job.scope==='app'){
    const conditions=automationConditionSets(job);
    if(job.kind==='git'||conditions.length!==1||conditions[0].length!==1||conditions[0][0]!=='automationFailed'||
@@ -606,7 +609,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       currentLog=log;
       await beginAutomationLog(log);
       // Snapshot the original configuration and inputs before sending a turn.
-      if(!appContext&&(job.kind==='prompt'||!job.kind||mail)){
+      if(!appContext&&(job.kind==='prompt'||!job.kind||job.gitAction==='deliver'||mail)){
         Object.assign(log,{retry:{cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,autoResumeAttempted:retry?.autoResumeAttempted}});
         await checkpointAutomationLog(log);
         if(mail&&!(retry?.manual??manual))await feedback.request(repositoryId,{action:'ack',message:mail,subscription:id,since:job.feedbackSince});
@@ -697,9 +700,23 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         else if(job.kind==='git'){
           if(!job.gitAction)throw new Error('Choose a Git action.');
           incomingStarted=true;
-          const args=job.gitAction==='commit'?{message:job.prompt}:job.gitAction==='stage'||job.gitAction==='unstage'?{path:job.prompt}:{};
-          await api.git(repositoryId,job.gitAction,args);
-          result=`Git ${job.gitAction} completed.`;
+          if(job.gitAction==='deliver'){
+            if(!incoming||incoming.repositoryId!==repositoryId)throw Error('Native delivery requires a claimed approval handoff.');
+            const delivery=await api.deliverAutomationApproval(repositoryId,incoming.name,incoming.id,runId,Object.keys(outgoing),job.deliveryMerge===true);
+            const {approval: _approval,...receipt}=delivery;
+            response=JSON.stringify(receipt,null,2);
+            result=delivery.explanation||delivery.disposition;
+            if(delivery.input){log.branch=delivery.input.sourceBranch;log.commitSha=delivery.input.deliverySha;}
+            if(delivery.candidate?.sha)log.producedCommits=[delivery.candidate.sha];
+            log.emittedHandoffIds=Object.fromEntries(delivery.emitted.map(name=>[name,delivery.emissionId]));
+            for(const name of delivery.emitted){log.emittedHandoffs!.push(name);wakeHandoff(repositoryId,name);}
+            // Native delivery has its own durable output receipts.
+            for(const name of Object.keys(outgoing))delete outgoing[name];
+          }else{
+            const args=job.gitAction==='commit'?{message:job.prompt}:job.gitAction==='stage'||job.gitAction==='unstage'?{path:job.prompt}:{};
+            await api.git(repositoryId,job.gitAction,args);
+            result=`Git ${job.gitAction} completed.`;
+          }
         }else if(appContext){
           if(!appContext.performAgent)throw Error('App agent execution is unavailable.');
           response=result=await appContext.performAgent();
@@ -895,7 +912,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }catch(error){failure=`Could not route architecture review: ${String(error)}`;failures++;}
       }
       for(const name of outputNames){
-        if((appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
+        if((job.gitAction==='deliver'&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
           if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name])){
@@ -1273,6 +1290,10 @@ async function resumeInterruptedAutomations(){
   for(const log of [...blockedRuns.values()].sort((a,b)=>b.createdAt-a.createdAt)){
     const retry=log.retry;
     const job=jobs.find(item=>item.id===log.automationId);
+    if(retry?.job.gitAction==='deliver'&&job?.enabled&&retry.interrupted&&!retry.autoResumeAttempted&&!log.dismissed&&Date.now()-log.createdAt<=retentionHours*3_600_000){
+      try{await retryBlockedAutomation(log,true,undefined,true);}catch(error){console.warn('Could not reconcile interrupted delivery:',error);}
+      continue;
+    }
     if(!retry||!job?.enabled||job.resumeInterrupted===false||Date.now()-log.createdAt>retentionHours*3_600_000||log.dismissed||retry.feedback||log.emittedHandoffs?.length||!isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log))continue;
     if(job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
     if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)continue;
@@ -1382,7 +1403,7 @@ export function startSavedPromptScheduler(){
     }
   }catch(error){console.warn('App automation migration:',error);}
   installInboxTriage();
-  void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
+  void startAutomationMaintenance(()=>recoverFeedbackRuns().then(recoverNotificationAutomations).then(()=>recoverNativeDeliveryRuns(checkpointRuntime)).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));
   // The dashboard remains mounted when the Tauri window is hidden. A crash or
   // restart preserves interrupted runs for explicit retry. Saved job state is
   // presentation metadata; only execution context leases prevent duplicates.

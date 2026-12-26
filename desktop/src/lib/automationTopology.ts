@@ -16,7 +16,7 @@ export type TopologyEvent = {id: string; title: string; setIndex: number; condit
 export type TopologyNode = {
   id: string;
   title: string;
-  automationType: 'agent' | 'script' | 'notification';
+  automationType: 'agent' | 'script' | 'notification' | 'delivery';
   enabled: boolean;
   externalTrigger: boolean;
   events: TopologyEvent[];
@@ -132,10 +132,13 @@ export function deriveAutomationTopology(
     const handoffOutputs = outgoingHandoffs(job, project.id).filter(output =>
       !stagedReview || !isArchitectureApprovalOutput(output.name));
     const node: TopologyNode = { id: job.id, title: job.title,
-      automationType: job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'script':'agent', enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
+      automationType: job.gitAction==='deliver'?'delivery':job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'script':'agent', enabled: job.enabled, externalTrigger: entrySets.length > 0, events: topologyEvents(job, entrySets), eligibility,
       mailbox: automationRequiresMailbox(job) ? mailbox : undefined,
       outputs: handoffOutputs.map(output => ({ ...output, kind: 'handoff', matched: false })) };
-    for (const output of job.declaredOutputs || []) {
+    const declared = job.declaredOutputs || [];
+    const outputs = job.gitAction==='deliver'&&job.deliveryMerge&&!declared.some(output=>output.kind==='commit')
+      ? [...declared,{kind:'commit' as const}] : declared;
+    for (const output of outputs) {
       if (output.kind === 'commit') {
         node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});
       } else {

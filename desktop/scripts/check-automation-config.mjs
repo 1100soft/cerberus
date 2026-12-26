@@ -84,6 +84,18 @@ try{
  assert.deepEqual(parse(JSON.stringify(renamedSets),legacySetsDoc,[legacySets],['p1'],[profile])[0].conditionSets,legacySets.conditionSets);
  const {deriveAutomationTopology}=await import(pathToFileURL(join(dir,'automationTopology.mjs')));
  const projects=[{id:'p1',localPath:'/one'},{id:'p2',localPath:'/two'},{id:'offline',localPath:'/old',localPresent:false}];
+ const nativeDefinition={...added,id:'delivery',title:'Native delivery',kind:'git',gitAction:'deliver',prompt:'Deliver exact Review approval',conditions:['handoff'],handoffName:'publish',deliveryMerge:true,scriptRuntime:undefined,emitsHandoffs:['(delivery-fallback)','(release-ready)']};
+ const nativeDoc={...current,schemaVersion:4,automations:[nativeDefinition]};
+ const [native]=parse(JSON.stringify(nativeDoc),current,[job],['p1'],[profile]);
+ assert.equal(native.gitAction,'deliver');assert.equal(native.deliveryMerge,true);
+ assert.throws(()=>parse(JSON.stringify({...nativeDoc,schemaVersion:3}),current,[job],['p1'],[profile]),/schemaVersion 4/);
+ assert.throws(()=>parse(JSON.stringify({...nativeDoc,automations:[{...nativeDefinition,handoffName:'review'}]}),current,[job],['p1'],[profile]),/publish or integrate/);
+ const fallback={...job,id:'fallback',trigger:'handoff',conditions:['handoff'],handoffName:'delivery-fallback'};
+ const review={...job,id:'native-review',trigger:'commit',conditions:['commit']};
+ const nativeGraph=deriveAutomationTopology([{...native,enabled:true},fallback,review],projects,'p1',new Map());
+ assert.equal(nativeGraph.nodes.find(node=>node.id==='delivery').automationType,'delivery');
+ assert(nativeGraph.edges.some(edge=>edge.from==='delivery'&&edge.to==='fallback'));
+ assert(nativeGraph.edges.some(edge=>edge.from==='delivery'&&edge.to==='native-review'&&edge.trigger==='commit'));
  const source={...job,kind:'prompt',title:'Source',trigger:'commit',conditions:['commit'],architectureReview:true,architectureProjectIds:['p1'],includeFutureRepositories:true,emitsHandoffs:['(publish)','integrate','(fan)']};
  const reviewed={...job,id:'reviewed',trigger:'handoff',conditions:undefined,conditionSets:[['handoff','idleTime'],['handoff','push']],handoffName:'architecture-reviewed',enabled:false,includeFutureRepositories:true,emitsHandoffs:['return']};
  const flagged={...reviewed,id:'flagged',handoffVariables:['approved'],emitsHandoffs:[]};
