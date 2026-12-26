@@ -166,6 +166,17 @@ assert.deepEqual(chats.architectTranscript('architect-one',undefined,false),[]);
 assert.equal(chats.architectTranscript('architect-one',undefined,true).length,2);
 assert.match(chats.architectContext('architect-one',undefined,true),/New result/);
 assert.equal(chats.architectContext('architect-two',undefined,true),'');
+const interactiveHistory={...record,...interactive,id:'architect-interactive',repositoryId:'architect-one',
+  interactiveArchitect:true,running:false,status:'Completed',updatedAt:2100,messages:[
+    {id:'decision',role:'user',text:'Use one persistent decision owner.',createdAt:21,architectTurn:{...turn('interactive'),origin:'interactive',state:'completed'}},
+    {id:'response',role:'assistant',text:'Understood.',createdAt:22,architectTurn:{...turn('interactive'),origin:'interactive',state:'completed'}}
+  ]};
+chats.restoreAgentConversation(interactiveHistory);
+assert.match(chats.architectContext('architect-one',automatic.id,false),/Use one persistent decision owner/);
+assert.match(chats.architectContext('architect-one',interactiveHistory.id,true),/New result/);
+assert.equal(chats.architectContext('architect-one',automatic.id,false,22),'');
+assert.equal(chats.architectContext('architect-two',undefined,true),'');
+
 console.log('Architect capability fallback, independent project leases, per-run transcript and bounded cross-context history passed');
 
 // Exercise the real coordinator against a revisioned native-store fixture.

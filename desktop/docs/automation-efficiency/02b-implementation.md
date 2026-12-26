@@ -131,3 +131,11 @@ The existing strict native resolver and explicit transport parameters are the
 acceptance evidence for retaining separate cross-checkout native sessions.
 Coordinator review and the existing revision-aware rollout gate still apply;
 the implementation has not been activated against production workflows.
+
+Coordinator follow-up: the bounded cross-context bridge now includes recent
+completed interactive user messages as well as assistant responses, scoped to
+the same project, with role/origin and a 12 KB JSON budget. Historical content
+is supplied as data under the current turn's instructions. Automatic prompts
+contain ephemeral execution instructions and are retained in their logs instead
+of being copied into unrelated execution contexts. The delivery fixture now
+asserts that queued maintenance receives the interactive decision.

@@ -80,7 +80,7 @@ async function fixture(){
   const calls:{prompt:string;context:any;mode:string;account:string;session?:string}[]=[];
   api.runNewAgentConversation=async(_repo,_provider,_account,_mode,prompt,_session,_request,_events,_context,runId)=>{
     calls.push({prompt,context:_context,mode:_mode,account:_account,session:_session});
-    if(prompt.includes('Fixture interactive')){
+    if(!_context&&prompt.includes('Fixture interactive')){
       interactiveStarted=true;
       await new Promise<void>(resolve=>{releaseInteractive=resolve;});
       return {text:'Interactive decision recorded',sessionId:'interactive-architect'};
@@ -196,9 +196,10 @@ async function fixture(){
   releaseInteractive!();
   await settled(()=>nativeCalls===7,'Staged architecture child did not dispatch');
   assert(modelCalls===9,'Staged path duplicated the delivery agent');
-  const interactive=calls.find(call=>call.prompt.includes('Fixture interactive'))!;
+  const interactive=calls.find(call=>!call.context&&call.prompt.includes('Fixture interactive'))!;
   const automated=calls.find(call=>call.prompt.includes('Fixture Architect')&&!call.prompt.includes('Fixture Architecture Review'))!;
   assert(!interactive.context&&interactive.mode==='analyze','Interactive turn inherited automation authority');
+  assert(automated.prompt.includes('Fixture interactive')&&automated.prompt.includes('Interactive decision recorded'),'Maintenance lost authored interactive context');
   assert(automated.context?.commit===reviewed&&automated.context?.runId&&automated.mode==='full'&&automated.account===identity.id,'Queued maintenance lost checkout, exact SHA, permission or account');
   assert(currentAgentChats().some(chat=>chat.interactiveArchitect&&chat.session?.sessionId==='interactive-architect'),'Canonical interactive session was lost');
   savePrompt({...savedPrompts().find(job=>job.id==='maintain')!,conditions:['handoff']});

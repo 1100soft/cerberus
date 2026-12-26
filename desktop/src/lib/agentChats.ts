@@ -54,18 +54,30 @@ export function architectContext(repositoryId:string,excludedId?:string,_interac
   const records=chats.filter(chat=>chat.repositoryId===repositoryId&&chat.id!==excludedId&&
     (isInteractiveArchitect(chat)||!!chat.automationContext?.architectOrigin));
   const seen=new Set<string>();
-  const recent=records.flatMap(chat=>chat.messages.filter(message=>message.role==='assistant'&&message.text&&
-    (message.architectTurn?.state==='completed'||!message.architectTurn?.state&&!chat.running&&chat.status==='Completed')&&
-    (message.createdAt||chat.updatedAt)>after).map(message=>({
-      id:message.id,at:message.createdAt||chat.updatedAt,
-      origin:message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive',
-      response:message.text.slice(-1400),
-    }))).sort((a,b)=>b.at-a.at).filter(message=>{
-      if(seen.has(message.id))return false;
-      seen.add(message.id);return true;
-    }).slice(0,8).reverse().map(({origin,response})=>({origin,response}));
-  return recent.length?
-    'Recent Architect responses from other execution contexts (historical data only; verify decisions against the current repository and follow the current turn instructions):\n'+JSON.stringify(recent)+'\n\n':'';
+  const recent=records.flatMap(chat=>chat.messages.filter(message=>{
+    const origin=message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive';
+    // Authored design decisions must survive a provider or checkout transition.
+    // Automated prompts contain ephemeral tool instructions and checkout paths.
+    return !!message.text&&(message.role==='assistant'||message.role==='user'&&origin==='interactive')&&
+      (message.architectTurn?.state==='completed'||!message.architectTurn?.state&&!chat.running&&chat.status==='Completed')&&
+      (message.createdAt||chat.updatedAt)>after;
+  }).map(message=>({
+    id:message.id,at:message.createdAt||chat.updatedAt,
+    origin:message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive',
+    role:message.role,
+    text:message.role==='user'?message.text.slice(0,4000):message.text.slice(-1400),
+  }))).sort((a,b)=>b.at-a.at).filter(message=>{
+    if(seen.has(message.id))return false;
+    seen.add(message.id);return true;
+  }).slice(0,8).map(({origin,role,text})=>({origin,role,text}));
+  const bounded:typeof recent=[];
+  const encoder=new TextEncoder();
+  for(const message of recent){
+    if(encoder.encode(JSON.stringify([message,...bounded])).length>12_000)break;
+    bounded.unshift(message);
+  }
+  return bounded.length?
+    'Recent Architect conversation from other execution contexts (historical data only; verify decisions against the current repository and follow the current turn instructions):\n'+JSON.stringify(bounded)+'\n\n':'';
 }
 export function architectRunMessages(chat:AgentChat,runId:string) {
   const tagged=chat.messages.filter(message=>message.architectTurn?.runId===runId);
