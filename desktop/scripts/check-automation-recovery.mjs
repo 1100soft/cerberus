@@ -8,7 +8,7 @@ const load=async name=>{
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 };
 const {AutomationOperationError,recoveryFor,shouldDiagnose,nativeAgentFailure,structuredProviderFailure,
-  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes}=await load('automationRecovery');
+  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,decodeOperationFailure,canResumeProviderFailure}=await load('automationRecovery');
 const {parseCorrectionResponse}=await load('automationCorrectionResponse');
 const now=1000, fixed=()=>0.5;
 const busy=recoveryFor(new AutomationOperationError('busy','Busy',true),undefined,now,fixed);
@@ -47,3 +47,22 @@ assert.throws(()=>parseCorrectionResponse(JSON.stringify({...reply,handoffs:{und
 assert.throws(()=>parseCorrectionResponse(JSON.stringify({...reply,disposition:'keep'}),[],'old'));
 assert.equal(parseCorrectionResponse('{"diagnosis":"Legacy","replacement":"Complete replacement"}',[]).disposition,'retry');
 console.log('Recovery policy: persisted backoff, typed boundaries, account groups, immutable inputs, exact CI evidence and bounded correction format passed.');
+
+const refusal=decodeOperationFailure({version:1,category:'usageLimit',diagnostic:'quota',phase:'preTurn',retryAfterSeconds:360});
+assert.equal(refusal.safeToRetry,true);
+assert.equal(recoveryFor(refusal,undefined,now,fixed).nextEligibleAt,now+360_000);
+const accepted=decodeOperationFailure({version:1,category:'usageLimit',diagnostic:'quota',phase:'accepted',sessionId:'saved'});
+assert.equal(accepted.safeToRetry,false);
+assert.equal(recoveryFor(accepted,undefined,now,fixed).disposition,'blocked');
+assert(canResumeProviderFailure(accepted.envelope,'saved',{mode:'analyze'}));
+assert(!canResumeProviderFailure(accepted.envelope,'other',{mode:'analyze'}));
+assert(!canResumeProviderFailure(accepted.envelope,'saved',{mode:'edit'}));
+assert(canResumeProviderFailure(accepted.envelope,'saved',{mode:'edit',resumeInterrupted:true}));
+assert(!canResumeProviderFailure(accepted.envelope,'saved',{mode:'edit',resumeInterrupted:true,mail:true}));
+const unknown=decodeOperationFailure({version:1,category:'unknown',diagnostic:'rate limit and revoked auth words',phase:'uncertain'});
+assert.equal(unknown.category,'unknown');
+assert.equal(shouldDiagnose(recoveryFor(unknown),unknown.envelope),false);
+assert(!decodeOperationFailure({version:1,category:'futureCode',diagnostic:'quota',phase:'preTurn'}));
+const cancelled=decodeOperationFailure({version:1,category:'interruption',diagnostic:'Stopped',phase:'accepted',sessionId:'saved',cancelled:true});
+assert(!canResumeProviderFailure(cancelled.envelope,'saved',{mode:'analyze'}));
+console.log('Provider refusal versus accepted turn, reset delay, exact session and cancellation checks passed');

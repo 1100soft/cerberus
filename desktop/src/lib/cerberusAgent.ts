@@ -1,4 +1,4 @@
-import { diagnosisGroup, AutomationOperationError, nativeAgentFailure, structuredProviderFailure, recoveryFor } from './automationRecovery';
+import { diagnosisGroup, AutomationOperationError, nativeAgentFailure, structuredProviderFailure, decodeOperationFailure, recoveryFor } from './automationRecovery';
 import { CorrectionResponseError, parseCorrectionResponse } from './automationCorrectionResponse';
 import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 import { addAutomationNotice } from './automationNotifications';
@@ -151,7 +151,7 @@ function accountKey(account:CerberusAccount){return JSON.stringify([account.prov
 function waitForProvider(account:CerberusAccount, error:unknown) {
   const classified=error instanceof AutomationOperationError?error:nativeAgentFailure(error,true);
   if(['usageLimit','authentication','credentialStore','network','providerOutage','busy'].includes(classified.category)){
-    const deferred=recoveryFor(new AutomationOperationError(classified.category,classified.reason,true));
+    const deferred=recoveryFor(new AutomationOperationError(classified.category,classified.reason,true,classified.message,classified.envelope));
     providerBackoff.set(accountKey(account),deferred.nextEligibleAt!);
   }
 }
@@ -172,7 +172,7 @@ async function ask(account: CerberusAccount, prompt: string, inference?: { model
       } else if (event.type === 'result' && !response && typeof event.result === 'string') {
         response = event.result;
       }
-      if(event.type==='automation.failure')operationFailure=structuredProviderFailure(event.category);
+      if(event.type==='automation.failure')operationFailure=decodeOperationFailure(event.failure)??structuredProviderFailure(event.category);
       if (event.type === 'turn.failed' || event.type === 'error' || event.is_error) {
         failure = 'The provider reported an error. Check the selected account and try again.';
       }
@@ -192,8 +192,7 @@ async function ask(account: CerberusAccount, prompt: string, inference?: { model
   } catch (error) {
     if (account.provider === 'cursor' && account.kind === 'connected' &&
         String(error).includes('Cursor CLI authentication required.')) void refreshExternalIdentities(true);
-    if(operationFailure)throw new AutomationOperationError(operationFailure.category,operationFailure.reason,false,String(error));
-    throw error;
+    throw operationFailure??decodeOperationFailure(error)??error;
   } finally {
     output.onmessage = () => {};
   }

@@ -43,7 +43,18 @@ fn describe(error: Error) -> String {
         _ => "The system credential store returned an unreadable GitHub credential. Disconnect and reconnect this account.".into(),
     }
 }
+pub(crate) fn credential_failure(error:Error)->crate::operation_failure::OperationFailure{
+    let category=match &error {
+        Error::NoEntry=>"authentication",
+        Error::NoStorageAccess(_)|Error::PlatformFailure(_)=>"credentialStore",
+        _=>"configuration",
+    };
+    crate::operation_failure::OperationFailure::preflight(category,describe(error))
+}
 pub fn token(id: &str) -> Result<String, String> {
+    typed_token(id).map_err(|error|error.to_string())
+}
+pub(crate) fn typed_token(id: &str) -> Result<String, crate::operation_failure::OperationFailure> {
     let value = read_with(
         || entry(id)?.get_password(),
         || {
@@ -57,9 +68,9 @@ pub fn token(id: &str) -> Result<String, String> {
             }
         },
     )
-    .map_err(describe)?;
+    .map_err(credential_failure)?;
     if value.trim().is_empty() {
-        return Err(describe(Error::NoEntry));
+        return Err(credential_failure(Error::NoEntry));
     }
     Ok(value)
 }
@@ -180,5 +191,19 @@ mod tests {
         assert!(!legacy.attributes.contains_key("target"));
         assert_eq!(legacy.attributes["service"], SERVICE);
         assert_eq!(legacy.attributes["username"], "github:fixture");
+    }
+}
+
+
+#[cfg(test)]
+mod recovery_tests{
+    use super::*;
+    #[test]
+    fn inaccessible_store_is_not_a_missing_token(){
+        let missing=credential_failure(Error::NoEntry);
+        assert_eq!(missing.category,"authentication");
+        let denied=credential_failure(Error::NoStorageAccess(Box::new(std::io::Error::new(std::io::ErrorKind::PermissionDenied,"fixture"))));
+        assert_eq!(denied.category,"credentialStore");
+        assert_eq!(denied.phase,crate::operation_failure::Phase::PreTurn);
     }
 }

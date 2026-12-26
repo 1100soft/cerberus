@@ -1,4 +1,5 @@
 //! Run subscription turns in the same app-server process that verified the account.
+use crate::operation_failure::{OperationFailure,Phase};
 use crate::{agents::Profile, codex::Client, setup_terminal::SetupOutput};
 use serde_json::{json, Value};
 use std::{
@@ -19,9 +20,13 @@ fn emit(output: &Channel<SetupOutput>, value: Value) -> Result<(), String> {
 }
 // Use the provider's structured error info, never assistant text, to classify
 // a terminal turn failure. The scheduler decides whether a saved session may resume.
-fn terminal_failure(output: &Channel<SetupOutput>, error: &Value) -> Result<(), String> {
+fn terminal_failure(
+    output: &Channel<SetupOutput>,
+    error: &Value,
+    session: &str,
+) -> OperationFailure {
     let info = &error["codexErrorInfo"];
-    let category = match info.as_str() {
+    let mut category = match info.as_str() {
         Some("usageLimitExceeded" | "rateLimitExceeded") => "usageLimit",
         Some("serverOverloaded" | "internalServerError") => "providerOutage",
         Some("unauthorized") => "authentication",
@@ -40,10 +45,45 @@ fn terminal_failure(output: &Channel<SetupOutput>, error: &Value) -> Result<(), 
         }
         _ => "unknown",
     };
-    emit(
-        output,
-        json!({"type":"automation.failure","category":category}),
+    if category == "network" {
+        if let Some(status) = info
+            .as_object()
+            .and_then(|values| {
+                values
+                    .values()
+                    .find_map(|value| value["httpStatusCode"].as_u64())
+            })
+            .and_then(|status| u16::try_from(status).ok())
+        {
+            let mapped = OperationFailure::http_category(status);
+            if mapped != "unknown" {
+                category = mapped;
+            }
+        }
+    }
+    let mut failure = OperationFailure::new(
+        category,
+        error["message"]
+            .as_str()
+            .unwrap_or("Codex reported a terminal failure."),
+        Phase::Accepted,
     )
+    .with_session(Some(session));
+    failure.retry_after_seconds = error["retryAfterSeconds"].as_u64();
+    failure.emit_profile(output);
+    failure
+}
+
+fn codex_request_failure(error:String,phase:Phase,session:Option<&str>,output:&Channel<SetupOutput>)->OperationFailure{
+    let category=match error.as_str(){
+        "Codex did not respond. Check the installed CLI and retry."|
+        "Codex disconnected before completing the request."|
+        "Codex disconnected before completing the turn"=>"network",
+        _=>"unknown",
+    };
+    let failure=OperationFailure::new(category,error,phase).with_session(session);
+    failure.emit_profile(output);
+    failure
 }
 
 fn settings(path: &Path, mode: &str, model: Option<&str>) -> Value {
@@ -67,13 +107,16 @@ pub fn run(
     cancel: Arc<AtomicBool>,
     output: Channel<SetupOutput>,
     output_schema: Option<&Value>,
-) -> Result<(), String> {
-    let mut client = Client::start_command(command)?;
+) -> Result<(), OperationFailure> {
+    let mut client = Client::start_command(command).map_err(|error|codex_request_failure(error,Phase::PreTurn,resume,&output))?;
     client.capture_events();
-    let account = client.request("account/read", json!({"refreshToken":false}))?;
-    verify_account(&account, profile)?;
+    let account = client.request("account/read", json!({"refreshToken":false})).map_err(|error|codex_request_failure(error,Phase::PreTurn,resume,&output))?;
+    if let Err(error)=verify_account(&account,profile){
+        let category=if error.starts_with("ChatGPT credential storage is unavailable."){"credentialStore"}else{"authentication"};
+        let failure=OperationFailure::preflight(category,error);failure.emit_profile(&output);return Err(failure);
+    }
     if cancel.load(Ordering::SeqCst) {
-        return Err("Run stopped.".into());
+        let failure=OperationFailure::preflight("interruption","Run stopped.").cancelled();failure.emit_profile(&output);return Err(failure);
     }
     let mut params = settings(path, mode, model);
     if let Some(instructions)=developer_instructions{params["developerInstructions"]=json!(instructions);}
@@ -85,17 +128,17 @@ pub fn run(
     } else {
         "thread/start"
     };
-    let response = client.request(method, params)?;
+    let response = client.request(method, params).map_err(|error|codex_request_failure(error,Phase::PreTurn,resume,&output))?;
     let thread = response["thread"]["id"]
         .as_str()
         .ok_or("Codex returned no conversation identifier")?
         .to_owned();
     if resume.is_some_and(|id| id != thread) {
-        return Err("Codex returned a different conversation; no turn was started".into());
+        let failure=OperationFailure::preflight("staleContext","Codex returned a different conversation; no turn was started");failure.emit_profile(&output);return Err(failure);
     }
     emit(&output, json!({"type":"thread.started","thread_id":thread}))?;
     if cancel.load(Ordering::SeqCst) {
-        return Err("Run stopped.".into());
+        let failure=OperationFailure::preflight("interruption","Run stopped.").cancelled();failure.emit_profile(&output);return Err(failure);
     }
     let policy = if mode == "full" {
         json!({"type":"dangerFullAccess"})
@@ -107,7 +150,7 @@ pub fn run(
     let mut turn_params=json!({"threadId":thread,"input":[{"type":"text","text":prompt}],"cwd":path,"approvalPolicy":"never","sandboxPolicy":policy});
     if let Some(effort)=reasoning_effort {turn_params["effort"]=json!(effort);}
     if let Some(schema) = output_schema { turn_params["outputSchema"] = schema.clone(); }
-    let started=client.request("turn/start",turn_params)?;
+    let started=client.request("turn/start",turn_params).map_err(|error|codex_request_failure(error,Phase::Uncertain,Some(&thread),&output))?;
     let turn = started["turn"]["id"]
         .as_str()
         .ok_or("Codex returned no turn identifier")?
@@ -115,12 +158,12 @@ pub fn run(
     emit(&output, json!({"type":"turn.started"}))?;
     let mut deadline=crate::awake::ActiveDeadline::new(std::time::Duration::from_secs(900));
     loop {
-        if deadline.expired(){client.interrupt(&thread,&turn);return Err("Codex timed out after 15 minutes of active execution. The conversation is preserved.".into());}
+        if deadline.expired(){client.interrupt(&thread,&turn);let failure=OperationFailure::new("interruption","Codex timed out after 15 minutes of active execution. The conversation is preserved.",Phase::Accepted).with_session(Some(&thread));failure.emit_profile(&output);return Err(failure);}
         if cancel.load(Ordering::SeqCst) {
             client.interrupt(&thread, &turn);
-            return Err("Run stopped. Any edits already made remain in the checkout.".into());
+            let failure=OperationFailure::new("interruption","Run stopped. Any edits already made remain in the checkout.",Phase::Accepted).cancelled().with_session(Some(&thread));failure.emit_profile(&output);return Err(failure);
         }
-        let Some(event) = client.next_event()? else {
+        let Some(event) = client.next_event().map_err(|error|codex_request_failure(error,Phase::Accepted,Some(&thread),&output))? else {
             continue;
         };
         if let Some(id) = event.get("id") {
@@ -151,12 +194,11 @@ pub fn run(
                     .unwrap_or("Codex request failed");
                 if message.contains("401") || message.contains("Unauthorized") {
                     client.interrupt(&thread, &turn);
-                    if !p["willRetry"].as_bool().unwrap_or(false) { terminal_failure(&output, &p["error"])?; }
-                    return Err("ChatGPT authentication was rejected. Reconnect this identity and retry; the conversation is preserved.".into());
+                    let mut failure=terminal_failure(&output, &p["error"],&thread);
+                    failure.diagnostic=format!("ChatGPT authentication was rejected. Reconnect this identity and retry; the conversation is preserved. {}",failure.diagnostic);return Err(failure);
                 }
                 if !p["willRetry"].as_bool().unwrap_or(false) {
-                    terminal_failure(&output, &p["error"])?;
-                    return Err(message.into());
+                    return Err(terminal_failure(&output,&p["error"],&thread));
                 }
                 emit(
                     &output,
@@ -168,13 +210,12 @@ pub fn run(
                     continue;
                 }
                 return match p["turn"]["status"].as_str() {
-                    Some("completed") => emit(&output, json!({"type":"turn.completed"})),
+                    Some("completed") => emit(&output, json!({"type":"turn.completed"})).map_err(Into::into),
                     Some("interrupted") => {
-                        Err("Run stopped. Any edits already made remain in the checkout.".into())
+                        Err(OperationFailure::new("interruption","Run stopped. Any edits already made remain in the checkout.",Phase::Accepted).cancelled().with_session(Some(&thread)))
                     }
                     _ => {
-                        terminal_failure(&output, &p["turn"]["error"])?;
-                        Err(p["turn"]["error"]["message"].as_str().unwrap_or("Codex turn failed").into())
+                        Err(terminal_failure(&output,&p["turn"]["error"],&thread))
                     },
                 };
             }
@@ -338,7 +379,7 @@ for line in sys.stdin:
  print(json.dumps({'id':r['id'],'result':result}),flush=True)
 "#]);
         let error=run(command,&Profile::default(),Path::new("/repo"),"analyze","task",None,None,None,None,None,Arc::new(AtomicBool::new(false)),Channel::new(|_|Ok(())),None).unwrap_err();
-        assert!(error.contains("ChatGPT authentication was rejected"));
+        assert!(error.diagnostic.contains("ChatGPT authentication was rejected"));
     }
     #[test]
     fn missing_login_does_not_start_a_thread() {
@@ -372,6 +413,6 @@ for line in sys.stdin:
         )
         .unwrap_err();
         // Headless Linux may require credential storage repair before reconnecting.
-        assert_eq!(error, crate::codex::missing_account_error());
+        assert_eq!(error.diagnostic, crate::codex::missing_account_error());
     }
 }

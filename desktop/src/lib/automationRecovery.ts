@@ -14,8 +14,15 @@ export type RecoveryState = {
   reference?: string;
 };
 
+export type OperationFailureEnvelope={
+  version:1;category:FailureCategory;diagnostic:string;phase:'preTurn'|'accepted'|'uncertain';
+  retryAfterSeconds?:number;sessionId?:string;cancelled?:boolean;
+};
+export type StoredOperationFailure={category:FailureCategory;reason:string;safeToRetry:boolean;envelope?:OperationFailureEnvelope};
+const categories:FailureCategory[]=['interruption','busy','network','credentialStore','authentication','usageLimit','providerOutage','invalidResponse','staleContext','uncertainEffect','applicationDefect','configuration','unknown'];
+const transientCategories:FailureCategory[]=['busy','network','credentialStore','authentication','usageLimit','providerOutage'];
 export class AutomationOperationError extends Error {
-  constructor(public readonly category: FailureCategory, public readonly reason: string, public readonly safeToRetry = false, diagnostic = reason) {
+  constructor(public readonly category: FailureCategory, public readonly reason: string, public readonly safeToRetry = false, diagnostic = reason, public readonly envelope?:OperationFailureEnvelope) {
     super(diagnostic);
   }
 }
@@ -25,17 +32,19 @@ export function recoveryFor(error: unknown, previous?: RecoveryState, now = Date
   const typed = error instanceof AutomationOperationError ? error : undefined;
   const category = typed?.category ?? 'unknown';
   const attempt = (previous?.attempt ?? 0) + 1;
-  const deferred = !!typed?.safeToRetry && ['busy', 'network', 'credentialStore', 'authentication', 'usageLimit', 'providerOutage'].includes(category);
+  const deferred = !!typed?.safeToRetry && transientCategories.includes(category);
   const delay = Math.min(3600_000, 30_000 * 2 ** Math.min(attempt - 1, 7));
   return {
     version: 1, category, attempt,
     reason: typed ? typed.reason : 'Inspect the saved diagnostic before recovery.',
     disposition: deferred ? 'deferred' : 'blocked',
-    ...(deferred ? {nextEligibleAt: now + Math.round(delay * (0.75 + random() * 0.5))} : {}),
+    ...(deferred ? {nextEligibleAt: now + Math.max(Math.round(delay * (0.75 + random() * 0.5)),(typed?.envelope?.retryAfterSeconds??0)*1000)} : {}),
   };
 }
 
-export function shouldDiagnose(state?: RecoveryState): boolean {
+export function shouldDiagnose(state?: RecoveryState,operation?:OperationFailureEnvelope): boolean {
+  if(operation&&operation.category!=='invalidResponse'&&operation.category!=='unknown')return false;
+  if(operation?.category==='unknown')return false;
   return !state || state.disposition === 'blocked' &&
     ['unknown', 'invalidResponse', 'configuration'].includes(state.category);
 }
@@ -57,22 +66,22 @@ export function nativeAgentFailure(error: unknown, beforeTurn: boolean): Automat
   const message = String(error);
   if (beforeTurn && (message === 'An agent is already running in this checkout' ||
       message === 'This conversation is still working in another client. Wait for its turn to finish before continuing here')) {
-    return new AutomationOperationError('busy', 'The original checkout or session is busy.', true);
+    return decodeOperationFailure({version:1,category:'busy',diagnostic:message,phase:'preTurn'})!;
   }
   if (message === 'This ChatGPT identity is disconnected. Reconnect it in Identities.' ||
       message === 'Reconnect the assigned ChatGPT account to restore usage information and agent execution.' ||
       message === 'The saved ChatGPT login does not match the assigned identity. Reconnect it before sending.' ||
       message === 'ChatGPT authentication was rejected. Reconnect this identity and retry; the conversation is preserved.') {
-    return new AutomationOperationError('authentication', 'Reconnect the original account.', beforeTurn);
+    return decodeOperationFailure({version:1,category:'authentication',diagnostic:message,phase:beforeTurn&&message!=='ChatGPT authentication was rejected. Reconnect this identity and retry; the conversation is preserved.'?'preTurn':'uncertain'})!;
   }
   if (beforeTurn && message.startsWith('ChatGPT credential storage is unavailable. ')) {
-    return new AutomationOperationError('credentialStore','Repair access to the system credential store.',true);
+    return decodeOperationFailure({version:1,category:'credentialStore',diagnostic:message,phase:'preTurn'})!;
   }
   if (message === 'Agent executable not found. Open provider setup to install it.' ||
       message === 'Agent profile not found') {
     return new AutomationOperationError('applicationDefect', 'The configured agent or executable is unavailable.');
   }
-  return new AutomationOperationError('unknown', 'Inspect the saved provider diagnostic.');
+  return new AutomationOperationError('unknown','Inspect the saved provider diagnostic.',false,message,{version:1,category:'unknown',diagnostic:message,phase:'uncertain'});
 }
 
 export function structuredProviderFailure(category: unknown): AutomationOperationError | undefined {
@@ -85,6 +94,32 @@ export function structuredProviderFailure(category: unknown): AutomationOperatio
     case 'applicationDefect': return new AutomationOperationError(category,'The provider could not complete the operation.');
     default: return undefined;
   }
+}
+
+/** Native transport failures carry explicit effect phase. Unknown or malformed
+ * envelopes never authorize an automatic fresh execution. */
+export function decodeOperationFailure(value:unknown):AutomationOperationError|undefined{
+  if(value instanceof AutomationOperationError)return value;
+  if(!value||typeof value!=='object'||Array.isArray(value))return;
+  const raw=value as Partial<OperationFailureEnvelope>;
+  if(raw.version!==1||typeof raw.diagnostic!=='string'||!categories.includes(raw.category as FailureCategory)||
+    !['preTurn','accepted','uncertain'].includes(raw.phase||''))return;
+  const envelope:OperationFailureEnvelope={version:1,category:raw.category!,diagnostic:raw.diagnostic,
+    phase:raw.phase!,...(raw.cancelled===true?{cancelled:true}:{}),...(typeof raw.sessionId==='string'&&raw.sessionId?{sessionId:raw.sessionId}:{}),
+    ...(typeof raw.retryAfterSeconds==='number'&&Number.isFinite(raw.retryAfterSeconds)&&raw.retryAfterSeconds>=0?{retryAfterSeconds:raw.retryAfterSeconds}:{})};
+  const reason=structuredProviderFailure(envelope.category)?.reason??
+    (envelope.category==='busy'?'The original checkout or session is busy.':
+    envelope.category==='credentialStore'?'Repair access to the system credential store.':
+    envelope.category==='interruption'?'The provider operation was interrupted.':
+    envelope.category==='staleContext'?'The original session or input is unavailable.':
+    envelope.category==='invalidResponse'?'The provider returned an invalid response.':'Inspect the saved provider diagnostic.');
+  return new AutomationOperationError(envelope.category,reason,!envelope.cancelled&&envelope.phase==='preTurn'&&transientCategories.includes(envelope.category),envelope.diagnostic,envelope);
+}
+export function storedOperationFailure(error:AutomationOperationError):StoredOperationFailure{
+  return {category:error.category,reason:error.reason,safeToRetry:error.safeToRetry,envelope:error.envelope};
+}
+export function restoreOperationFailure(failure:StoredOperationFailure,diagnostic:string):AutomationOperationError{
+  return decodeOperationFailure(failure.envelope)??new AutomationOperationError(failure.category,failure.reason,false,diagnostic);
 }
 
 /** Only typed, repeatable defect evidence can coalesce different run inputs. */
@@ -136,4 +171,15 @@ export function equivalentReadOnlyCompletion(failed:AutomationLog,completed:Auto
 
 export function unresolvedAutomationFailure(log:Pick<AutomationLog,'status'|'recovery'>):boolean{
   return log.status==='error'&&log.recovery?.disposition!=='recovered'&&log.recovery?.disposition!=='superseded';
+}
+
+
+/** The only post-acceptance automated retry is a continuation of the exact
+ * saved provider session, with the existing interruption authorization. */
+export function canResumeProviderFailure(failure:OperationFailureEnvelope|undefined,sessionId:string|undefined,
+  options:{mode?:string;resumeInterrupted?:boolean;stopped?:boolean;mail?:boolean;emitted?:boolean}):boolean{
+  return !!failure&&!failure.cancelled&&failure.phase!=='preTurn'&&
+    ['network','usageLimit','providerOutage','authentication','interruption'].includes(failure.category)&&
+    !!sessionId&&failure.sessionId===sessionId&&!options.stopped&&!options.mail&&!options.emitted&&
+    options.resumeInterrupted!==false&&(options.mode==='analyze'||options.resumeInterrupted===true);
 }

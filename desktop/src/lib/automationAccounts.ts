@@ -17,8 +17,10 @@ export function automationAccount(repository:Repository|undefined,provider:Provi
   }
   if(provider==='copilot'){
     const github = identities.filter(item=>item.connected===true && !!item.providerUsername && !item.azureOrganization);
-    const assigned = github.find(item=>item.id===repository?.identity?.id);
+    const assignedId=repository?.identity?.id;
+    const assigned = github.find(item=>item.id===assignedId);
     const defaultId = external.settings.defaultAccounts.copilot;
+    if(assignedId&&identities.some(item=>item.id===assignedId&&item.providerUsername&&!item.azureOrganization)&&!assigned)return undefined;
     const identity = assigned || (defaultId ? github.find(item=>item.id===defaultId) : github.length===1 ? github[0] : undefined);
     return identity ? {profile:{id:identity.id,label:identity.label,provider},route:'identity'} : undefined;
   }
@@ -41,8 +43,9 @@ export function resolveAutomationRunAccount(
 ): AutomationAccount | undefined {
   const saved = job.accountsByRepository?.[repositoryId];
   if (job.provider === 'copilot') {
-    if (preserveAccount && saved?.profile.provider === 'copilot' &&
-        identities.some(identity=>identity.id===saved.profile.id&&identity.connected&&identity.providerUsername&&!identity.azureOrganization)) return saved;
+    if (preserveAccount && saved?.profile.provider === 'copilot'){
+      return identities.some(identity=>identity.id===saved.profile.id&&identity.connected&&identity.providerUsername&&!identity.azureOrganization)?saved:undefined;
+    }
     return automationAccount(repository, job.provider, profiles, settings, external, identities);
   }
   if (saved?.profile.provider === job.provider) return saved;

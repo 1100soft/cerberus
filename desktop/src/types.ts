@@ -8,6 +8,8 @@ export type Identity = {
   azureOrganization?: string;
   connected?: boolean;
   connectionError?: string;
+  connectionFailure?: string;
+  connectionRetryAfterSeconds?:number;
 };
 
 export type GithubDeviceFlow = {

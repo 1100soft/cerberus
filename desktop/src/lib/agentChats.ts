@@ -1,4 +1,4 @@
-import { AutomationOperationError, nativeAgentFailure, structuredProviderFailure, type FailureCategory } from './automationRecovery';
+import { AutomationOperationError, nativeAgentFailure, structuredProviderFailure, decodeOperationFailure, storedOperationFailure, restoreOperationFailure, type StoredOperationFailure } from './automationRecovery';
 import { useSyncExternalStore } from 'react';
 import { Channel, invoke } from '@tauri-apps/api/core';
 import { eventEdits, mergeEdits, agentFailure } from './agentEdits';
@@ -9,7 +9,7 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean};
-export type AgentChat = {operationFailure?:{category:FailureCategory;reason:string;safeToRetry:boolean};externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {operationFailure?:StoredOperationFailure;externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
 export function isInteractiveArchitect(chat:AgentChat, architectId?:string|null) {
   // Earlier versions identified the Architect by its per-project preference
   // and by its hidden role instructions. Automated Architect runs use a checkout.
@@ -200,7 +200,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
         session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:current.session,
         messages:[...messages.slice(0,-1),{...messages.at(-1)!,text:result.text||current.messages.at(-1)?.text||'Completed without a text response.'}],
       });
-    }).catch(error=>updateAgentChat(id,{running:false,status:String(error)}));
+    }).catch(error=>{const failure=externalFailure(error,getAgentChat(id));updateAgentChat(id,{running:false,status:failure.message,operationFailure:storedOperationFailure(failure),retryable:failure.safeToRetry});});
     return id;
   }
   let started = false;
@@ -213,7 +213,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
     activity = (activity + agentOutput(text)).slice(-200_000);
     try {
       const event = JSON.parse(text);
-      if(event.type==='automation.failure')providerFailure=structuredProviderFailure(event.category);
+      if(event.type==='automation.failure'){providerFailure=decodeOperationFailure(event.failure)??structuredProviderFailure(event.category);if(providerFailure)updateAgentChat(id,{operationFailure:storedOperationFailure(providerFailure)});}
       if (['turn.started','tool_call','item.started','item.completed','assistant','user'].includes(event.type)) started = true;
       edits = mergeEdits(edits, eventEdits(event), event.type === 'workspace_changes' ? event.repository : undefined);
       const sessionId = event.type === 'thread.started' ? event.thread_id : event.type === 'system' && event.subtype === 'init' ? event.session_id : undefined;
@@ -237,7 +237,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
     response = response.slice(-200_000);
     updateAgentChat(id, {activity, messages: [...messages.slice(0,-1), {...messages[messages.length-1], text:response, edits, steps:[...steps]}]});
   };
-  void invoke('run_agent', {profileId:profile.id, repositoryId, prompt:task, mode, model:model || null, reasoningEffort:reasoningEffort || null, resume:target || null, automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||id,output}).then(() => {updateAgentChat(id, {running:false, status:failure || 'Completed',automationRetry:false});window.dispatchEvent(new Event('chatgpt-usage-refresh'));}).catch(error => {if(profile.subscription)window.dispatchEvent(new Event('chatgpt-usage-refresh'));const classified=providerFailure??nativeAgentFailure(error,!started&&!response&&!edits.length);updateAgentChat(id, {running:false, status:agentFailure(String(error),activity), operationFailure:{category:classified.category,reason:classified.message,safeToRetry:classified.safeToRetry}, retryable:!started && !response && !edits.length});if(profile.subscription && /ChatGPT authentication was rejected|ChatGPT credentials are unavailable|does not match the assigned identity/.test(String(error)))window.dispatchEvent(new Event('agent-configuration-changed'));}).finally(()=>{output.onmessage=()=>{};});
+  void invoke('run_agent', {profileId:profile.id, repositoryId, prompt:task, mode, model:model || null, reasoningEffort:reasoningEffort || null, resume:target || null, automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||id,output}).then(() => {updateAgentChat(id, {running:false, status:failure || 'Completed',automationRetry:false});window.dispatchEvent(new Event('chatgpt-usage-refresh'));}).catch(error => {if(profile.subscription)window.dispatchEvent(new Event('chatgpt-usage-refresh'));const classified=decodeOperationFailure(error)??providerFailure??nativeAgentFailure(error,!started&&!response&&!edits.length);updateAgentChat(id, {running:false, status:agentFailure(classified.message,activity), operationFailure:storedOperationFailure(classified), retryable:classified.safeToRetry});if(profile.subscription && (classified.category==='authentication'||classified.category==='credentialStore'||/ChatGPT authentication was rejected|ChatGPT credentials are unavailable|does not match the assigned identity/.test(classified.message)))window.dispatchEvent(new Event('agent-configuration-changed'));}).finally(()=>{output.onmessage=()=>{};});
   return id;
 }
 export const stopAgentChat = (repositoryId:string,chatId?:string) => {
@@ -251,7 +251,7 @@ export function waitForAgentChat(id:string,timeoutMs=960_000):Promise<string>{
   return new Promise((resolve,reject)=>{
     let remaining=timeoutMs,last=Date.now();
     const timer=window.setInterval(()=>{const now=Date.now(),gap=now-last;last=now;if(gap<5000)remaining-=Math.max(0,gap);check();if(remaining<=0){window.clearInterval(timer);listeners.delete(check);reject(new Error('Agent completion was not observed. Check its conversation before retrying.'));}},1000);
-    const check=()=>{const chat=chats.find(item=>item.id===id);if(!chat||chat.running)return;window.clearInterval(timer);listeners.delete(check);if(chat.status==='Completed')resolve(chat.messages.at(-1)?.text||'Completed');else if(chat.operationFailure)reject(new AutomationOperationError(chat.operationFailure.category,chat.operationFailure.reason,chat.operationFailure.safeToRetry,chat.status));else reject(new Error(chat.status));};
+    const check=()=>{const chat=chats.find(item=>item.id===id);if(!chat||chat.running)return;window.clearInterval(timer);listeners.delete(check);if(chat.status==='Completed')resolve(chat.messages.at(-1)?.text||'Completed');else if(chat.operationFailure)reject(restoreOperationFailure(chat.operationFailure,chat.status));else reject(new Error(chat.status));};
     listeners.add(check);check();
   });
 }
@@ -270,13 +270,21 @@ export async function runExternalAutomation(repositoryId:string,profile:AgentPro
     updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:existing?.session,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
     window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:profile.provider}}));
     return {text:result.text||'Completed',chatId:id};
-  }catch(error){updateAgentChat(id,{running:false,status:String(error),activity:(getAgentChat(id)?.activity||'')+'\n'+String(error)});throw error;}
+  }catch(error){const failure=externalFailure(error,getAgentChat(id));updateAgentChat(id,{running:false,status:failure.message,operationFailure:storedOperationFailure(failure),retryable:failure.safeToRetry,activity:(getAgentChat(id)?.activity||'')+'\n'+failure.message,...(failure.envelope?.sessionId?{session:{sessionId:failure.envelope.sessionId,provider:profile.provider,source:'app'}}:{})});throw failure;}
+}
+
+function externalFailure(error:unknown,chat?:AgentChat){
+  return decodeOperationFailure(error)??(chat?.operationFailure?restoreOperationFailure(chat.operationFailure,String(error)):nativeAgentFailure(error,false));
 }
 
 export function externalEventPatch(event:Record<string,unknown>,chat:AgentChat):Partial<AgentChat>{
   const data=event.data as Record<string,unknown>|undefined;
   const sessionId=event.type==='session.start'?data?.sessionId:event.type==='thread.started'?event.thread_id:undefined;
   const patch:Partial<AgentChat>=typeof sessionId==='string'?{session:{sessionId,provider:chat.profile.provider,source:'app'}}:{};
+  if(event.type==='automation.failure'){
+    const failure=decodeOperationFailure(event.failure);
+    if(failure){patch.operationFailure=storedOperationFailure(failure);if(failure.envelope?.sessionId)patch.session={sessionId:failure.envelope.sessionId,provider:chat.profile.provider,source:'app'};}
+  }
   if(event.type==='assistant.message'&&typeof data?.content==='string')patch.messages=[...chat.messages.slice(0,-1),{...chat.messages.at(-1)!,text:data.content}];
   return patch;
 }

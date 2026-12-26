@@ -104,3 +104,34 @@ forceQuota=true;browser.updateAgentChat('browser-39',{status:'Completed'});
 assert(storageNotices.at(-1).includes('not agent credits'),'Browser-only storage error was not explained');
 forceQuota=false;browser.updateAgentChat('browser-39',{status:'Completed'});assert.equal(storageNotices.at(-1),'');
 console.log('Native saves survive exhausted browser quota; backup migration, bounds, real failures and warning recovery passed');
+
+// Mock native error objects and events for each configured provider. Both
+// transports must preserve phase evidence and the selected account.
+for(const provider of ['copilot','cursor','claude','codex']){
+  const profile={provider,id:'account-'+provider,label:provider};
+  let diagnostic={version:1,category:'authentication',diagnostic:'Credential revoked',phase:'preTurn'};
+  let chatId;
+  globalThis.__recoveryApi.runNewAgentConversation=async(_repo,_provider,_account,_mode,_task,_session,_request,onOutput)=>{
+    assert.equal(_provider,provider);assert.equal(_account,profile.id);
+    onOutput({type:'automation.failure',failure:diagnostic});
+    throw diagnostic;
+  };
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','analyze','Fixture',{runId:'pre-'+provider,commit:'immutable'},id=>chatId=id),
+    error=>error.category==='authentication'&&error.safeToRetry&&error.envelope.phase==='preTurn');
+  assert.equal(browser.getAgentChat(chatId).operationFailure.envelope.phase,'preTurn');
+  diagnostic={version:1,category:'usageLimit',diagnostic:'Limit',phase:'accepted',sessionId:'saved-'+provider,retryAfterSeconds:42};
+  globalThis.__recoveryApi.runNewAgentConversation=async(_repo,_provider,_account,_mode,_task,_session,_request,onOutput)=>{
+    onOutput({type:'session.start',data:{sessionId:diagnostic.sessionId}});
+    onOutput({type:'automation.failure',failure:diagnostic});
+    // Legacy result transport can still carry a plain string; the event retains evidence.
+    throw 'Limit';
+  };
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','analyze','Fixture',{runId:'post-'+provider,commit:'immutable'},id=>chatId=id),
+    error=>error.category==='usageLimit'&&!error.safeToRetry&&error.envelope.retryAfterSeconds===42);
+  assert.equal(browser.getAgentChat(chatId).session.sessionId,diagnostic.sessionId);
+  assert.equal(browser.getAgentChat(chatId).operationFailure.envelope.phase,'accepted');
+  globalThis.__recoveryApi.runNewAgentConversation=async()=>{throw 'Quota exceeded 429';};
+  await assert.rejects(browser.runExternalAutomation('repo',profile,'Exact task','full','Fixture',{runId:'unknown-'+provider,commit:'immutable'}),
+    error=>error.category==='unknown'&&!error.safeToRetry);
+}
+console.log('All four providers preserve typed preflight and accepted-session failures through returned errors and events');

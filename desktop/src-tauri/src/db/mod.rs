@@ -100,7 +100,7 @@ impl Database {
                     color: Some("#8b7cf6".into()),
                     provider_username: row.get(4)?,
                     azure_organization: row.get(5)?,
-                    connected: false, connection_error: None,
+                    connected: false, connection_failure:None, connection_retry_after_seconds:None, connection_error: None,
                 })
             })
             .map_err(|e| e.to_string())?;
@@ -134,7 +134,7 @@ impl Database {
             color: Some("#8b7cf6".into()),
             provider_username: Some(login.into()),
             azure_organization: None,
-            connected: true, connection_error: None,
+            connected: true, connection_failure:None, connection_retry_after_seconds:None, connection_error: None,
         })
     }
 
@@ -144,7 +144,7 @@ impl Database {
         tx.execute("INSERT INTO identities(id,label,git_name,git_email,provider_type,provider_username) VALUES(?1,?2,'','','azure',?2)", params![id,organization]).map_err(|e| e.to_string())?;
         tx.execute("INSERT INTO device_identity_bindings(identity_id,device_id,credential_reference) VALUES(?1,?2,?3)", params![id,self.device_id,format!("keyring:azure:{id}")]).map_err(|e| e.to_string())?;
         tx.commit().map_err(|e| e.to_string())?;
-        Ok(Identity { id:id.into(), label:organization.into(), git_name:String::new(), git_email:String::new(), color:None, provider_username:None, azure_organization:Some(organization.into()), connected:true, connection_error:None })
+        Ok(Identity { id:id.into(), label:organization.into(), git_name:String::new(), git_email:String::new(), color:None, provider_username:None, azure_organization:Some(organization.into()), connected:true, connection_failure:None, connection_retry_after_seconds:None, connection_error:None })
     }
 
     pub fn assign_identity(&self, repository_id: &str, identity_id: &str) -> Result<(), String> {
@@ -315,7 +315,7 @@ impl Database {
                             color: None,
                             provider_username: row.get(20).ok(),
                             azure_organization: row.get(21).ok(),
-                            connected: false, connection_error: None,
+                            connected: false, connection_failure:None, connection_retry_after_seconds:None, connection_error: None,
                         }),
                         identity_mismatch: false,
                         tags: Vec::new(),
