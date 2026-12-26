@@ -285,6 +285,24 @@ async fn remove_agent_profile(id: String, state: State<'_, AppState>) -> Result<
     tauri::async_runtime::spawn_blocking(move || agents.remove(&root, &id)).await.map_err(|e| e.to_string())?
 }
 #[tauri::command]
+async fn read_architect_state(state: State<'_, AppState>) -> Result<Value, String> {
+    let store = state.conversations.clone();
+    tauri::async_runtime::spawn_blocking(move || store.architect_state())
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
+async fn save_architect_state(
+    revision: i64,
+    document: Value,
+    state: State<'_, AppState>,
+) -> Result<i64, String> {
+    let store = state.conversations.clone();
+    tauri::async_runtime::spawn_blocking(move || store.save_architect_state(revision, document))
+        .await
+        .map_err(|e| e.to_string())?
+}
+#[tauri::command]
 async fn save_agent_conversation(chat:Value,state:State<'_,AppState>)->Result<(),String>{let store=state.conversations.clone();tauri::async_runtime::spawn_blocking(move||store.save(chat)).await.map_err(|e|e.to_string())?}
 #[tauri::command]
 async fn workflow_config_sync(automations:Value,catalog:Value,state:State<'_,AppState>)->Result<workflow_config::Workspace,String>{
@@ -1921,6 +1939,8 @@ pub fn run() {
             chatgpt_settings, assign_chatgpt_account, begin_chatgpt_login, poll_chatgpt_login, cancel_chatgpt_login, disconnect_chatgpt,
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,
             copilot_repository_snapshot,
+            read_architect_state,
+            save_architect_state,
             save_agent_conversation,
             agent_conversations, agent_conversation_page, read_agent_conversation,
             local_activity_presence,

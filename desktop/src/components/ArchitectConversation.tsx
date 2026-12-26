@@ -1,4 +1,5 @@
-import {useEffect, useState, type ComponentProps} from 'react';
+import {useState, type ComponentProps} from 'react';
+import {useArchitectSession,selectArchitectSession} from '../lib/architectQueue';
 import {AgentComposer} from './AgentComposer';
 import {useExternalIdentities} from '../lib/externalIdentities';
 
@@ -6,19 +7,12 @@ const defaultRole = `You are the architect for this project. Read AGENTS.md and 
 
 export function useArchitectConversation(repositoryId:string) {
   const key = `gitcerberus.architect:${repositoryId}`;
-  const [session,setSession] = useState(() => localStorage.getItem(key) || '');
-  useEffect(()=>{
-    const changed=(event:Event)=>{if((event as CustomEvent<string>).detail===repositoryId)setSession(localStorage.getItem(key)||'');};
-    window.addEventListener('architect-session-changed',changed);
-    return()=>window.removeEventListener('architect-session-changed',changed);
-  },[repositoryId,key]);
+  const session=useArchitectSession(repositoryId);
   const [role,setRole] = useState(() => localStorage.getItem(`${key}:role`) || defaultRole);
   return {
     session,role,
     select(id:string) {
-      if (id) localStorage.setItem(key,id);
-      else localStorage.removeItem(key);
-      setSession(id);
+      void selectArchitectSession(repositoryId,id).catch(error=>window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)})));
     },
     saveRole(value:string) {
       if (value === defaultRole) localStorage.removeItem(`${key}:role`);

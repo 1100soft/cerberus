@@ -218,6 +218,85 @@ mod tests {
         assert!(cursor_store_in(config.path(), "different-session").is_none());
     }
     #[test]
+    fn architect_resume_rejects_a_linked_checkout_of_the_same_project() {
+        let root = tempfile::tempdir().unwrap();
+        let repository = root.path().join("repository");
+        std::fs::create_dir(&repository).unwrap();
+        let git = |path: &Path, args: &[&str]| {
+            let output = std::process::Command::new("git")
+                .current_dir(path)
+                .args(args)
+                .output()
+                .unwrap();
+            assert!(
+                output.status.success(),
+                "{}",
+                String::from_utf8_lossy(&output.stderr)
+            );
+            String::from_utf8_lossy(&output.stdout).trim().to_owned()
+        };
+        git(&repository, &["init", "-q"]);
+        git(
+            &repository,
+            &[
+                "-c",
+                "user.name=Fixture",
+                "-c",
+                "user.email=fixture@example.test",
+                "commit",
+                "--allow-empty",
+                "-m",
+                "Approved implementation",
+            ],
+        );
+        let approved = git(&repository, &["rev-parse", "HEAD"]);
+        let worktree = root.path().join("automation-checkout");
+        git(
+            &repository,
+            &[
+                "worktree",
+                "add",
+                "--detach",
+                worktree.to_str().unwrap(),
+                &approved,
+            ],
+        );
+        let home = root.path().join("account-home");
+        std::fs::create_dir_all(home.join("sessions")).unwrap();
+        std::fs::write(home.join("sessions/rollout-architectfixture.jsonl"),
+            serde_json::json!({"type":"session_meta","payload":{"id":"architectfixture","cwd":repository}}).to_string()).unwrap();
+        let profile = Profile {
+            id: "architectaccount".into(),
+            provider: "codex".into(),
+            ..Profile::default()
+        };
+        save(
+            root.path(),
+            &SessionRecord {
+                session_id: "architectfixture".into(),
+                provider: "codex".into(),
+                profile_id: profile.id.clone(),
+                repository: repository.canonicalize().unwrap(),
+                home: home.clone(),
+            },
+        )
+        .unwrap();
+        let target = ResumeTarget {
+            session_id: "architectfixture".into(),
+            provider: "codex".into(),
+            source: "app".into(),
+        };
+        let service = CodexService::new(root.path().join("unused"));
+        assert_eq!(
+            resolve(root.path(), &profile, &repository, &target, &service).unwrap(),
+            home
+        );
+        assert!(resolve(root.path(), &profile, &worktree, &target, &service).is_err());
+        assert_eq!(git(&worktree, &["rev-parse", "HEAD"]), approved);
+        assert_eq!(git(&repository, &["rev-parse", "HEAD"]), approved);
+        assert!(git(&repository, &["status", "--porcelain"]).is_empty());
+    }
+    #[test]
     fn session_resolution_checks_account_repository_and_rollout() {
         let dir = tempfile::tempdir().unwrap();
         let repo = dir.path().join("repo"); std::fs::create_dir(&repo).unwrap();

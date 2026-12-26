@@ -210,10 +210,11 @@ The following workflow fields are available in the JSON editor:
 - `reuseSession: true` keeps the automation conversation per project and
   configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
   repair rule use the same conversation. Maintenance and repair roles also
-  share the project's Architect turn lease with interactive messages. Existing
+  share the project's durable Architect queue and turn lease with interactive messages. Existing
   account assignments and isolated checkout guards still determine execution.
-  A change in native session permissions, account, model or checkout requires
-  a separate native session when cross-context reuse cannot be verified.
+  A changed account, model or checkout requires a native session transition
+  when cross-context reuse cannot be verified. Codex can resume a verified
+  same-checkout session with explicit per-turn permissions.
 - For the same path list, `commitContent: "ordinary"` selects mixed or
   non-architecture commits, `"architecture"` selects architecture-only
   commits passing Git's diff checks, and `"architectureInvalid"` selects

@@ -294,6 +294,7 @@ mod transport_tests {
     use super::*;
     #[test]
     fn authenticated_process_resumes_and_keeps_early_notifications() {
+        authenticated_transport("analyze");
         authenticated_transport("edit");
         authenticated_transport("full");
     }
@@ -312,12 +313,13 @@ for line in sys.stdin:
  elif m=='thread/resume':
   assert verified and p['threadId']=='session-test' and p['excludeTurns'] is True
   assert p['developerInstructions']=='Project tools stay separate from user text'
-  assert p['approvalPolicy']=='never' and p['sandbox']==('danger-full-access' if mode=='full' else 'workspace-write') and p['model']=='recorded-model'
+  assert p['cwd']=='/repo' and p['approvalPolicy']=='never' and p['sandbox']==('danger-full-access' if mode=='full' else 'workspace-write' if mode=='edit' else 'read-only') and p['model']=='recorded-model'
   result={'thread':{'id':'session-test'}}
  elif m=='turn/start':
-  assert verified and p['input'][0]['text']=='fixture prompt' and p['effort']=='high'
+  assert verified and p['cwd']=='/repo' and p['approvalPolicy']=='never' and p['input'][0]['text']=='fixture prompt' and p['effort']=='high'
   if mode=='full': assert p['sandboxPolicy']=={'type':'dangerFullAccess'}
-  else: assert p['sandboxPolicy']['type']=='workspaceWrite' and p['sandboxPolicy']['networkAccess']==False
+  elif mode=='analyze': assert p['sandboxPolicy']=={'type':'readOnly'}
+  else: assert p['sandboxPolicy']['type']=='workspaceWrite' and p['sandboxPolicy']['writableRoots']==['/repo'] and p['sandboxPolicy']['networkAccess']==False
   for method,params in [('item/completed',{'item':{'type':'agentMessage','id':'answer','text':'Done'}}),('item/fileChange/patchUpdated',{'itemId':'edit','changes':[{'path':'file','kind':{'type':'update'},'diff':'+test'}]}),('turn/diff/updated',{'diff':'diff --git a/file b/file\\n+test'}),('item/completed',{'item':{'type':'fileChange','id':'edit','status':'completed','changes':[{'path':'file','kind':{'type':'update'},'diff':'+test'}]}}),('turn/completed',{'turn':{'id':'turn-test','status':'completed'}})]:
    print(json.dumps({'method':method,'params':dict(threadId='session-test',turnId='turn-test',**params)}),flush=True)
   result={'turn':{'id':'turn-test'}}

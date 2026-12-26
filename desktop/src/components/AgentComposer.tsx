@@ -23,7 +23,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   const chats = useAgentChats();
   const chat = chats.find(chat => chat.id === chatId);
   const active = chats.find(item => item.repositoryId === repositoryId && item.running && item.automationContext?.runId===chat?.automationContext?.runId);
-  const queue=useArchitectQueue().filter(turn=>architect&&turn.input[0]===repositoryId);
+  const queue=useArchitectQueue().filter(turn=>architect&&turn.repositoryId===repositoryId);
   const architectBusy=!!architect&&architectProjectBusy(repositoryId);
   const busyElsewhere=!!active&&active.id!==chat?.id;
   const [profiles, setProfiles] = useState<AgentProfile[]>([]);
@@ -69,7 +69,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     : preferredModel;
   const model=capabilities.data?.models.some(item=>item.model===selectedModel)?selectedModel:defaultModel;
   const switchingModel=!!(architect&&chat?.messages.length&&model&&(chat.model ? model!==chat.model : architectModel?.profileId===profile?.id));
-  const switchingSession=switchingProvider||switchingModel||!!(architect&&chat?.mode&&chat.mode!==mode);
+  const switchingSession=switchingProvider||switchingModel||!!(architect&&chat?.profile.provider!=='codex'&&chat?.mode&&chat.mode!==mode);
   const effort=useSelectedEffort(profile?.subscription ? profile.id : undefined,capabilities.data?.models.find(item=>item.model===model));
   const showAccountPicker = !architect && !!profile && matchingProfiles.length > 0 && (allowCursor||!(assignedId && (!provider || provider === 'codex')));
   const input = useRef<HTMLTextAreaElement>(null);
@@ -95,7 +95,7 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     setSending(true); setError('');
     try {
       if(architect){
-        enqueueArchitectTurn([repositoryId,profile,draft.trim(),mode,chatId,[],resumeStatus?.available?target:undefined,startNew,false,profile.subscription?model:undefined,conversationName,profile.subscription?effort:undefined,undefined,undefined,initialInstruction,switchingSession&&!startNew,externalIdentity,true]);
+        await enqueueArchitectTurn([repositoryId,profile,draft.trim(),mode,chatId,[],resumeStatus?.available?target:undefined,startNew,false,profile.subscription?model:undefined,conversationName,profile.subscription?effort:undefined,undefined,undefined,initialInstruction,switchingSession&&!startNew,externalIdentity,true]);
         drafts.delete(draftKey);setDraft('');return;
       }
       const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction, switchingSession && !startNew, externalIdentity, architect);
@@ -106,11 +106,10 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     if(!architect||!chat?.session||!profile||switchingSession||!resumeStatus?.available||architectBusy||active||sending)return;
     setSending(true);setError('');
     try{
-      const id=await sendAgentMessage(repositoryId,chat.profile,
+      await enqueueArchitectTurn([repositoryId,chat.profile,
         'Continue the interrupted Architect turn in this session. Check the previous instructions and completed work before acting. Avoid repeating completed effects.',
         chat.mode||mode,chat.id,[],chat.session,false,false,chat.model,conversationName,chat.reasoningEffort,
-        undefined,chat.architectTurn?.runId,chat.initialInstruction,false,!!chat.externalAutomation,true);
-      onSelect(`app:${id}`);
+        undefined,undefined,chat.initialInstruction,false,!!chat.externalAutomation,true],true);
     }catch(error){setError(String(error));}finally{setSending(false);}
   }
   const activeProvider = profile?.provider || provider;
@@ -130,9 +129,9 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     <ConversationInput inputRef={input} aria-label="Message agent" placeholder={needsNew ? 'Start a new chat with this conversation as context…' : continuing ? 'Continue this conversation…' : 'Ask the agent about this project…'} value={draft} onChange={event => { setDraft(event.target.value); drafts.set(draftKey,event.target.value); }} onSend={()=>void send()} />
     {architect&&active&&<button type="button" disabled={!profile||!draft.trim()||sending||checkingResume} onClick={()=>void send(needsNew)}>Queue message</button>}
     {architect&&<small role="status">Interactive and automated turns use separate native sessions with shared project context.{architectBusy?' Architect is working. Messages will queue.':''}</small>}
-    {queue.length>0&&<details className="architect-queue"><summary>{queue.length} queued {queue.length===1?"message":"messages"}</summary>{queue.map(turn=><div key={turn.id}><small>{turn.state==='blocked'?turn.error:turn.state==='dispatching'?'Dispatching':'Queued'} · {turn.input[2].slice(0,100)}</small>{turn.state==='blocked'&&<button type="button" onClick={()=>{try{retryArchitectTurn(turn.id);}catch(error){setError(String(error));}}}>Retry queued message</button>}<button type="button" disabled={turn.state==='dispatching'} onClick={()=>{try{removeArchitectTurn(turn.id);}catch(error){setError(String(error));}}}>Remove</button></div>)}</details>}
+    {queue.length>0&&<details className="architect-queue"><summary>{queue.length} queued {queue.length===1?"turn":"turns"}</summary>{queue.map(turn=><div key={turn.id}><small>{turn.state==='blocked'?turn.error:turn.state==='dispatching'?'Dispatching':'Queued'} · {turn.origin==='interactive'?turn.input[2].slice(0,100):turn.origin==='maintenance'?'Architecture maintenance':'Architecture repair'} · {turn.origin==='interactive'?turn.input[1].label:turn.input.account?.label||turn.input.account?.provider||'Assigned account'}</small>{turn.state==='blocked'&&<button type="button" onClick={()=>void retryArchitectTurn(turn.id).catch(error=>setError(String(error)))}>Retry</button>}<button type="button" disabled={turn.state==='dispatching'} onClick={()=>void removeArchitectTurn(turn.id).catch(error=>setError(String(error)))}>Remove</button></div>)}</details>}
     {!architect && assignedId && (!assignedProfile || assignedProfile.disconnected) && (!provider || provider==='codex') && <small role="alert">The assigned ChatGPT identity is disconnected. Reconnect it in Identities or assign another account.</small>}
-    {switchingSession && <small role="status">The selected agent will receive the conversation history. It won’t have access to the previous model’s internal reasoning.</small>}
+    {switchingSession && <small role="status">The selected agent will receive recent conversation history and project context. It won’t have access to the previous model’s internal reasoning.</small>}
     {continuing && profile && !switchingSession && <small role="status">{!resumeStatus ? 'Checking whether this conversation can continue…' : resumeStatus.available ? 'Continuing the existing conversation.' : `New chat required: ${resumeStatus.reason}`}</small>}
     {needsNew && <small>{contextReady ? '“Start new chat” copies the loaded messages. The original conversation is kept.' : 'Stored messages could not be loaded. “Start new chat” sends only the new prompt and keeps the original conversation.'}</small>}
     {architect&&chat?.architectTurn?.state==='interrupted'&&resumeStatus?.available&&!switchingSession&&<button type="button" disabled={architectBusy||!!active||sending} onClick={()=>void resumeArchitect()}>Resume interrupted turn</button>}

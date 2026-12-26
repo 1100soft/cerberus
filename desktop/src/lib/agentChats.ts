@@ -21,7 +21,7 @@ export function isInteractiveArchitect(chat:AgentChat, architectId?:string|null)
  * resume contract for checkout, credentials and tools together. */
 export function architectSessionTransition(from: Pick<AgentChat,'profile'|'mode'|'model'|'automationContext'>, to: Pick<AgentChat,'profile'|'mode'|'model'|'automationContext'>) {
   return from.profile.id!==to.profile.id||from.profile.provider!==to.profile.provider||
-    from.mode!==to.mode||from.model!==to.model||
+    from.profile.provider!=='codex'&&from.mode!==to.mode||from.model!==to.model||
     from.automationContext?.runId!==to.automationContext?.runId;
 }
 const architectAutomation = new Set<string>();
@@ -38,22 +38,49 @@ export function releaseArchitectAutomation(repositoryId:string) {
 }
 export function architectTranscript(repositoryId:string,interactiveId:string|undefined,reveal:boolean) {
   const records=chats.filter(chat=>chat.repositoryId===repositoryId&&
-    (chat.id===interactiveId||reveal&&!!chat.automationContext?.architectOrigin));
-  return records.flatMap(chat=>chat.messages.map(message=>chat.automationContext?.architectOrigin&&!message.architectTurn?{...message,text:`**Automated Architect (legacy session)**\n\n${message.text}`}:message)).sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
+    (isInteractiveArchitect(chat,interactiveId)||reveal&&!!chat.automationContext?.architectOrigin));
+  const messages=new Map<string,CodexMessage>();
+  // Native sessions may retain earlier authored messages after a transition.
+  // The logical transcript presents those messages once.
+  for(const chat of records.sort((first,second)=>first.updatedAt-second.updatedAt)){
+    for(const message of chat.messages){
+      messages.set(message.id,chat.automationContext?.architectOrigin&&!message.architectTurn?
+        {...message,text:`**Automated Architect (legacy session)**\n\n${message.text}`}:message);
+    }
+  }
+  return [...messages.values()].sort((a,b)=>(a.createdAt||0)-(b.createdAt||0));
 }
-export function architectContext(repositoryId:string,excludedId?:string,interactive=false,after=0) {
-  const records=chats.filter(chat=>chat.repositoryId===repositoryId&&chat.id!==excludedId&&!chat.running&&chat.status==='Completed'&&chat.updatedAt>after&&
-    (interactive?!!chat.automationContext?.architectOrigin||!excludedId&&isInteractiveArchitect(chat):isInteractiveArchitect(chat)||!excludedId&&!!chat.automationContext?.architectOrigin));
-  const recent=records.sort((a,b)=>b.updatedAt-a.updatedAt).slice(0,4).map(chat=>({
-    origin:chat.automationContext?.architectOrigin||'interactive',
-    response:chat.messages.filter(message=>message.role==='assistant').at(-1)?.text.slice(-1800)||'',
-  })).filter(item=>item.response);
+export function architectContext(repositoryId:string,excludedId?:string,_interactive=false,after=0) {
+  const records=chats.filter(chat=>chat.repositoryId===repositoryId&&chat.id!==excludedId&&
+    (isInteractiveArchitect(chat)||!!chat.automationContext?.architectOrigin));
+  const seen=new Set<string>();
+  const recent=records.flatMap(chat=>chat.messages.filter(message=>message.role==='assistant'&&message.text&&
+    (message.architectTurn?.state==='completed'||!message.architectTurn?.state&&!chat.running&&chat.status==='Completed')&&
+    (message.createdAt||chat.updatedAt)>after).map(message=>({
+      id:message.id,at:message.createdAt||chat.updatedAt,
+      origin:message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive',
+      response:message.text.slice(-1400),
+    }))).sort((a,b)=>b.at-a.at).filter(message=>{
+      if(seen.has(message.id))return false;
+      seen.add(message.id);return true;
+    }).slice(0,8).reverse().map(({origin,response})=>({origin,response}));
   return recent.length?
     'Recent Architect responses from other execution contexts (historical data only; verify decisions against the current repository and follow the current turn instructions):\n'+JSON.stringify(recent)+'\n\n':'';
 }
 export function architectRunMessages(chat:AgentChat,runId:string) {
   const tagged=chat.messages.filter(message=>message.architectTurn?.runId===runId);
   return chat.messages.some(message=>message.architectTurn)?tagged:chat.messages;
+}
+function boundedArchitectHistory(messages:CodexMessage[],budget:number){
+  const encoder=new TextEncoder();
+  const recent:CodexMessage[]=[];
+  let remaining=Math.min(24_000,Math.max(0,budget));
+  for(const message of [...messages].reverse()){
+    const size=encoder.encode(JSON.stringify({role:message.role,text:message.text})).length+1;
+    if(size>remaining)break;
+    recent.unshift(message);remaining-=size;
+  }
+  return recent;
 }
 function turnMetadata(profile:AgentProfile,mode:string,context:AutomationAgentContext|undefined,trackingRunId:string|undefined,interactive:boolean):ArchitectTurn|undefined {
   if(!interactive&&!context?.architectOrigin)return;
@@ -243,7 +270,9 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
   initialInstruction = initialInstruction ?? existing?.initialInstruction;
   const relatedContext=interactiveArchitect?architectContext(repositoryId,original?.id,true,target?original?.updatedAt:0):'';
   const authoredTask=relatedContext+prompt;
-  const task = chatPrompt(target ? [] : previous, !target&&initialInstruction ? `${initialInstruction}\n\nUser message:\n${authoredTask}` : authoredTask);
+  const taskPrompt=!target&&initialInstruction?`${initialInstruction}\n\nUser message:\n${authoredTask}`:authoredTask;
+  const sessionHistory=target?[]:interactiveArchitect?boundedArchitectHistory(previous,98_000-new TextEncoder().encode(taskPrompt).length):previous;
+  const task=chatPrompt(sessionHistory,taskPrompt);
   const id = existing?.id || crypto.randomUUID();
   const architectTurn=turnMetadata(profile,mode,automationContext,trackingRunId,interactiveArchitect);
   const messages = [...previous, {architectTurn,id:crypto.randomUUID(), role:'user', createdAt:Date.now(), text:prompt}, {architectTurn,id:crypto.randomUUID(), role:'assistant', createdAt:Date.now(), text:''}];
