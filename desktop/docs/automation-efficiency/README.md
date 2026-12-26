@@ -1,0 +1,80 @@
+# Automation efficiency implementation programme
+
+Accepted direction, 2026-12-26. These briefs are implementation assignments for
+Cerberus agents. They describe proposed changes, not completed functionality.
+
+## Objective
+
+Make a successful ordinary commit require one model invocation whenever possible.
+Keep substantive review, correction, and project architectural judgment. Move
+repeatable Git, routing, recovery, and reporting decisions to existing application
+owners. Preserve project and app automation configurability.
+
+The audit of retained logs for December 12–25 found 84 Review runs (3 errors),
+71 Architect (18), 32 Architect review (4), 26 Publish (4), 26 Integrate (3),
+18 Revise (2), 44 Correct failed automation (5), 81 Autosave (5), and 67 Commit
+reminder (0). Deleted logs are excluded. These are run counts, not billed usage.
+Review, Publish, Integrate and Revise prompts total about 63,000 characters.
+
+## Assignments and sequence
+
+| Batch | Assignment | Suggested model and effort | Dependencies |
+|---|---|---|---|
+| [1](01-delivery.md) | Native delivery | GPT-6.2 Sol, Medium | None |
+| [2](02-architect.md) | Shared Architect and selective maintenance | GPT-6.2 Sol, Medium | Batch 1 delivery contract |
+| [3](03-recovery.md) | Failure classification, recovery and correction | GPT-6.2 Sol, Medium | Batch 1 result contract |
+| [4](04-contracts.md) | Compact prompts, outputs and operational reporting | GPT-6 Luna, Extra High | Batches 1–3 |
+| [5](05-email.md) | Email routing, idempotency and cost | GPT-6.2 Sol, Medium for native security and replay; GPT-6 Luna, Extra High for prompt/UI work | Batch 3 recovery contract; Batch 4 output conventions |
+
+Independent discovery and fixture work can proceed in parallel. Batches 1 and 2
+share the delivery routing boundary; batches 1–3 touch execution and recovery.
+Land the delivery contract first, then rebase the others and integrate separately.
+Avoid simultaneous edits to the scheduler, definition schema, or live config.
+Batch 5 mailbox-local work can start early. Grok 4.7 is a candidate for independent
+design review and prompt critique; validate actual coding/tool reliability on a
+small fixture before assigning it a stateful Git or security implementation.
+Model choices assume the user's stated capability ordering and available accounts.
+Do not pin speculative model IDs or infer entitlement from a model catalog.
+
+## Common assignment instructions
+
+Read desktop/AGENTS.md and desktop/docs/{architecture,stability,modularization,
+automation-topology,automation-topology-handoff,agent-operations,saved-prompts,
+automation-config,handoffs}.md (paths relative to repository root). Also read
+the relevant feature docs and existing prompt templates.
+
+- Work on isolated branches/worktrees from the assigned base. Do not alter the
+  user's checkout or live workflow configuration during implementation.
+- Identify existing owners and all callers, then migrate shared behavior in
+  the same batch. Keep the scheduler facade, definition store, CLI/file
+  interfaces, editor and graph consistent. Do not create a second workflow engine.
+- Use explicit, versioned contracts and preserve legacy definitions and pending
+  runs. Flag contract changes and migration behavior to the coordinator before
+  implementing them. Preserve manual runs, multi-project scopes, future projects,
+  priority ties, handoff flags/conditions, retention, and per-account permissions.
+- Test using local disposable repositories, bare remotes, fake providers and
+  mailbox fixtures. No live pushes, emails, paid model invocations, or modifications
+  to production workflows as validation. Never disable an automation on failure.
+- Record the changed owners, actual checks run and results, remaining risks,
+  migration notes and commit SHA in the implementation handoff. Each batch must
+  build independently before integration. Follow repository formatting and
+  validation rules (including Rust fmt/check/test for Rust changes, npm run build,
+  relevant scripts in desktop/scripts, WebKit checks for affected interaction UI).
+- Commit coherent batch changes; coordinate integration with the coordinator.
+
+## Release and evaluation
+
+Use versioned examples and the existing workflow validate/apply mechanism.
+Coordinator reviews migration diffs, preserves user customizations and enabled
+states, and stages changes via revision-aware definition transactions. Running
+work retains its original snapshots; drain or explicitly resolve incompatible
+pending work before switching a chain. Rollback must restore previous definitions
+without replaying completed delivery or mail operations. Audit live definitions
+again at rollout; prompt templates and local-storage projections can be older.
+
+Measure provider invocations per approved commit, architect runs with no edits,
+duplicate review/delivery, resumptions vs fresh retries, failures by category,
+prompt/response bytes, available provider usage, and wall time. Compare equivalent
+workload windows; do not count log size as billable tokens. Acceptance includes
+one model call on the safe ordinary path, zero model calls for mechanically
+recoverable failures, no loss of authorized work, and no duplicate side effects.
