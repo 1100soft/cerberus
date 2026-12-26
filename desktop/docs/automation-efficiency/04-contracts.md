@@ -7,6 +7,11 @@ to the responsible implementation agent.
 ## Owners and deliverables
 
 Read the minimal Review verdict from Batch 2a. Do not redefine that schema.
+Prioritize the actual verdict omission reported in the Batch 2b coordinator
+acceptance: several approved live Review handoffs had the rubric in the prompt
+but lacked reviewVerdict. Make this field prominent and compact in the approval
+contract, preserve the conservative fallback, and measure completeness separately
+from architecture decisions. Verify exact handoff writing and receipt provenance.
 Read desktop/docs/automation-prompts (including release and CI contracts),
 handoffs.md, automation-config.md, and the implementation handoffs from batches
 1–3. Trace automationOutput.ts, automationDefinition.ts, automationTypes.ts,

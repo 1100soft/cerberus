@@ -139,3 +139,46 @@ is supplied as data under the current turn's instructions. Automatic prompts
 contain ephemeral execution instructions and are retained in their logs instead
 of being copied into unrelated execution contexts. The delivery fixture now
 asserts that queued maintenance receives the interactive decision.
+
+## Coordinator acceptance and live integration
+
+Accepted bb9259e with the authored-context bridge follow-up at 9f2b40a.
+The coordinator accepts one logical Architect per project with a shared
+durable turn queue and transcript. The existing provider/account choices
+for interactive and automatic execution remain explicit and independent.
+The actual checkout capability test refuses cross-checkout Codex resume,
+so native sessions remain separate wherever the provider cannot establish
+safe context/permission transitions. This preserves the chosen automated
+provider and avoids granting interactive turns automation authority.
+Batch 3 remains the single retry owner; its automatic retry path reserves
+the same project Architect lease and waits for queued/active turns.
+
+Independent checks on the follow-up passed conversation recovery,
+conversation formatting and display, the expanded native delivery dispatch
+fixture (including the authored interactive context assertion), and production
+build. On the integrated checkout, all seven targeted native architecture
+tests passed, including native checkout refusal and durable coordinator
+storage. The Architect WebKit fixture passed after an initial intermittent
+session-options bounds failure. Full native-suite results are from the
+implementation agent's handoff. No paid inference was required for these checks.
+
+Fast-forwarded wip from 806df17 to 9f2b40a. The running Tauri dev session
+rebuilt, and read-only inspection of the live native conversation store
+confirmed a schema-2 coordinator with three migrated bindings and zero
+queued turns. Existing settings and workflow definitions were preserved.
+No manual production action was invoked.
+
+## Live efficiency observation for Batch 4
+
+Retained logs in the preceding 24 hours included two completed native
+Publish and two completed native Integrate runs. The only logged
+schema-1 architecture verdict was needed (Batch 2a's own architectural
+change). Several subsequent Review approvals had the live selective rubric
+in their prompt, but their retained handoffs omitted reviewVerdict entirely.
+The conservative legacy fallback therefore kept Architect in the chain.
+For example, the ordinary documentation checkpoint e495671c and correction
+approvals 3e001f1e and 806df171 all omitted the verdict from the persisted
+approval. This is an actual prompt/response completeness issue, not a
+failure of the selective bypass fixture. Batch 4 must prioritize a compact,
+explicit approval/verdict contract and measure missing verdicts on real
+work; preserve the conservative fallback for historical/ambiguous approvals.
