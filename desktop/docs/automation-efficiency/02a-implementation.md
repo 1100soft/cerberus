@@ -74,3 +74,36 @@ then measure real approvals. No skip quota is prescribed.
   pre-existing formatting differences, including untouched agent modules.
   No unrelated formatting sweep was applied.
 - All eight historical fixture commit references resolve locally.
+
+## Coordinator acceptance and live activation
+
+Grok's review accepted selective routing and identified a potential legacy
+staging equality mismatch. The coordinator normalized only absent versus
+false skipMaintenance on retry, preserving exact underlying approval
+evidence; the native staging test now simulates an interrupted pre-Batch-2a
+producer and passed. The ordinary Review prompt also clarifies that
+originalCheckpoint is correction-only metadata, so an ordinary approval
+is not accidentally disqualified by redundant checkpoint fields.
+
+No pending/claimed delivery or staged architecture handoffs were found in
+the configured project repositories during rollout. Batch 1 had not yet
+executed live native delivery: the observed Cerberus Review was for the
+already integrated local implementation branch, with no authorized remote
+destination, and a separate local-only approval stopped at the architecture
+path. No artificial publication authorization was supplied.
+
+The live revision-aware workflow request
+batch2a-selective-architecture-a31df788-1b70-45dd-ace1-2f9115ae299f
+was acknowledged successfully. Review, Architect and Architect review retain
+their customized prompts, accounts, scopes and enabled states, augmented by
+the new verdict and maintenance guidance. Native Publish and Integrate remain
+active. No native merge policy or per-project routine documentation policy
+was added. The historical rubric examples remain manually labeled and should
+be supplemented by observation of actual Review verdicts.
+
+Coordinator independently reran configuration, run relationships, expanded
+delivery dispatch, and the exact legacy staging regression tests, all passed.
+The saved-prompts Copilot assertion change was made during Batch 1's
+integration and is included as that validation correction, not a new account
+routing change. The mechanical review skip is deliberately limited to the
+explicit parent policy and final-newline-only modifications.

@@ -54,6 +54,9 @@ for Batch 2a. See the [coordinator review and integration gate](01-delivery-revi
 Batch 1 is now integrated into wip and native Publish/Integrate are active,
 with agent fallback on divergence. Observe real runs during subsequent development.
 See rollout notes for validation results, including the intermittent saved-prompts fixture failure followed by a complete pass.
+Batch 2a selective maintenance is now active, see the [implementation and
+coordinator acceptance](02a-implementation.md). Continue with Batch 3 while
+sampling real Review verdicts, architecture bypasses and native delivery receipts.
 
 ## Common assignment instructions
 

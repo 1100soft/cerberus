@@ -164,4 +164,8 @@ the standalone CERBERUS_DISPOSITION: BLOCKED label; emit no approval. Keep the n
 unchanged. Cerberus can bypass architecture maintenance for eligible ordinary
 fast-forward publication when the verdict says none. Needed, uncertain and
 legacy approvals retain maintenance. Existing release and correction routes
-remain subject to their original approval requirements.
+remain subject to their original approval requirements. In an ordinary
+publication with no revision, CI or release contract, omit originalCheckpoint
+and other correction-only fields; use reviewedSha and upstreamSha for the
+actual implementation and destination checkpoints. Never omit real correction
+provenance to make a change eligible for bypass.

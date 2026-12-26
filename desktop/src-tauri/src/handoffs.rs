@@ -314,8 +314,18 @@ pub fn stage_architecture_approval(repository: &Path, name: &str, id: &str, revi
     }
     let payload = serde_json::to_string(&approval).map_err(|error| error.to_string())?;
     if delivery_emitted(repository, "architecture-reviewed", id)? {
-        let retained = retained_delivery_payload(repository, "architecture-reviewed", id)?;
-        if retained != serde_json::to_value(&approval).map_err(|error| error.to_string())? {
+        let mut retained = retained_delivery_payload(repository, "architecture-reviewed", id)?;
+        let mut proposed = serde_json::to_value(&approval).map_err(|error| error.to_string())?;
+        // Older staged approvals omitted the conservative maintenance decision.
+        // Normalize only that additive false field, keeping approval evidence exact.
+        for payload in [&mut retained, &mut proposed] {
+            if payload["skipMaintenance"] == false {
+                if let Some(object) = payload.as_object_mut() {
+                    object.remove("skipMaintenance");
+                }
+            }
+        }
+        if retained != proposed {
             return Err("The retained staged approval differs from the outgoing approval.".into());
         }
     } else if !publish_delivery_once(repository, "architecture-reviewed", id, &payload)? {
@@ -923,6 +933,18 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
             "sourceBranch": "wip"
         });
         write_payload(repo, "publish", "staged", &source.to_string()).unwrap();
+        // Simulate a pre-selective-routing crash after staging but before
+        // deleting the original outgoing approval.
+        let mut legacy = source.clone();
+        legacy["reviewRun"] = serde_json::json!("staged");
+        let legacy_staged = serde_json::json!({
+            "reviewedSha": reviewed,
+            "remoteName": "origin",
+            "upstreamRef": "refs/heads/wip",
+            "delivery": {"route":"publish", "approval":legacy}
+        });
+        write_payload(repo, "architecture-reviewed", "staged", &legacy_staged.to_string()).unwrap();
+        assert!(publish(repo, "architecture-reviewed", "staged").unwrap());
         assert!(stage_architecture_approval(repo, "publish", "staged", &reviewed).unwrap());
         assert!(stage_architecture_approval(repo, "publish", "staged", &reviewed).unwrap());
         assert!(!has_pending(repo, "publish").unwrap());
