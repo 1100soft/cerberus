@@ -118,3 +118,106 @@ rerun. Azure and ambiguous infrastructure failures retain the existing
 action path. No live usage/reset timing or billing measurements were made.
 Use retained run metadata to evaluate actual automatic recovery,
 diagnosis counts and unchanged enabled states during rollout.
+
+## Coordinator provider-recovery follow-up
+
+Follow-up implementation commit `e3830e32418518f709470d2b3b6c0e221e05bada`
+on the same isolated branch, based on `4f1057d`.
+
+### Provider and execution contracts
+
+The native `operation_failure.rs` owner defines version-1 envelopes carrying
+category, diagnostic, effect phase, optional retry-after, exact provider
+session and cancellation evidence. The native agent, external conversation
+and Cerberus agent commands return that envelope on failure and the existing
+progress channels carry it where available. The frontend API decodes it into
+the existing operation error and recovery policy. Conversation checkpoints
+and individual automation logs retain the original evidence. The normal
+conversation UI still displays an ordinary diagnostic.
+
+- Copilot uses the actual pinned SDK 1.0.14 error kinds and root
+  `session.error` event fields. Credential reads distinguish missing
+  credentials from inaccessible credential storage at the keyring owner.
+  GitHub identity verification records typed failure and any HTTP retry/reset
+  hint separately from connected state. The project account resolver retains
+  the selected identity even when it is unavailable. An SDK session setup
+  error is pre-turn; a failed send is uncertain unless terminal session
+  evidence establishes an accepted turn. Terminal errors are correlated
+  with the SDK waiter so a prior or transient session event cannot authorize
+  recovery of the current turn.
+- Subscription Codex uses its app-server terminal error metadata and fixed
+  native account, transport and cancellation boundaries. Profile CLI
+  execution preserves known structured error codes and existing key
+  redaction, and distinguishes process-spawn refusal from post-launch
+  uncertainty. Cursor and Claude use native account/executable preflight,
+  explicit cancellation and JSON error-result envelopes. Claude's documented
+  budget and turn limits are recognized; a Cursor result with an unsupported
+  error code remains unknown. [Claude Agent SDK result examples](https://platform.claude.com/cookbook/claude-agent-sdk-pr-review-crew-pr-review-crew).
+- An automatic fresh execution requires explicit pre-turn evidence and an
+  immutable retained input. Accepted or uncertain turns require the original
+  compatible session and the existing resume authorization. Unknown provider
+  outcomes do not become fresh edit or mail replays, and provider failures
+  do not invoke prompt correction automatically. A canceled turn remains
+  stopped. The existing account-scoped backoff uses a supplied retry-after
+  or reset as a lower bound. No timing is inferred from provider prose.
+
+### Durable retry attempts
+
+The native log owner now reserves retries with an OS file lock and an atomic
+version-1 receipt carrying the original immutable input, definition revision,
+attempt and predetermined successor run ID. All manual and automatic retry
+entry points use the scheduler's reservation operation, replacing the old
+one-time interruption claim for new attempts. The legacy claim remains
+readable for older interrupted runs.
+
+The initial successor checkpoint contains the saved execution snapshot.
+The native log writer verifies its reservation and durably records the
+successor before effects may start. The scheduler checkpoints the dispatch
+boundary before mailbox acknowledgement or execution. On process loss,
+the OS releases the lock. An unstarted and uncheckpointed attempt can be
+reclaimed using its exact reservation; a durable successor is reconciled
+instead of redispatched, including the case where the successor write
+succeeded but the receipt update did not. Recovery checks successor leases
+during startup so another process cannot finalize an active reserved run.
+The successor can retain a new failure and later become the parent of its
+own spaced retry. A changed definition cannot silently take over an
+automatic unstarted reservation. A prepared checkpoint can defer safely;
+an uncertain dispatch without a verified session remains actionable.
+
+### Follow-up verification
+
+- Production build and TypeScript checks passed. The final Node run passed
+  conversation recovery, automation recovery, maintenance, configuration and
+  CI access fixtures. The provider fixtures exercise returned failure objects
+  and progress events for Copilot, Cursor, Claude and Codex, including
+  authentication, pre-turn versus accepted phase, supplied retry timing,
+  unknown text and exact session matching.
+- The full Rust suite passed 292 library tests (6 ignored) and 4 integration
+  tests, including the new native reservation tests, keyring and SDK
+  classifications, CLI error result parsing and profile error envelopes.
+  The final Codex transport adjustment passed cargo check and both focused
+  subscription tests. An initial reservation fixture exhibited lock
+  contention during concurrent subprocess tests; explicit unlock on
+  guard drop fixed the lifecycle and the final complete suite passed.
+  Repository-wide pre-existing cargo fmt differences remain.
+- Final WebKit checks passed for automation actions, saved prompts,
+  CI automation and handoffs. Expanded actions cover an unavailable
+  assigned Copilot account with another account present, recovery of the
+  original account, provider reset timing, accepted-turn exact session,
+  restart mid-turn, stale handoff, uncertain IMAP with no automatic mutation,
+  and rejection of a correction when its configuration revision changes.
+  The legacy saved-prompts login fixture now supplies typed pre-turn
+  refusal evidence rather than arbitrary diagnostic text.
+- Native delivery dispatch passed with 13 native and 25 mocked model
+  invocations across the existing ordinary, staged, fallback, recovery and
+  release scenarios. The native delivery recovery still needs no extra
+  diagnosis model. No live rerun, push, mail operation or paid inference was
+  made during verification.
+- git diff --check passed. Temporary fixture server and dependency link
+  were removed. The user's checkout and live definitions remain untouched.
+
+Reliable classification is limited by the installed provider protocols.
+Unrecognized CLI/SDK codes and diagnostic prose remain unknown; a missing
+or mismatched continuation session cannot authorize a fresh replay. Full
+mailbox effect receipts remain the Batch 5 boundary. Coordinator review
+and integration of this follow-up into wip remain the next programme step.
