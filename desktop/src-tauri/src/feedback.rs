@@ -1284,6 +1284,37 @@ mod wire_tests {
         server.join().unwrap();
     }
     #[test]
+    fn uncertain_move_reconciles_keyword_and_fresh_destination_uid() {
+        let steps=vec![
+            ("SELECT",SELECT.into()),
+            ("UID STORE 2 +FLAGS.SILENT",String::new()),
+            ("SELECT",SELECT.into()),
+            ("UID SEARCH","* SEARCH\r\n".into()),
+            ("SELECT",SELECT.into()),
+            ("UID SEARCH","* SEARCH 9\r\n".into()),
+            ("SELECT",SELECT.into()),
+            ("UID FETCH",fetched(true,HEADER).replacen("UID 2","UID 9",1)),
+            ("SELECT",SELECT.into()),
+            ("UID STORE",String::new()),
+        ];
+        let (root,port,server)=fixture(steps);
+        let c=config_for(root.path(),port);
+        let source=reference();
+        let request=Request { scope:"project".into(),action:"move".into(),operation_id:"move-once".into(),..Default::default() };
+        let mut session=connect(&c,"fixture-secret").unwrap();
+        select(&mut session,&source.folder,Some(source.validity)).unwrap();
+        let mut effect=Effect::open(root.path(),&c,&request,&source,"Processed").unwrap().unwrap();
+        effect.begin_move(&mut session,&source,true).unwrap();
+        let mut retry=Effect::open(root.path(),&c,&request,&source,"Processed").unwrap().unwrap();
+        let result=retry.replay(&mut session,"Processed").unwrap().unwrap();
+        assert_eq!(result["reference"]["uid"],9);
+        assert_eq!(result["reference"]["folder"],"Processed");
+        let mut done=Effect::open(root.path(),&c,&request,&source,"Processed").unwrap().unwrap();
+        assert_eq!(done.replay(&mut session,"Processed").unwrap().unwrap(),result);
+        session.logout().unwrap();
+        server.join().unwrap();
+    }
+    #[test]
     fn folder_subscription_sync_adds_only_missing_selectable_folders() {
         let (root, port, server) = fixture(vec![
             ("LSUB", "* LSUB () \"/\" \"INBOX\"\r\n".into()),
@@ -1957,7 +1988,7 @@ mod wire_tests {
                 fetched(true, &format!("X-Cerberus-Event: {event}\r\n\r\n")),
             ),
         ];
-        steps.extend([("SELECT",SELECT.into()),("UID SEARCH","* SEARCH 2\r\n".into()),("BODY.PEEK[HEADER]",fetched(true,"X-Cerberus-Watermark: 7:2\r\n\r\n")),("SELECT",SELECT.into()),("SELECT",SELECT.replace("UIDNEXT 3","UIDNEXT 5")),("UID 3:4 UNDELETED","* SEARCH 2 3 4\r\n".into()),("UID FETCH 3,4",format!("{}{}",fetched(true,HEADER).replacen("UID 2","UID 3",1),fetched(true,"Message-ID: <moved-old@example.org>\r\nDate: Mon, 01 Jan 2020 00:00:00 +0000\r\n\r\n").replacen("UID 2","UID 4",1)))]);
+        steps.extend([("SELECT",SELECT.into()),("UID SEARCH","* SEARCH 2\r\n".into()),("BODY.PEEK[HEADER]",fetched(true,"X-Cerberus-Watermark: 7:2\r\n\r\n")),("SELECT",SELECT.into()),("SELECT",SELECT.replace("UIDNEXT 3","UIDNEXT 5")),("UID 3:4 UNDELETED","* SEARCH 2 3 4\r\n".into()),("UID FETCH 3,4",format!("{}{}",fetched(true,HEADER).replacen("UID 2","UID 3",1),fetched(true,"Message-ID: <feedback@example.org>\r\nDate: Mon, 01 Jan 2020 00:00:00 +0000\r\n\r\n").replacen("UID 2","UID 4",1)))]);
         let (root, port, server) = fixture(steps);
         let c = config_for(root.path(), port);
         let mut s = connect(&c, "fixture-secret").unwrap();
@@ -1975,7 +2006,7 @@ mod wire_tests {
         let events: Vec<MailRef> = serde_json::from_value(result).unwrap();
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].uid, 4);
-        assert_eq!(events[0].message_id, "<moved-old@example.org>");
+        assert_eq!(events[0].message_id, "<feedback@example.org>");
         s.logout().unwrap();
         assert!(server.join().unwrap().is_empty());
     }

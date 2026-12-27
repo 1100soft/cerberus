@@ -116,3 +116,10 @@ Batch 4 compact Review contracts and reporting are now active at 6c08260.
 See [implementation and rollout](04-implementation.md) for measured configured
 prompt sizes and validation. Continue with Batch 5 and monitor the actual
 Review verdict completeness and invocation counts.
+
+Batch 5 implementation is available on the isolated
+`automation/batch-5-email` branch at `668cce4`. See the
+[implementation and integration handoff](05-implementation.md) for the
+configured route inventory, schema version 5, local validation and pending
+provider/UI acceptance. Live workflow migration remains pending coordinator
+review.

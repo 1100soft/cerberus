@@ -77,6 +77,17 @@
     "emailRole": "security"
   },
   {
+    "key": "expense",
+    "title": "Email expense",
+    "provider": "codex",
+    "model": null,
+    "reasoningEffort": "medium",
+    "trigger": "feedback",
+    "folder": "Expense",
+    "requiresMailbox": true,
+    "emailRole": "expense"
+  },
+  {
     "key": "escalation",
     "title": "Email human review",
     "provider": "copilot",
