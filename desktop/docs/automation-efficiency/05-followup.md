@@ -1,5 +1,7 @@
 # Batch 5 coordinator follow-up
 
+Implementation commit: `c99a259` on `automation/batch-5-email`.
+
 This follow-up addresses the coordinator's
 `05-email-review.md` against the isolated Batch 5 branch. The main checkout,
 live definitions, configured mailboxes and accounting system were left in
