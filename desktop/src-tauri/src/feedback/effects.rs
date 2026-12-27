@@ -69,6 +69,67 @@ impl Effect {
         }))
     }
 
+    pub(super) fn verify_result(
+        root: &Path,
+        project: &str,
+        operation: &str,
+        action: &str,
+    ) -> Result<bool, String> {
+        if !valid_id(project) || !valid_id(operation) {
+            return Err("Invalid email effect scope".into());
+        }
+        let path = root
+            .join("email-operations")
+            .join(project)
+            .join(format!("{operation}.json"));
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+            Err(error) => return Err(error.to_string()),
+        };
+        let record: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid email effect receipt")?;
+        let confirmed = record["scope"]["action"] == action
+            && if action == "move" {
+                record["verifiedMove"] == true
+                    && record["result"]["moved"] == true
+                    && serde_json::from_value::<MailRef>(record["result"]["reference"].clone())
+                        .is_ok_and(|reference| reference.uid > 0 && reference.validity > 0)
+            } else {
+                record["result"]["saved"] == action
+            };
+        if !confirmed {
+            return Err(format!("Email {action} has an uncertain outcome. Inspect its receipt before reporting completion."));
+        }
+        Ok(true)
+    }
+
+    pub(super) fn saved_route(
+        root: &Path,
+        project: &str,
+        operation: &str,
+    ) -> Result<Option<(String, String)>, String> {
+        if !valid_id(project) || !valid_id(operation) {
+            return Err("Invalid move receipt scope".into());
+        }
+        let path = root
+            .join("email-operations")
+            .join(project)
+            .join(format!("{operation}.json"));
+        let bytes = match fs::read(path) {
+            Ok(bytes) => bytes,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+            Err(error) => return Err(error.to_string()),
+        };
+        let value: Value =
+            serde_json::from_slice(&bytes).map_err(|_| "Invalid saved route receipt")?;
+        let destination = value["scope"]["destination"]
+            .as_str()
+            .ok_or("Missing saved route destination")?;
+        let state = value["scope"]["expectedState"].as_str().unwrap_or_default();
+        Ok(Some((destination.into(), state.into())))
+    }
+
     fn persist(&self) -> Result<(), String> {
         use std::io::Write;
         let mut temp = tempfile::NamedTempFile::new_in(self.path.parent().unwrap())
@@ -134,8 +195,27 @@ impl Effect {
             uid: *ids.iter().next().unwrap(),
             message_id: source.message_id.clone(),
         };
-        message_header(s, &reference)?;
+        verify_destination(s, &reference, source)?;
         Ok(Some(reference))
+    }
+    pub(super) fn complete_move(
+        &mut self,
+        s: &mut Session,
+        response: &[u8],
+        source: &MailRef,
+        destination: &str,
+    ) -> Result<Value, String> {
+        let reference = if let Some(reference) = moved_reference(response, source, destination) {
+            verify_destination(s, &reference, source).map_err(|e|format!("UID MOVE destination is uncertain: {e}. Inspect the mailbox; the move will not be repeated."))?;
+            Some(reference)
+        } else {
+            self.reconcile_move(s, source, destination)?
+        };
+        let reference = reference.ok_or("UID MOVE succeeded but its exact destination could not be verified. Inspect the mailbox before retrying; the move will not be repeated.")?;
+        self.record["verifiedMove"] = json!(true);
+        let result = self.finish(json!({"moved":true,"reference":reference}))?;
+        self.clear_move_marker(s, &reference);
+        Ok(result)
     }
     pub(super) fn clear_move_marker(&self, s: &mut Session, reference: &MailRef) {
         if let Some(marker) = self.record["moveMarker"].as_str() {
@@ -149,6 +229,9 @@ impl Effect {
     }
 
     pub(super) fn finish(&mut self, result: Value) -> Result<Value, String> {
+        if self.record["scope"]["action"] == "move" && self.record["verifiedMove"] != true {
+            return Err("A move requires a verified destination before completion".into());
+        }
         self.record["result"] = result.clone();
         self.persist()?;
         Ok(result)
@@ -166,17 +249,48 @@ impl Effect {
         if !self.existing {
             return Ok(None);
         }
-        if let Some(result) = self.record.get("result") {
-            return Ok(Some(result.clone()));
-        }
         let action = self.record["scope"]["action"]
             .as_str()
             .unwrap_or_default()
             .to_owned();
+        if let Some(result) = self.record.get("result") {
+            if action != "move" {
+                return Ok(Some(result.clone()));
+            }
+            let source: MailRef = serde_json::from_value(self.record["scope"]["reference"].clone())
+                .map_err(|_| "Invalid saved move reference")?;
+            if result["moved"] == true {
+                if let Ok(reference) =
+                    serde_json::from_value::<MailRef>(result["reference"].clone())
+                {
+                    if reference.folder == destination
+                        && reference.validity > 0
+                        && reference.uid > 0
+                        && reference.message_id == source.message_id
+                    {
+                        if self.record["verifiedMove"] == true {
+                            return Ok(Some(result.clone()));
+                        }
+                        if verify_destination(s, &reference, &source).is_ok() {
+                            self.record["verifiedMove"] = json!(true);
+                            let result =
+                                self.finish(json!({"moved":true,"reference":reference}))?;
+                            self.clear_move_marker(s, &reference);
+                            return Ok(Some(result));
+                        }
+                    }
+                }
+            }
+            // Previous versions could persist moved:true with no exact mapping.
+            // Remove that false completion before attempting marker reconciliation.
+            self.record.as_object_mut().unwrap().remove("result");
+            self.persist()?;
+        }
         if action == "move" {
             let source: MailRef = serde_json::from_value(self.record["scope"]["reference"].clone())
                 .map_err(|_| "Invalid saved move reference")?;
             if let Some(reference) = self.reconcile_move(s, &source, destination)? {
+                self.record["verifiedMove"] = json!(true);
                 let result = self.finish(json!({"moved":true,"reference":reference}))?;
                 self.clear_move_marker(s, &reference);
                 return Ok(Some(result));
@@ -222,6 +336,23 @@ impl Effect {
     }
 }
 
+fn verify_destination(
+    s: &mut Session,
+    reference: &MailRef,
+    source: &MailRef,
+) -> Result<(), String> {
+    if reference.uid == 0
+        || reference.validity == 0
+        || message_header(s, reference)?.reference.message_id != source.message_id
+    {
+        return Err(
+            "Move destination identity could not be verified. Inspect the mailbox before retrying."
+                .into(),
+        );
+    }
+    Ok(())
+}
+
 /// Parse an exact single-message COPYUID mapping. The IMAP client exposes
 /// untagged responses; tagged-only mappings may be unavailable.
 pub(super) fn moved_reference(
@@ -230,6 +361,7 @@ pub(super) fn moved_reference(
     destination: &str,
 ) -> Option<MailRef> {
     let response = std::str::from_utf8(response).ok()?;
+    let mut mapping: Option<MailRef> = None;
     for line in response.lines() {
         let upper = line.to_ascii_uppercase();
         let Some(start) = upper.find(" OK [COPYUID ") else {
@@ -243,16 +375,23 @@ pub(super) fn moved_reference(
             let validity = fields[0].parse().ok()?;
             let uid = fields[2].parse().ok()?;
             if validity > 0 && uid > 0 {
-                return Some(MailRef {
+                let reference = MailRef {
                     folder: destination.into(),
                     validity,
                     uid,
                     message_id: source.message_id.clone(),
-                });
+                };
+                if mapping
+                    .as_ref()
+                    .is_some_and(|old| identity(old) != identity(&reference))
+                {
+                    return None;
+                }
+                mapping = Some(reference);
             }
         }
     }
-    None
+    mapping
 }
 
 #[cfg(test)]

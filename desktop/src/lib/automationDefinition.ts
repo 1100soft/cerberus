@@ -74,12 +74,14 @@ export function requiresCompletedHandoffProducer(job:SavedPrompt,name:string){
     !!job.architectureRole&&completedProducerHandoffs.has(name);
 }
 export const emailRoles=['guard','triage','support','feedback','follow-up','admin','security','expense','review'] as const;
-export function emailRoleDefinitionError(job:Pick<SavedPrompt,'emailRole'|'kind'|'scope'|'requiresMailbox'|'inboxBatch'|'handoffName'|'emitsHandoffs'>,sets:Trigger[][]){
+export function emailRoleDefinitionError(job:Pick<SavedPrompt,'emailRole'|'kind'|'scope'|'requiresMailbox'|'inboxBatch'|'handoffName'|'emitsHandoffs'|'feedbackPath'>,sets:Trigger[][]){
   if(job.emailRole===undefined)return '';
   if(!emailRoles.includes(job.emailRole)||job.kind!=='prompt'||job.scope==='app'||!job.requiresMailbox||
       !sets.every(set=>job.emailRole==='triage'?job.handoffName==='triage'&&set.includes('handoff'):
         set.includes('feedback')||job.emailRole==='guard'&&job.inboxBatch===true&&set.includes('manual')))
     return 'Email roles require a mailbox-only agent with an email, screened triage handoff, or manual Inbox trigger.';
+  if(job.emailRole==='expense'&&(job.feedbackPath?.[0]!==mailboxFolderScope||job.feedbackPath.length<2||job.feedbackPath.at(-1)?.toUpperCase()==='INBOX'))
+    return 'Expense roles require an explicit screened queue outside Inbox.';
   if((job.emitsHandoffs||[]).some(output=>job.emailRole!=='guard'||output!=='(triage)'))
     return 'Mail roles may emit only the conditional screening handoff from the guard.';
   return '';

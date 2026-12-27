@@ -173,14 +173,14 @@ pub(super) fn poll(
                     .map(u32::to_string)
                     .collect::<Vec<_>>()
                     .join(","),
-                "(UID FLAGS BODY.PEEK[HEADER])",
+                format!("(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID {RECIPIENT_HEADER_FIELDS})])"),
             )
             .map_err(|_| "Cannot read email arrival headers")?;
         for row in rows.iter() {
             if let Some(uid) = row.uid {
-                let parsed = row.header().and_then(|raw| mailparse::parse_headers(raw).ok());
-                let message_id = parsed.as_ref().and_then(|(headers, _)| headers.get_first_value("Message-ID")).unwrap_or_default();
-                let recipients = parsed.as_ref().map(|(headers, _)| header_recipients(headers)).unwrap_or_default();
+                let parsed = mailparse::parse_headers(row.header().ok_or("Email arrival metadata unavailable")?).map_err(|_|"Invalid email arrival headers")?;
+                let message_id = parsed.0.get_first_value("Message-ID").unwrap_or_default();
+                let recipients = header_recipients(&parsed.0);
                 let reference = MailRef {
                     folder: name.into(),
                     validity,

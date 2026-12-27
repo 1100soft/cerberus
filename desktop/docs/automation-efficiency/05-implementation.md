@@ -125,3 +125,11 @@ Further fixture coverage is needed for full screened handoff-to-specialist
 restart, manual/arrival concurrency through the native bridge, role-specific
 provider interoperability and actual runtime cost. Live configuration
 migration and rollout acceptance remain the coordinator's responsibility.
+
+## Coordinator follow-up
+
+The [follow-up implementation and verification](05-followup.md) supersedes
+the earlier outstanding replay and recipient routing acceptance items.
+See the [screened Expense migration](05-expense-migration.md) for the
+reviewed activation proposal. Live configuration remains pending coordinator
+integration.

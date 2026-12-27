@@ -242,6 +242,7 @@ impl Agents {
             }
             if let (Some(repo), Some(run_id)) = (repo, tracking_run) {let env=crate::commit_provenance::environment(&root,&path,&repo.id,run_id)?;crate::commit_provenance::configure(&mut command,&env,profile.provider=="codex");}
             let mut mail_env=repo.map(|repo| crate::feedback::environment(root,&repo.id,mode=="analyze")).transpose()?.unwrap_or_default();
+            if let Some(repo)=repo { crate::feedback::bind_mail_role(root,&repo.id,tracking_run,&mut mail_env)?; }
             let _attachments = crate::feedback::attachment_workspace(&mut mail_env)?;
             mail_env.extend(issue_env);crate::commit_provenance::configure(&mut command,&mail_env,profile.provider=="codex");
             let root = root.to_path_buf();

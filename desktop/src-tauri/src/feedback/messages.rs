@@ -74,6 +74,7 @@ fn text_parts(
     }
 }
 // Generic IMAP exposes claimed message headers, not authenticated delivery metadata.
+pub(super) const RECIPIENT_HEADER_FIELDS:&str="TO CC DELIVERED-TO X-ORIGINAL-TO";
 pub(super) fn header_recipients(headers: &[mailparse::MailHeader<'_>]) -> Vec<String> {
     let mut recipients = Vec::new();
     for field in ["To", "Cc", "Delivered-To", "X-Original-To"] {
@@ -186,7 +187,7 @@ pub(super) fn list(s: &mut Session, name: &str, before: Option<u32>) -> Result<V
     }
     let set = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let fetched = s
-        .uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM REPLY-TO DATE IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)])")
+        .uid_fetch(set, format!("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM REPLY-TO DATE IN-REPLY-TO REFERENCES {RECIPIENT_HEADER_FIELDS} CONTENT-TYPE CONTENT-TRANSFER-ENCODING)])"))
         .map_err(|_| "Cannot read message headers")?;
     let mut rows = vec![];
     for item in fetched.iter() {
@@ -213,25 +214,41 @@ pub(super) fn list(s: &mut Session, name: &str, before: Option<u32>) -> Result<V
     Ok(rows)
 }
 pub(super) fn message_header(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
+    fetch_message_header(s, r, false)
+}
+pub(super) fn message_header_with_flags(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
+    fetch_message_header(s, r, true)
+}
+fn fetch_message_header(s: &mut Session, r: &MailRef, flags: bool) -> Result<Mail, String> {
     select(s, &r.folder, Some(r.validity))?;
+    let query = if flags {
+        "(UID FLAGS BODY.PEEK[HEADER])"
+    } else {
+        "(UID BODY.PEEK[HEADER])"
+    };
     let rows = s
-        .uid_fetch(r.uid.to_string(), "(UID BODY.PEEK[HEADER])")
+        .uid_fetch(r.uid.to_string(), query)
         .map_err(|_| "Cannot read message headers")?;
     let row = rows
         .iter()
         .find(|row| row.uid == Some(r.uid))
         .ok_or("This message was moved or removed; refresh the mailbox")?;
-    let mail = parse(
+    let mut mail = parse(
         row.header().ok_or("Message headers unavailable")?,
         r.clone(),
         0,
         false,
     )?;
-    if !r.message_id.is_empty() && mail.reference.message_id != r.message_id {
+    if (flags || !r.message_id.is_empty()) && mail.reference.message_id != r.message_id {
         return Err("Message identity changed; refresh the mailbox".into());
+    }
+    if flags {
+        mail.read = row.flags().contains(&imap::types::Flag::Seen);
+        mail.starred = row.flags().contains(&imap::types::Flag::Flagged);
     }
     Ok(mail)
 }
+
 pub(super) fn read(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
     select(s, &r.folder, Some(r.validity))?;
     let sizes = s
@@ -423,6 +440,150 @@ pub(super) fn read_agent_text(s: &mut Session, r: &MailRef) -> Result<Mail, Stri
         );
     }
     Ok(mail)
+}
+
+/// Resolve only ancestors named by the triggering message, in its queue,
+/// Inbox and Sent. Header names are claims; exact IDs and a shared claimed
+/// correspondent narrow context, and duplicate IDs are treated as ambiguous.
+pub(super) fn related_messages(
+    s: &mut Session,
+    c: &Config,
+    source: &MailRef,
+) -> Result<Vec<Mail>, String> {
+    let trigger = message_header(s, source)?;
+    let mut ids: Vec<String> = Vec::new();
+    for value in [trigger.in_reply_to.as_str(), trigger.references.as_str()] {
+        for id in value.split_whitespace().rev() {
+            if id.starts_with('<')
+                && id.ends_with('>')
+                && id.len() <= 255
+                && id != source.message_id
+                && !ids.iter().any(|old| old == id)
+            {
+                ids.push(id.to_owned());
+                if ids.len() == 10 {
+                    break;
+                }
+            }
+        }
+        if ids.len() == 10 {
+            break;
+        }
+    }
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let correspondent = |mail: &Mail| -> Vec<String> {
+        [mail.from.as_str(), mail.reply_to.as_str()]
+            .iter()
+            .filter_map(|value| mailparse::addrparse(value).ok())
+            .flat_map(|addresses| {
+                addresses
+                    .iter()
+                    .filter_map(|address| match address {
+                        mailparse::MailAddr::Single(address) => Some(address.addr.to_lowercase()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let contacts = correspondent(&trigger);
+    if contacts.is_empty() { return Ok(vec![]); }
+    let mut folders = vec![source.folder.as_str(), "INBOX", c.sent.as_str()];
+    folders.retain(|folder| {
+        !folder.is_empty() && *folder != c.metadata && *folder != c.notes && *folder != c.drafts
+    });
+    folders.sort_unstable();
+    folders.dedup();
+    let mut matches: HashMap<String, Vec<Mail>> = HashMap::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    for folder in folders {
+        let validity = select(s, folder, None)?;
+        // One search per folder, then one bounded header fetch for exact matches.
+        let mut query = ids
+            .iter()
+            .rev()
+            .map(|id| quote(id).map(|value| format!("HEADER Message-ID {value}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut query_expression = query.remove(0);
+        for term in query {
+            query_expression = format!("OR {term} ({query_expression})");
+        }
+        let found = s
+            .uid_search(format!("UNDELETED {query_expression}"))
+            .map_err(|_| "Cannot inspect related mail headers")?;
+        if found.len() > 30 {
+            return Err("Related header search is ambiguous; inspect the thread manually".into());
+        }
+        if found.is_empty() {
+            continue;
+        }
+        let mut uids: Vec<_> = found.into_iter().collect();
+        uids.sort_unstable();
+        let rows = s
+            .uid_fetch(
+                uids.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                "(UID BODY.PEEK[HEADER])",
+            )
+            .map_err(|_| "Cannot fetch related headers")?;
+        for row in rows.iter() {
+            let (Some(uid), Some(header)) = (row.uid, row.header()) else {
+                continue;
+            };
+            if !uids.contains(&uid) { continue; }
+            let mail = parse(
+                header,
+                MailRef {
+                    folder: folder.into(),
+                    validity,
+                    uid,
+                    message_id: String::new(),
+                },
+                0,
+                false,
+            )?;
+            let id = &mail.reference.message_id;
+            if !ids.contains(id) {
+                continue;
+            }
+            // Count every exact match, including one with a different correspondent.
+            if matches.contains_key(id) {
+                ambiguous.insert(id.clone());
+            }
+            matches.entry(id.clone()).or_default().push(mail);
+        }
+    }
+    let mut result = Vec::new();
+    for id in ids {
+        if ambiguous.contains(&id) {
+            continue;
+        }
+        if let Some(mut candidates) = matches.remove(&id) {
+            if candidates.len() == 1 {
+                let mail = candidates.pop().unwrap();
+                if !correspondent(&mail)
+                    .iter()
+                    .any(|address| contacts.contains(address))
+                    && !mail
+                        .recipients
+                        .iter()
+                        .any(|address| contacts.contains(&address.to_lowercase()))
+                {
+                    continue;
+                }
+                if result.len() < 3 {
+                    result.push(read_agent_text(s, &mail.reference)?);
+                } else {
+                    result.push(mail);
+                }
+            }
+        }
+    }
+    Ok(result)
 }
 
 const MAX_ATTACHMENT: usize = 10_000_000;

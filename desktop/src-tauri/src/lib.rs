@@ -443,7 +443,8 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
         let tracking = tracking_run_id.as_deref().or(automation_run_id.as_deref())
             .map(|id| commit_provenance::environment(&environment_root, &repo, &repository_id, id))
             .transpose()?;
-        let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
+        let mut mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
+        feedback::bind_mail_role(&environment_root,&repository_id,tracking_run_id.as_deref().or(automation_run_id.as_deref()),&mut mail_env)?;
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
         Ok::<_, operation_failure::OperationFailure>((repo, key, tracking, mail_env, issue_env))
     }).await.map_err(|error| operation_failure::OperationFailure::preflight("applicationDefect",error.to_string()))?

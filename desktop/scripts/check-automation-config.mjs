@@ -111,6 +111,8 @@ try{
  assert.throws(()=>parseMail([{...nativeMail,emailState:'unknown'}]),/Invalid email state/);
  assert.equal(parseMail([nativeMail])[0].nativeMailMove,true);
  assert.equal(parseMail([guardRole])[0].emailRole,'guard');
+ assert.throws(()=>parseMail([{...guardRole,emailRole:'expense'}]),/screened queue outside Inbox/);
+ assert.equal(parseMail([{...guardRole,emailRole:'expense',feedbackPath:['\0mailbox','Folders','Expense']}])[0].emailRole,'expense');
  assert.throws(()=>parseMail([guardRole],4),/schemaVersion 5/);
  assert.throws(()=>parseMail([{...nativeMail,emailRecipient:'claim@example.test'}]),/without recipient filtering/);
  assert.throws(()=>parseMail([{...nativeMail,declaredOutputs:[{kind:'mail-move',destination:nativeMail.feedbackPath}]}]),/distinct destination/);

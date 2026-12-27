@@ -123,3 +123,8 @@ Batch 5 implementation is available on the isolated
 configured route inventory, schema version 5, local validation and pending
 provider/UI acceptance. Live workflow migration remains pending coordinator
 review.
+
+The [Batch 5 coordinator follow-up](05-followup.md) addresses the native
+recipient/replay defects, role access and screened Expense routing. The
+[Expense migration proposal](05-expense-migration.md) preserves the current
+accounting workflow and describes scoped queue preparation and activation.

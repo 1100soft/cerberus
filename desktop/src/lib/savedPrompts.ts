@@ -165,7 +165,7 @@ export async function retryBlockedAutomation(log:AutomationLog,automatic=false,c
   if((automatic||deferred)&&!jobs.some(job=>job.id===log.automationId&&job.enabled))throw Error('This automation is disabled.');
   if(!savedRetry||retryingRuns.has(key)||expiredRuns.has(key))throw new Error('This action is no longer available to retry.');
   const operation=log.operationFailure??log.conversation?.operationFailure?.envelope;
-  if(operation&&operation.phase!=='preTurn'&&(savedRetry.feedback||log.emittedHandoffs?.length||!operation.sessionId||operation.sessionId!==log.conversation?.session?.sessionId)){
+  if(operation&&operation.phase!=='preTurn'&&!((savedRetry.screenedRouteAttempt||savedRetry.job.nativeMailMove)&&!correctedJob&&!automatic&&!deferred)&&(savedRetry.feedback||log.emittedHandoffs?.length||!operation.sessionId||operation.sessionId!==log.conversation?.session?.sessionId)){
     throw Error('The original operation may have effects that require verification. Inspect the saved run before starting another action.');
   }
   if((automatic||deferred)&&operation&&operation.phase!=='preTurn'&&jobs.find(job=>job.id===log.automationId)?.resumeInterrupted===false)return;
@@ -837,10 +837,32 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       if(!appContext){
         Object.assign(log,{retry:{previousRunId:retry?.previousRunId,recovery:retry?.recovery,cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...originalJob},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,autoResumeAttempted:retry?.autoResumeAttempted}});
       }
+      if(job.emailRole==='triage'&&log.retry){
+        log.retry.screenedRoutes=retry?.screenedRoutes??await screenedExpenseRoutes(repositoryId,job);
+        log.retry.screenedRouteAttempt=retry?.screenedRouteAttempt;
+      }
       await beginAutomationLog(log);
       // Commit the dispatch boundary before any external effect, including mailbox acknowledgement.
       log.executionPhase='dispatching';await checkpointAutomationLog(log);
       if(!appContext&&mail&&!(retry?.manual??manual))await feedback.request(repositoryId,{action:'ack',message:mail,subscription:id,since:job.feedbackSince});
+      if(job.emailRole==='triage'&&log.retry?.screenedRoutes?.some(route=>route.eligible)){
+        log.retry.screenedRouteAttempt=true;
+        await checkpointAutomationLog(log);
+        const routed=await feedback.request<{matched:boolean;effect?:{reference?:MailRef}}>(repositoryId,{action:'screenedRoute',subscription:runId}).catch(reason=>{throw mailEffectError(reason);});
+        if(routed.matched){
+          if(!routed.effect?.reference)throw mailEffectError('Screened recipient move lacks a verified destination reference.');
+          incomingStarted=true;
+          const response='Screened recipient routed to the configured expense queue.';
+          await finishAutomationLog({...log,status:'completed',response,activity:'Native screened recipient route; no provider turn.',retry:undefined});
+          currentLog=undefined;
+          results.push(response);
+          setRepositoryWorking(repositoryId,execution.id,false);
+          continue;
+        }
+        if(retry?.screenedRouteAttempt)throw mailEffectError('The original screened route no longer matches. Inspect its saved effect before proceeding.');
+        log.retry.screenedRouteAttempt=false;
+        await checkpointAutomationLog(log);
+      }
       if(job.kind==='notification'){
         if(job.nativeMailMove){
           if(!mail)throw Error('Native mail move requires a triggering message reference.');
@@ -850,7 +872,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           const output=job.declaredOutputs?.find(item=>item.kind==='mail-move');
           const destination=output&&resolveFeedbackFolder(config,nodes,{feedbackPath:output.destination});
           if(!destination||destination===mail.folder)throw Error('Configured destination is unavailable or matches the source.');
-          await feedback.request(repositoryId,{action:'nativeMove',message:mail,destination,subscription:id,expectedState:job.emailState});
+          await feedback.request(repositoryId,{action:'nativeMove',message:mail,destination,subscription:id,expectedState:job.emailState}).catch(reason=>{throw mailEffectError(reason);});
         }
         incomingStarted=true;
         addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} · ${repositoryLabel}`,message:job.prompt,status:'message'},mail?JSON.stringify(['mail-notice-v1',id,repositoryId,mailKey(mail)]):undefined);
@@ -872,7 +894,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       const ciContext=ciRun?`${ciRun.htmlUrl.startsWith('https://dev.azure.com/')?'Azure Pipelines':'GitHub Actions'} ${ciRun.conclusion==='success'?'passed':'failed'}: ${ciRun.name}. Ref name: ${ciRun.headBranch||'unknown'} (may be a branch or tag; verify its type and do not infer an integration target from it). Commit: ${ciRun.headSha}. Run: ${ciRun.htmlUrl}.\n\n`:'';
       let stdout='',stderr='',response='',activity='',result='',failure='',agentStarted=false;
       let recovery:RecoveryState|undefined;
-      const retryContext:AutomationRetry={recoveryInput:log.recoveryInput,previousRunId:retry?.previousRunId,recovery:retry?.recovery,cerberusCorrection:retry?.cerberusCorrection,autoResumeAttempted:retry?.autoResumeAttempted,feedback:mail,inputValues,job:{...originalJob,...(executionRuntime?{scriptRuntime:executionRuntime}:{})},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,reviewChunk:retry?.reviewChunk,reviewTurnOpen:retry?.reviewTurnOpen};
+      const retryContext:AutomationRetry={screenedRoutes:log.retry?.screenedRoutes,screenedRouteAttempt:log.retry?.screenedRouteAttempt,recoveryInput:log.recoveryInput,previousRunId:retry?.previousRunId,recovery:retry?.recovery,cerberusCorrection:retry?.cerberusCorrection,autoResumeAttempted:retry?.autoResumeAttempted,feedback:mail,inputValues,job:{...originalJob,...(executionRuntime?{scriptRuntime:executionRuntime}:{})},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions,reviewChunk:retry?.reviewChunk,reviewTurnOpen:retry?.reviewTurnOpen};
       let architectureApproval:ArchitectureApproval|undefined;
       const emitArchitectureHandoff=async(name:string,payload:object)=>{
         if(await api.publishHandoff(repositoryId,name,runId,JSON.stringify(payload))){
@@ -1185,6 +1207,13 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           retryContext.interrupted=true;
           recovery=recoveryFor(new AutomationOperationError(error.category,error.reason,true,error.message,error.envelope),retry?.recovery);
         }else recovery=recoveryFor(error instanceof CorrectionResponseError?new AutomationOperationError('invalidResponse','The structured correction response was invalid.'):error,retry?.recovery);failure=String(error);failures++;if(error instanceof CorrectionResponseError)response=error.response.slice(-200_000);if(agentStarted){const recent=agentChatId?getAgentChat(agentChatId):undefined;if(recent&&recent.updatedAt>=createdAt)activity=recent.activity||activity;}}
+      if(job.emailRole&&!failure){
+        try{await feedback.request(repositoryId,{action:'verifyRoleEffects',subscription:runId});}
+        catch(reason){
+          const error=mailEffectError(reason);
+          failure=String(error);recovery=recoveryFor(error,retry?.recovery);log.operationFailure=error.envelope;failures++;
+        }
+      }
       attachConversation();unsubscribeProgress();
       const architectEnabled=architectureReviewEnabled(job,repositoryId);
       const outputNames=[...new Set([...Object.keys(outgoing),...Object.keys(agentOutputs)])];
@@ -1220,7 +1249,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }catch(error){failure=`Could not route architecture review: ${String(error)}`;failures++;}
       }
       for(const name of outputNames){
-        if((job.gitAction==='deliver'&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
+        if((job.gitAction==='deliver'&&failure)||(job.emailRole&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
           const revisionVerdict=architectEnabled&&eventSha&&name==='revise'?await api.reviewHandoffVerdict(handoffRepository,name,runId,eventSha):undefined;
@@ -1272,7 +1301,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     const failedLog=currentLog||{definitionRevision:automationConfigurationRevision([job]),previousRunId:retry?.previousRunId,feedback:mail,commitTriggered:!!eventSha&&(matchedConditions||automationConditions(job)).includes('commit'),title:job.title,inputValues,automationId:id,repositoryId:execution.repositoryId,runId:execution.id,createdAt:execution.startedAt,branch:execution.branch,commitSha:execution.commitSha,handoffName:execution.handoffName,handoffId:execution.handoffId,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':job.kind==='notification'?'notification':'agent',status:'running',command:job.prompt,stdout:'',stderr:'',response:'',activity:''} as AutomationLog;
     const latest=currentAutomationLogs(id).find(item=>item.repositoryId===failedLog.repositoryId&&item.runId===failedLog.runId)||failedLog;
     const recovery=recoveryFor(error,retry?.recovery);
-    const blockedLog:AutomationLog={...latest,operationFailure:error instanceof AutomationOperationError?error.envelope:latest.operationFailure,recoveryInput:latest.recoveryInput??retry?.recoveryInput??recoveryInputKey(latest,ciRun),recovery,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:appContext?undefined:{recoveryInput:latest.recoveryInput??retry?.recoveryInput??recoveryInputKey(latest,ciRun),previousRunId:retry?.previousRunId,recovery,cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
+    const blockedLog:AutomationLog={...latest,operationFailure:error instanceof AutomationOperationError?error.envelope:latest.operationFailure,recoveryInput:latest.recoveryInput??retry?.recoveryInput??recoveryInputKey(latest,ciRun),recovery,status:'error',stderr:[latest.stderr,String(error)].filter(Boolean).join('\n'),retry:appContext?undefined:{screenedRoutes:latest.retry?.screenedRoutes??failedLog.retry?.screenedRoutes??retry?.screenedRoutes,screenedRouteAttempt:latest.retry?.screenedRouteAttempt??failedLog.retry?.screenedRouteAttempt??retry?.screenedRouteAttempt,recoveryInput:latest.recoveryInput??retry?.recoveryInput??recoveryInputKey(latest,ciRun),previousRunId:retry?.previousRunId,recovery,cerberusCorrection:retry?.cerberusCorrection,feedback:mail,inputValues,job:{...job},manual:retry?.manual??manual,incoming,ciRun,eventBranch,eventSha,matchedConditions}};
     try{await finishAutomationLog(blockedLog);if(!appContext){blockedGeneration++;blockedRuns.set(retryKey(blockedLog),blockedLog);}correctionCandidates.push(blockedLog);}catch(logError){console.warn('Could not save failed automation log:',logError);}
     addAutomationNotice({automationId:id,repositoryId:failedLog.repositoryId,runId:failedLog.runId,title:`${job.title} failed`,message:recovery.reason,status:'failed'});
     try{change(id,{state:'error',lastResult:recovery.reason,lastAt:Date.now(),nextAt:Date.now()+(jobs.find(current=>current.id===id)?.minutes??job.minutes)*60_000});}catch{window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)}));}
@@ -1763,6 +1792,26 @@ function reportEmailPollingFailure(repositoryId:string,repositoryLabel:string,au
   if(now-previous<60*60_000)return;
   feedbackNoticeAt.set(repositoryId,now);
   addAutomationNotice({automationId:'email-monitor',repositoryId,title,message:`Mailbox polling could not check ${folder||'the watched folder'} (${automationTitle}). This does not mean an email agent failed. Checks will retry automatically; automations remain enabled.`,details:String(reason),steps:['Open Email and select this project to inspect the affected folder.','For a local mail bridge, check that it is running. Change connection settings only if the mailbox itself cannot be opened.'],status:'message'});
+}
+function mailEffectError(reason:unknown){
+  const diagnostic=String(reason);
+  return new AutomationOperationError('uncertainEffect','Inspect the mailbox receipt before retrying the original operation.',false,diagnostic,{version:1,category:'uncertainEffect',phase:'uncertain',diagnostic});
+}
+async function screenedExpenseRoutes(project:string,triage:SavedPrompt){
+  const rules=jobs.filter(rule=>rule.emailRole==='expense'&&rule.emailRecipient&&automationConditions(rule).includes('feedback'));
+  if(!rules.length)return [];
+  const config=await feedback.config(project);
+  if(!config?.enabled)throw Error('Mailbox unavailable for screened recipient routing.');
+  const nodes=await feedback.setup(project,config);
+  const allowed=new Set((triage.declaredOutputs||[]).flatMap(output=>output.kind==='mail-move'?[resolveFeedbackFolder(config,nodes,{feedbackPath:output.destination})]:[]));
+  return rules.flatMap(rule=>{
+    const destination=resolveFeedbackFolder(config,nodes,rule);
+    if(!destination||destination.toUpperCase()==='INBOX'||!nodes.some(node=>node.selectable&&node.path===destination)||
+      [config.metadata,config.notes,config.sent,config.drafts].includes(destination))return [];
+    return [{destination,recipient:rule.emailRecipient!,priority:rule.emailPriority,expectedState:rule.emailState||'',
+      eligible:allowed.has(destination)&&rule.enabled&&!triggerConflict(rule,jobs)&&scopedTo(rule,project)&&
+        automationConditionSets(rule).some(set=>set.length===1&&set[0]==='feedback')}];
+  });
 }
 function emailArrivalCandidates(project:string,folder:string,arrival:MailArrival,config:NonNullable<Awaited<ReturnType<typeof feedback.config>>>,nodes:Awaited<ReturnType<typeof feedback.setup>>){
   const rules=jobs.filter(rule=>rule.enabled&&!triggerConflict(rule,jobs)&&scopedTo(rule,project)&&automationConditions(rule).includes('feedback')&&

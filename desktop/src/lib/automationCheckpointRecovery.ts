@@ -83,9 +83,10 @@ export async function recoverAutomationConversations(runtime: RecoveryRuntime){
 export async function recoverFeedbackRuns(runtime: RecoveryRuntime){
   for(const job of savedPrompts())try{
     for(const summary of await api.listAutomationLogs(job.id)){
-      if(summary.status!=='running'||!summary.feedback||runtime.isRunActive(summary.runId))continue;
+      if(summary.status!=='running'||(!summary.feedback&&summary.handoffName!=='triage')||runtime.isRunActive(summary.runId))continue;
       const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
       if(runtime.isRunActive(log.runId)||await api.automationRetrySuccessorActive(log)||log.status!=='running')continue;
+      if(!log.feedback&&log.retry?.job.emailRole!=='triage')continue;
       const retry=log.retry||{feedback:log.feedback,job:{...job,prompt:log.command},manual:false};
       const interrupted:AutomationLog={...log,operationFailure:{version:1,category:'uncertainEffect',phase:'uncertain',diagnostic:'Inspect the mailbox before replaying this message.'},recovery:recoveryFor(new AutomationOperationError('uncertainEffect','Inspect the mailbox before replaying this message.')),status:'error',stderr:log.stderr||'Email action interrupted. Inspect the mailbox and log before retrying the original message.',retry};
       await api.writeAutomationLog(interrupted);runtime.recordBlocked(interrupted);
