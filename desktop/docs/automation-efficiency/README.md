@@ -116,3 +116,7 @@ Batch 4 compact Review contracts and reporting are now active at 6c08260.
 See [implementation and rollout](04-implementation.md) for measured configured
 prompt sizes and validation. Continue with Batch 5 and monitor the actual
 Review verdict completeness and invocation counts.
+
+Batch 5 delivered at 7def3a2. See [coordinator review and follow-up](05-email-review.md)
+for the manual recipient and uncertain move receipt fixes required before
+live migration. The first live one-call ordinary delivery has been observed.
