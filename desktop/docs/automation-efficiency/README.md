@@ -64,6 +64,9 @@ The first real native delivery succeeded for 9200fa5.
 Batch 2b is now integrated at 9f2b40a; see [implementation and coordinator
 acceptance](02b-implementation.md). The shared Architect coordinator is active.
 Continue with Batch 4, addressing observed missing Review verdicts first.
+Batch 4 implementation is committed as `257c5c3` on an isolated branch from the
+latest wip; see the [implementation and validation handoff](04-implementation.md).
+Its live configuration migration and rollout measurement remain with the coordinator.
 
 ## Common assignment instructions
 
