@@ -128,3 +128,57 @@ The other completed verdict also said none but conservatively took the
 architecture route. These are a small set of retained runs, not a billing
 or workload-wide estimate. Continue observing rather than changing the
 approval fallback based on this sample.
+
+## Follow-up acceptance and live integration
+
+Accepted c99a259 and its handoff 05fa876. Native code now requires a
+verified destination mapping before move completion, handles legacy null
+receipts conservatively, shares recipient parsing between manual and arrival
+paths, binds native role access to exact active run evidence, and snapshots
+screened Expense routing before dispatch. The separate provider execution
+capability boundary remains documented. No general provider-level data or
+account operations were added.
+
+Coordinator independently reran configuration, recovery, feedback folder,
+email cache and native-delivery dispatch fixtures on the follow-up checkout;
+all passed. Integrated wip by fast-forward from f25b72d to 05fa876. Production
+build, feedback WebKit (on rerun after an intermittent folder interaction
+failure), issue feedback and handoff WebKit fixtures passed on the integrated
+source. The targeted integrated native feedback/issue suite passed all 76 tests,
+including uncertain move reconciliation and exact screened Expense routing.
+The agent's full native-suite and additional viewport/mailbox checks
+are reported in 05-followup.md.
+
+Read-only native folder discovery verified all three configured mailboxes:
+Cerberus and 1100 use dot delimiters, Mountlet uses slash. The general
+Support, Reports, Follow-up, Admin, Security, Human Review, Processed,
+Quarantine and Spam destinations exist across the three. Junk exists where
+offered by the provider. Only 1100 is covered by the existing Expense rule.
+Created and explicitly verified the selectable Folders.Expense queue in
+that mailbox through the existing scoped email CLI; no email messages were
+moved or sent for the integration test. No pending or claimed triage
+handoffs or current running logs were found during migration preparation.
+
+The approved live revision-aware request
+batch5-screened-mail-1b8a2dae-86af-434e-a599-e3e82322ea04
+was acknowledged successfully. The exported schema is now 5. The ten
+existing agent definitions have their matching native emailRole values.
+Triage declares actual mailbox-wide general destinations, including
+the configured Expense queue, and the dedicated Expense trigger now
+watches that queue instead of INBOX. The existing recipient, scope,
+provider, accounting processor, evidence and authentication constraints
+remain intact. Common Guard now covers the original Inbox intake.
+The matched screened Expense route skips the general Triage model. The
+Expense specialist still has its original instruction to leave mailbox
+state alone. Human Review's summary and notification remain enabled;
+the summary is explicitly configured to extract the human decision
+and urgency, so it is retained pending evidence that it is redundant.
+No new Informational queue or automatic archive rule was created, because
+there is no existing explicit user-approved source queue for it.
+All enabled states were preserved.
+
+The role prompts now use exact triggering message references and the
+bounded native related action where permitted. No speculative sender
+authentication was added and no live inference or accounting execution
+was deliberately initiated. The first production screened Expense
+route and its verified move receipt remain to be observed.

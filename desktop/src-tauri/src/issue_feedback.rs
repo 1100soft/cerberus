@@ -969,18 +969,19 @@ pub fn cli_main() -> Option<i32> {
             .take(100_000)
             .read_to_string(&mut text)
             .map_err(|e| e.to_string())?;
-        let request: Request =
+        let mut request: Request =
             serde_json::from_str(&text).map_err(|_| "Invalid feedback request")?;
         let root = Path::new(&root);
         let db = Database::open_read_only(root.join("gitcerberus.db"))?;
         let number = request.number;
         let action = request.action.clone();
+        let role_write = crate::feedback::authorize_mail_role_issue(root, &id, &mut request)?;
         let result = execute(
             root,
             &db,
             &id,
             request,
-            std::env::var("CERBERUS_ISSUE_READ_ONLY").as_deref() == Ok("true"),
+            std::env::var("CERBERUS_ISSUE_READ_ONLY").as_deref() == Ok("true") || !role_write,
         )?;
         let number = if action == "create" {
             result["number"].as_u64().unwrap_or(0)

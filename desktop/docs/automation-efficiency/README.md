@@ -117,6 +117,19 @@ See [implementation and rollout](04-implementation.md) for measured configured
 prompt sizes and validation. Continue with Batch 5 and monitor the actual
 Review verdict completeness and invocation counts.
 
-Batch 5 delivered at 7def3a2. See [coordinator review and follow-up](05-email-review.md)
-for the manual recipient and uncertain move receipt fixes required before
-live migration. The first live one-call ordinary delivery has been observed.
+Batch 5 implementation is available on the isolated
+`automation/batch-5-email` branch at `668cce4`. See the
+[implementation and integration handoff](05-implementation.md) for the
+configured route inventory, schema version 5, local validation and pending
+provider/UI acceptance. Live workflow migration remains pending coordinator
+review.
+
+The [Batch 5 coordinator follow-up](05-followup.md) addresses the native
+recipient/replay defects, role access and screened Expense routing. The
+[Expense migration proposal](05-expense-migration.md) preserves the current
+accounting workflow and describes scoped queue preparation and activation.
+
+Batch 5 is integrated at 05fa876. See [coordinator acceptance and live rollout](05-email-review.md).
+Schema-5 mail roles and the screened Expense route are active. Observe actual
+mail receipt outcomes and model usage. The independent routine maintenance
+assignment remains available separately.

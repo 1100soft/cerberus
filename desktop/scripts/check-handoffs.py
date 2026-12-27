@@ -151,7 +151,7 @@ script = r"""
  // A mail-move declaration does not change poll, acknowledgement, or dispatch inputs.
  const schedulerSource=await(await fetch(apiPath.replace('/lib/api.ts','/lib/savedPrompts.ts'))).text();
  const {feedback}=await import(schedulerSource.match(/from "([^"]*\/feedback\.ts[^"]*)"/)[1]);
- const oldConfig=feedback.config,oldRequest=feedback.request,oldRepositories=api.repositories;
+ const oldConfig=feedback.config,oldRequest=feedback.request,oldRepositories=api.repositories,oldSetup=feedback.setup;
  const mailJob={...base,id:'mail-declaration-fixture',title:'Mail fixture',kind:'notification',prompt:'Process fixture',
    trigger:'feedback',feedbackSince:1};
  const received=[];
@@ -184,7 +184,7 @@ script = r"""
    const expense={...mailJob,id:'mail-expense-fixture',emailPriority:1,emailRecipient:'to@example.test'};
    const observed=[];
    api.writeAutomationLog=async log=>{
-     if([guard.id,expense.id].includes(log.automationId)&&log.status==='completed')observed.push(log.automationId);
+     if([guard.id,expense.id,'mail-conflict-fixture'].includes(log.automationId)&&log.status==='completed')observed.push(log.automationId);
      return originalLog(log);
    };
    for(const [expenseState,recipient,expected] of [
@@ -205,10 +205,62 @@ script = r"""
      await wait(()=>observed.length>=nextIndex&&!module.currentAutomationRuns().some(run=>[guard.id,expense.id].includes(run.automationId)));
      assert(observed.length===nextIndex&&observed.at(-1)===expected,'Unexpected email precedence with disabled, scoped, or recipient-specific rule');
    }
+   // Compare the actual manual and poll entry points on identical claimed
+   // address/state evidence, including a concurrent arrival and missing folder.
+   const manual={...mailJob,id:'manual-inbox-route',trigger:'manual',conditions:['manual'],inboxBatch:true,requiresMailbox:true};
+   const conflict={...expense,id:'mail-conflict-fixture',emailRecipient:'other@example.test',emailState:'unread'};
+   module.savePrompt(manual);module.savePrompt({...expense,emailState:'unread'});module.savePrompt(conflict);
+   feedback.setup=async()=>[{path:'INBOX',delimiter:'/',selectable:true}];
+   const cases=[
+     [{recipients:['to@example.test'],read:false,starred:false},expense.id],
+     [{recipients:['to@example.test'],read:true,starred:false},guard.id],
+     [{recipients:['to@example.test','other@example.test'],read:false,starred:false},guard.id],
+   ];
+   let uid=120;const acknowledgements=new Set();
+   const key=(subscription,message)=>subscription+':'+message.uid;
+   for(const [metadata,expected] of cases){
+     const manualMessage={...sample,...metadata,uid:uid++};
+     const polledMessage={...sample,...metadata,uid:uid++};
+     let releaseList,listed=false;const gate=new Promise(resolve=>releaseList=resolve);
+     feedback.request=async(repo,request)=>{
+       if(repo!=='1')return [];
+       if(request.action==='list'){listed=true;await gate;return [manualMessage];}
+       if(request.action==='handled')return acknowledgements.has(key(request.subscription,request.message));
+       if(request.action==='ack'){acknowledgements.add(key(request.subscription,request.message));return {};}
+       if(request.action==='poll')return acknowledgements.has(key(request.subscription,polledMessage))?[]:[polledMessage];
+       return [];
+     };
+     const before=observed.length;
+     const running=module.runSavedPrompt(manual.id,true,'1');
+     await wait(()=>listed);
+     await module.pollFeedback();
+     assert(observed.length===before,'A concurrent arrival dispatched while manual snapshot held Inbox');
+     releaseList();await running;
+     assert(observed.length===before+1&&observed.at(-1)===expected,'Manual recipient/state rule differs from expected');
+     await module.pollFeedback();
+     await wait(()=>observed.length===before+2);
+     assert(observed.at(-1)===expected,'Manual and poll selected different routes');
+   }
+   feedback.request=async(repo,request)=>request.action==='list'?[{...sample,uid:uid++,recipients:undefined}]:false;
+   let missing=false;try{await module.runSavedPrompt(manual.id,true,'1');}catch(error){missing=String(error).includes('Recipient metadata');}
+   assert(missing,'Missing recipient metadata did not stop manual routing');
+   module.savePrompt({...expense,emailState:'unread',feedbackPath:['\0mailbox','Missing']});
+   module.removePrompt(conflict.id);
+   feedback.request=async(repo,request)=>request.action==='list'?[{...sample,uid:uid++,read:false,starred:false}]:request.action==='handled'?false:{};
+   const before=observed.length;
+   await module.runSavedPrompt(manual.id,true,'1');
+   assert(observed.length===before+1&&observed.at(-1)===guard.id,'Partial folder coverage altered guard fallback');
+   const beforeMissingPoll=observed.length;let missingAck=0;
+   feedback.request=async(repo,request)=>request.action==='poll'?[{...sample,uid:uid++,recipients:undefined,read:undefined}]:request.action==='ack'?(()=>{missingAck++;return {};})():[];
+   // Restore the recipient route to INBOX for the missing-metadata check.
+   module.savePrompt({...expense,emailState:'unread',feedbackPath:undefined});
+   await module.pollFeedback();
+   assert(observed.length===beforeMissingPoll&&missingAck===0,'Missing metadata dispatched or acknowledged automatic mail');
+   module.removePrompt(manual.id);
    module.removePrompt(guard.id);module.removePrompt(expense.id);
  }finally{
    module.removePrompt(mailJob.id);
-   api.repositories=oldRepositories;feedback.config=oldConfig;feedback.request=oldRequest;
+   api.repositories=oldRepositories;feedback.config=oldConfig;feedback.request=oldRequest;feedback.setup=oldSetup;
  }
  // A publication made outside Cerberus has no in-app wakeup. Drive the periodic
  // reconciliation callback with the document hidden and check it consumes once.
@@ -241,6 +293,40 @@ script = r"""
   assert(module.savedPrompts().find(job=>job.id===id).state==='completed','Consuming action failed: '+kind);
  }
  assert(completedInputs===2&&releasedInputs===0,'Successful action requeued its incoming handoff');
+ // Screened recipient dispatch uses the exact durable route snapshot,
+ // including a retry after the destination effect was attempted.
+ const expensePath=['\0mailbox','Expense'];
+ const triage={...base,id:'screened-triage-fixture',kind:'prompt',target:'new',title:'Screened triage',prompt:'Do not invoke a provider for matched routes',trigger:'handoff',handoffName:'triage',handoffVariables:['screened'],requiresMailbox:true,emailRole:'triage',declaredOutputs:[{kind:'mail-move',destination:expensePath}]};
+ const expenseSpecialist={...base,id:'screened-expense-fixture',kind:'prompt',target:'new',title:'Expense accounting fixture',prompt:'Preserve accounting',trigger:'feedback',requiresMailbox:true,emailRole:'expense',emailRecipient:'expense@example.test',feedbackPath:expensePath};
+ const otherSpecialist={...expenseSpecialist,id:'screened-other-fixture',repositoryId:'2',repositoryIds:['2'],emailRecipient:'other@example.test'};
+ module.savePrompt(triage);module.savePrompt(expenseSpecialist);module.savePrompt(otherSpecialist);
+ const snapshotLogs=[];let routedCalls=0;
+ const restoreWrite=api.writeAutomationLog;
+ try{
+   api.repositories=async()=>repoList;
+   feedback.config=async()=>({enabled:true,inbox:'INBOX'});
+   feedback.setup=async()=>[{path:'INBOX',delimiter:'/',selectable:true},{path:'Expense',delimiter:'/',selectable:true}];
+   api.writeAutomationLog=async log=>{if(log.automationId===triage.id)snapshotLogs.push(JSON.parse(JSON.stringify(log)));return originalLog(log);};
+   feedback.request=async(repo,request)=>{
+     assert(repo==='1'&&request.action==='screenedRoute','Screened route dispatched a different mailbox operation');
+     const snapshot=snapshotLogs.filter(log=>log.runId===request.subscription).at(-1);
+     assert(snapshot.retry.screenedRouteAttempt&&snapshot.retry.screenedRoutes.length===2,'Screened route lacked a durable snapshot');
+     assert(snapshot.retry.screenedRoutes.filter(route=>route.eligible).length===1&&snapshot.retry.screenedRoutes.find(route=>route.eligible).recipient==='expense@example.test','Screened route ignored project scope');
+     routedCalls++;
+     if(routedCalls===1)throw Error('Fixture lost move response');
+     return {matched:true,effect:{reference:{folder:'Expense',validity:1,uid:99,messageId:'screened'}}};
+   };
+   const claim={repositoryId:'1',name:'triage',id:'screened-original',path:'/fixture/screened'};
+   await module.runSavedPrompt(triage.id,true,'1',claim);
+   const blocked=snapshotLogs.filter(log=>log.status==='error').at(-1);
+   assert(blocked.retry.screenedRouteAttempt&&blocked.recovery.category==='uncertainEffect','Uncertain screened move lost retry snapshot');
+   module.savePrompt({...expenseSpecialist,enabled:false});
+   await module.runSavedPrompt(triage.id,true,'1',claim,undefined,undefined,undefined,['handoff'],blocked.retry);
+   assert(routedCalls===2&&snapshotLogs.at(-1).status==='completed','Screened route retry did not reuse its original configured snapshot');
+ }finally{
+   api.writeAutomationLog=restoreWrite;api.repositories=oldRepositories;feedback.config=oldConfig;feedback.setup=oldSetup;feedback.request=oldRequest;
+   module.removePrompt(triage.id);module.removePrompt(expenseSpecialist.id);module.removePrompt(otherSpecialist.id);
+ }
  const definitionKey='gitcerberus.savedPrompts.v1';
  const executionKey='gitcerberus.savedPromptExecution.v1:success-input-notification';
  const originalSet=Storage.prototype.setItem;

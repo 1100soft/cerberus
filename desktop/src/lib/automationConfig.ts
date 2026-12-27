@@ -1,12 +1,12 @@
-import {automationConditionSets,validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, nativeReleaseSubscriptionError, normalizeHandoffName, validDeclaredOutputs, ciInfrastructureDefinitionError} from './automationDefinition';
+import {automationConditionSets,validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, nativeReleaseSubscriptionError, normalizeHandoffName, validDeclaredOutputs, ciInfrastructureDefinitionError,emailRoleDefinitionError,nativeMailMoveDefinitionError} from './automationDefinition';
 import {triggerConflict,validEmailRecipient} from './emailPrecedence';
 import type { SavedPrompt } from './automationTypes';
 import type {AgentProfile} from './agentChats';
 import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
-export type WorkflowDocument={schemaVersion:1|2|3|4;revision:string;automations:Record<string,unknown>[]};
+export type WorkflowDocument={schemaVersion:1|2|3|4|5;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown;validationErrors?:string[]};
-const fields=['retryCiInfrastructure','scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
+const fields=['emailState','nativeMailMove','emailRole','retryCiInfrastructure','scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
@@ -33,6 +33,7 @@ export function exportAutomationDefinitions(jobs:SavedPrompt[]){return jobs.map(
 });}
 function object(value:unknown):value is Record<string,unknown>{return !!value&&typeof value==='object'&&!Array.isArray(value);}
 function outputVersion(row: Record<string,unknown> | null) {
+ if(row?.emailState!==undefined||row?.emailRole!==undefined||row?.nativeMailMove!==undefined)return 5;
  if(row?.gitAction==='deliver'||row?.deliveryMerge!==undefined)return 4;
  const outputs=row?.declaredOutputs;
  return Array.isArray(outputs)&&outputs.some(output=>object(output)&&output.kind==='mail-move')?3:
@@ -42,11 +43,11 @@ const configurationVersion=(rows:Record<string,unknown>[])=>rows.reduce<Workflow
  const required=outputVersion(row);
  return required>version?required:version;
 },1);
-const supportedVersion=(version:unknown):version is WorkflowDocument['schemaVersion']=>version===1||version===2||version===3||version===4;
+const supportedVersion=(version:unknown):version is WorkflowDocument['schemaVersion']=>version===1||version===2||version===3||version===4||version===5;
 
 export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:SavedPrompt[],repositoryIds:string[],profiles:AgentProfile[]):SavedPrompt[]{
  if(new TextEncoder().encode(text).length>8*1024*1024)throw Error('Workflow proposals must be at most 8 MiB.');
- const doc:unknown=JSON.parse(text);if(!object(doc)||!supportedVersion(doc.schemaVersion)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1, 2, 3, or 4, revision, and an automations array.');
+ const doc:unknown=JSON.parse(text);if(!object(doc)||!supportedVersion(doc.schemaVersion)||typeof doc.revision!=='string'||!Array.isArray(doc.automations))throw Error('Expected schemaVersion 1, 2, 3, 4, or 5, revision, and an automations array.');
  if(Object.keys(doc).some(k=>!['schemaVersion','revision','automations','$schema'].includes(k)))throw Error('Unknown document field. Use schema.json.');
  if(doc.revision!==current.revision)throw Error('Configuration changed since this proposal was exported. Merge your edits into the latest current.json revision, then reload.');
  if(canonical(exportAutomationDefinitions(jobs))!==canonical(current.automations))throw Error('Configuration changed in the app. Reload before applying.');
@@ -74,7 +75,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(row.approval==='unattended'&&!unchanged('approval'))fail('enable unattended mode in the automation editor.');
  if(app&&(row.kind==='git'||row.includeFutureRepositories||row.runtimeTarget))fail('app workflows require a supported action and no project targets.');
  if(typeof row.enabled!=='boolean')fail('enabled must be true or false.');
- for(const key of ['retryCiInfrastructure','architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly','deliveryMerge'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
+ for(const key of ['nativeMailMove','retryCiInfrastructure','architectureReview','reuseSession','resumeInterrupted','includeFutureRepositories','runtimeTarget','commitAllExcept','requiresMailbox','inboxBatch','handoffOnly','deliveryMerge'])if(row[key]!==undefined&&typeof row[key]!=='boolean')fail(`${key} must be boolean.`);
  for(const key of ['architectureProjectIds','repositoryIds','conditions','handoffVariables','emitsHandoffs','feedbackPath'])if(row[key]!==undefined&&(!Array.isArray(row[key])||!(row[key] as unknown[]).every(x=>typeof x==='string')))fail(`${key} must be an array of strings.`);
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if(!unchanged('repositoryIds')&&(row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
@@ -87,6 +88,10 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(app ? sets.length!==1||sets[0].length!==1||sets[0][0]!=='automationFailed' : sets.flat().includes('automationFailed'))fail('choose a trigger for the workflow scope.');
  for(const key of ['minutes','debounceSeconds','changeThreshold'])if(row[key]!==undefined&&(typeof row[key]!=='number'||!Number.isFinite(row[key])||(row[key] as number)<(key==='minutes'?1:0)))fail(`${key} must be a valid positive number (zero allowed for debounce/threshold).`);
  for(const key of ['architectureProducerId','sessionGroup','commitBranch','handoffName','model','reasoningEffort','feedbackFolder'])if(row[key]!==undefined&&typeof row[key]!=='string')fail(`${key} must be text.`);
+ if((row.emailState!==undefined||row.emailRole!==undefined||row.nativeMailMove!==undefined)&&version<5)fail('Use schemaVersion 5 for mail roles and native moves.');
+ if(row.emailState!==undefined&&(!['read','unread','starred','unstarred'].includes(String(row.emailState))||!sets.some(set=>set.includes('feedback'))))fail('Invalid email state condition.');
+ const mailError=emailRoleDefinitionError(row as SavedPrompt,sets)||nativeMailMoveDefinitionError(row as SavedPrompt,sets);
+ if(mailError)fail(mailError);
  if(row.emailRecipient!==undefined&&(typeof row.emailRecipient!=='string'||!validEmailRecipient(row.emailRecipient)))fail('invalid emailRecipient.');
  if(row.commitContent!==undefined&&(!['ordinary','architecture','architectureInvalid'].includes(String(row.commitContent))||!sets.some(set=>set.includes('commit'))))fail('Commit routing requires an on-commit condition.');
  if(row.architecturePaths!==undefined&&(!Array.isArray(row.architecturePaths)||!row.architecturePaths.every(path=>typeof path==='string'&&path.length>0&&!path.startsWith('/')&&!/[\\\x00-\x1f]/.test(path)&&path.split('/').every(part=>part&&part!=='.'&&part!=='..'))))fail('Architecture paths must be exact repository-relative paths.');

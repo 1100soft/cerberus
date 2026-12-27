@@ -48,7 +48,7 @@ export const feedback={
  config:mailboxConfiguration,
  save:async(repositoryId:string,config:MailboxConfig,password?:string):Promise<void>=>{if(inTauri())await invoke('save_feedback_config',{repositoryId,config,password:password||null});else preview.set(repositoryId,config);window.dispatchEvent(new CustomEvent('feedback-config-changed',{detail:repositoryId}));},
  request:async<T,>(repositoryId:string,request:Record<string,unknown>,force=false):Promise<T>=>{
-  const read=():Promise<T>=>inTauri()?invoke('feedback_request',{repositoryId,request}):Promise.resolve((request.action==='folderTree'?['INBOX','Email/Ready','Email/Resolved','Drafts','Sent'].map(path=>({path,delimiter:'/',selectable:true,count:0,unread:0})):request.action==='folders'?['INBOX','Email/Ready','Email/Resolved','Drafts','Sent']:request.action==='list'||request.action==='poll'?[]:{}) as T);
+  const read=():Promise<T>=>inTauri()?invoke('feedback_request',{repositoryId,request}):Promise.resolve((request.action==='folderTree'?['INBOX','Email/Ready','Email/Resolved','Drafts','Sent'].map(path=>({path,delimiter:'/',selectable:true,count:0,unread:0})):request.action==='folders'?['INBOX','Email/Ready','Email/Resolved','Drafts','Sent']:request.action==='list'||request.action==='poll'?[]:request.action==='handled'?false:{}) as T);
   if(request.action!=='folderTree')return read();
   const cached=overviews.peek(repositoryId);if(!force&&cached&&Date.now()-cached.at<60_000)return cached.value as T;
   const result=await overviews.load(repositoryId,async()=>({value:await read(),at:Date.now()}),force);return result.value as T;

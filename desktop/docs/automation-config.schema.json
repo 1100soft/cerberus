@@ -25,6 +25,12 @@
         {"required": ["gitAction"], "properties": {"gitAction": {"const": "deliver"}}},
         {"required": ["deliveryMerge"]}
       ]}}}}}
+    },
+    {
+      "if": {"properties": {"schemaVersion": {"enum": [1, 2, 3, 4]}}},
+      "then": {"properties": {"automations": {"items": {"not": {"anyOf": [
+        {"required": ["emailState"]}, {"required": ["emailRole"]}, {"required": ["nativeMailMove"]}
+      ]}}}}}
     }
   ],
   "properties": {
@@ -32,7 +38,7 @@
       "type": "string"
     },
     "schemaVersion": {
-      "enum": [1, 2, 3, 4]
+      "enum": [1, 2, 3, 4, 5]
     },
     "revision": {
       "type": "string"
@@ -335,6 +341,11 @@
                 }
               }
             }
+          },
+          "emailState": {"enum": ["read", "unread", "starred", "unstarred"]},
+          "nativeMailMove": {"type": "boolean"},
+          "emailRole": {
+            "enum": ["guard", "triage", "support", "feedback", "follow-up", "admin", "security", "expense", "review"]
           },
           "emailRecipient": {
             "type": "string"

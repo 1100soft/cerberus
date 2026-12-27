@@ -1,11 +1,15 @@
 use super::*;
 
-pub(super) fn identity(r: &MailRef) -> String {
+pub(super) fn legacy_identity(r: &MailRef) -> String {
     if !r.message_id.is_empty() {
         r.message_id.clone()
     } else {
         format!("{}:{}:{}", r.folder, r.validity, r.uid)
     }
+}
+// Subscription receipts identify an arrival, not a conversation or a Message-ID.
+pub(super) fn identity(r: &MailRef) -> String {
+    format!("v2:{}", serde_json::to_string(r).expect("serializable mail reference"))
 }
 pub(super) fn receipt_key(subscription: &str, since: i64, folder: &str) -> String {
     URL_SAFE_NO_PAD.encode(format!("{subscription}:{since}:{folder}"))
@@ -169,36 +173,23 @@ pub(super) fn poll(
                     .map(u32::to_string)
                     .collect::<Vec<_>>()
                     .join(","),
-                "(UID BODY.PEEK[HEADER])",
+                format!("(UID FLAGS BODY.PEEK[HEADER.FIELDS (MESSAGE-ID {RECIPIENT_HEADER_FIELDS})])"),
             )
             .map_err(|_| "Cannot read email arrival headers")?;
         for row in rows.iter() {
             if let Some(uid) = row.uid {
-                let parsed = row.header().and_then(|raw| mailparse::parse_headers(raw).ok());
-                let message_id = parsed.as_ref().and_then(|(headers, _)| headers.get_first_value("Message-ID")).unwrap_or_default();
-                let mut recipients = Vec::new();
-                if let Some((headers, _)) = parsed {
-                    for field in ["To", "Cc", "Delivered-To", "X-Original-To"] {
-                        for value in headers.get_all_values(field) {
-                            if let Ok(addresses) = mailparse::addrparse(&value) {
-                                for address in addresses.iter() {
-                                    match address {
-                                        mailparse::MailAddr::Single(address) => recipients.push(address.addr.clone()),
-                                        mailparse::MailAddr::Group(group) => recipients.extend(group.addrs.iter().map(|address| address.addr.clone())),
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
+                let parsed = mailparse::parse_headers(row.header().ok_or("Email arrival metadata unavailable")?).map_err(|_|"Invalid email arrival headers")?;
+                let message_id = parsed.0.get_first_value("Message-ID").unwrap_or_default();
+                let recipients = header_recipients(&parsed.0);
                 let reference = MailRef {
                     folder: name.into(),
                     validity,
                     uid,
                     message_id,
                 };
-                if !handled.contains(&URL_SAFE_NO_PAD.encode(identity(&reference))) {
-                    events.push((reference, recipients));
+                if !handled.contains(&URL_SAFE_NO_PAD.encode(identity(&reference)))
+                    && !handled.contains(&URL_SAFE_NO_PAD.encode(legacy_identity(&reference))) {
+                    events.push((reference, recipients, row.flags().contains(&imap::types::Flag::Seen), row.flags().contains(&imap::types::Flag::Flagged)));
                 }
             }
         }
@@ -208,9 +199,11 @@ pub(super) fn poll(
     }
     events.sort_by_key(|event| event.0.uid);
     events.truncate(50);
-    Ok(serde_json::json!(events.into_iter().map(|(reference, recipients)| {
+    Ok(serde_json::json!(events.into_iter().map(|(reference, recipients, read, starred)| {
         let mut value = serde_json::json!(reference);
         value["recipients"] = serde_json::json!(recipients);
+        value["read"] = serde_json::json!(read);
+        value["starred"] = serde_json::json!(starred);
         value
     }).collect::<Vec<_>>()))
 }

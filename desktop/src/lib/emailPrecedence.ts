@@ -47,6 +47,15 @@ export function matchesRecipient(job: SavedPrompt, recipients: string[]) {
 }
 
 
+export function matchesEmailState(job:SavedPrompt,mail:{read?:boolean;starred?:boolean}){
+  switch(job.emailState){
+    case 'read':return mail.read===true;
+    case 'unread':return mail.read===false;
+    case 'starred':return mail.starred===true;
+    case 'unstarred':return mail.starred===false;
+    default:return true;
+  }
+}
 export function triggerPriorityGroup(job: SavedPrompt, jobs: SavedPrompt[]) {
   const group = [job];
   const visited = new Set([job.id]);

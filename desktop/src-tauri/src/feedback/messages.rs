@@ -73,6 +73,28 @@ fn text_parts(
         text_parts(part, body, html, images);
     }
 }
+// Generic IMAP exposes claimed message headers, not authenticated delivery metadata.
+pub(super) const RECIPIENT_HEADER_FIELDS:&str="TO CC DELIVERED-TO X-ORIGINAL-TO";
+pub(super) fn header_recipients(headers: &[mailparse::MailHeader<'_>]) -> Vec<String> {
+    let mut recipients = Vec::new();
+    for field in ["To", "Cc", "Delivered-To", "X-Original-To"] {
+        for value in headers.get_all_values(field) {
+            if let Ok(addresses) = mailparse::addrparse(&value) {
+                for address in addresses.iter() {
+                    match address {
+                        mailparse::MailAddr::Single(address) => {
+                            recipients.push(address.addr.clone())
+                        }
+                        mailparse::MailAddr::Group(group) => recipients
+                            .extend(group.addrs.iter().map(|address| address.addr.clone())),
+                    }
+                }
+            }
+        }
+    }
+    recipients
+}
+
 pub(super) fn parse(
     bytes: &[u8],
     reference: MailRef,
@@ -99,6 +121,7 @@ pub(super) fn parse(
             message_id,
             ..reference
         },
+        recipients: header_recipients(&mail.headers),
         subject: mail.headers.get_first_value("Subject").unwrap_or_default(),
         from: mail.headers.get_first_value("From").unwrap_or_default(),
         reply_to: mail
@@ -164,7 +187,7 @@ pub(super) fn list(s: &mut Session, name: &str, before: Option<u32>) -> Result<V
     }
     let set = ids.iter().map(u32::to_string).collect::<Vec<_>>().join(",");
     let fetched = s
-        .uid_fetch(set, "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM REPLY-TO DATE IN-REPLY-TO REFERENCES CONTENT-TYPE CONTENT-TRANSFER-ENCODING)])")
+        .uid_fetch(set, format!("(UID FLAGS INTERNALDATE BODY.PEEK[HEADER.FIELDS (MESSAGE-ID SUBJECT FROM REPLY-TO DATE IN-REPLY-TO REFERENCES {RECIPIENT_HEADER_FIELDS} CONTENT-TYPE CONTENT-TRANSFER-ENCODING)])"))
         .map_err(|_| "Cannot read message headers")?;
     let mut rows = vec![];
     for item in fetched.iter() {
@@ -191,25 +214,41 @@ pub(super) fn list(s: &mut Session, name: &str, before: Option<u32>) -> Result<V
     Ok(rows)
 }
 pub(super) fn message_header(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
+    fetch_message_header(s, r, false)
+}
+pub(super) fn message_header_with_flags(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
+    fetch_message_header(s, r, true)
+}
+fn fetch_message_header(s: &mut Session, r: &MailRef, flags: bool) -> Result<Mail, String> {
     select(s, &r.folder, Some(r.validity))?;
+    let query = if flags {
+        "(UID FLAGS BODY.PEEK[HEADER])"
+    } else {
+        "(UID BODY.PEEK[HEADER])"
+    };
     let rows = s
-        .uid_fetch(r.uid.to_string(), "(UID BODY.PEEK[HEADER])")
+        .uid_fetch(r.uid.to_string(), query)
         .map_err(|_| "Cannot read message headers")?;
     let row = rows
         .iter()
         .find(|row| row.uid == Some(r.uid))
         .ok_or("This message was moved or removed; refresh the mailbox")?;
-    let mail = parse(
+    let mut mail = parse(
         row.header().ok_or("Message headers unavailable")?,
         r.clone(),
         0,
         false,
     )?;
-    if !r.message_id.is_empty() && mail.reference.message_id != r.message_id {
+    if (flags || !r.message_id.is_empty()) && mail.reference.message_id != r.message_id {
         return Err("Message identity changed; refresh the mailbox".into());
+    }
+    if flags {
+        mail.read = row.flags().contains(&imap::types::Flag::Seen);
+        mail.starred = row.flags().contains(&imap::types::Flag::Flagged);
     }
     Ok(mail)
 }
+
 pub(super) fn read(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
     select(s, &r.folder, Some(r.validity))?;
     let sizes = s
@@ -247,6 +286,306 @@ pub(super) fn read(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
     mail.starred = row.flags().contains(&imap::types::Flag::Flagged);
     Ok(mail)
 }
+/// Select only text parts for mail automation. BODYSTRUCTURE provides sizes
+/// and attachment metadata without fetching the attachment bytes.
+fn agent_parts(
+    structure: &imap_proto::types::BodyStructure<'_>,
+    path: Vec<u32>,
+    text: &mut Vec<(Vec<u32>, u32)>,
+    attachments: &mut Vec<String>,
+) {
+    use imap_proto::types::BodyStructure::*;
+    let common = match structure {
+        Basic { common, .. }
+        | Text { common, .. }
+        | Message { common, .. }
+        | Multipart { common, .. } => common,
+    };
+    let filename = common
+        .disposition
+        .as_ref()
+        .and_then(|d| d.params.as_ref())
+        .into_iter()
+        .flatten()
+        .find(|(key, _)| key.eq_ignore_ascii_case("filename"))
+        .map(|(_, value)| *value)
+        .or_else(|| {
+            common
+                .ty
+                .params
+                .as_ref()
+                .into_iter()
+                .flatten()
+                .find(|(key, _)| key.eq_ignore_ascii_case("name"))
+                .map(|(_, value)| *value)
+        });
+    if filename.is_some()
+        || common
+            .disposition
+            .as_ref()
+            .is_some_and(|d| d.ty.eq_ignore_ascii_case("attachment"))
+        || common.ty.ty.eq_ignore_ascii_case("application")
+            && common.ty.subtype.eq_ignore_ascii_case("pdf")
+    {
+        attachments.push(filename.unwrap_or("Attachment").to_owned());
+        return;
+    }
+    match structure {
+        Text { other, .. }
+            if ["plain", "html"]
+                .iter()
+                .any(|kind| common.ty.subtype.eq_ignore_ascii_case(kind)) =>
+        {
+            text.push((if path.is_empty() { vec![1] } else { path }, other.octets))
+        }
+        Multipart { bodies, .. } => {
+            for (index, body) in bodies.iter().enumerate() {
+                let mut part = path.clone();
+                part.push(index as u32 + 1);
+                agent_parts(body, part, text, attachments);
+            }
+        }
+        // Embedded messages and binary/inline content require explicit attachment access.
+        _ => {}
+    }
+}
+pub(super) fn read_agent_text(s: &mut Session, r: &MailRef) -> Result<Mail, String> {
+    use imap_proto::types::{BodyStructure, MessageSection, SectionPath};
+    select(s, &r.folder, Some(r.validity))?;
+    let rows = s
+        .uid_fetch(
+            r.uid.to_string(),
+            "(UID FLAGS INTERNALDATE BODY.PEEK[HEADER] BODYSTRUCTURE)",
+        )
+        .map_err(|_| "Cannot read email structure")?;
+    let row = rows
+        .iter()
+        .find(|row| row.uid == Some(r.uid))
+        .ok_or("This message was moved or removed")?;
+    let header = row.header().ok_or("Message headers unavailable")?;
+    let mut mail = parse(
+        header,
+        r.clone(),
+        row.internal_date()
+            .map(|date| date.timestamp_millis())
+            .unwrap_or(0),
+        false,
+    )?;
+    if mail.reference.message_id != r.message_id {
+        return Err("Message identity changed; refresh the mailbox".into());
+    }
+    mail.read = row.flags().contains(&imap::types::Flag::Seen);
+    mail.starred = row.flags().contains(&imap::types::Flag::Flagged);
+    let structure = row
+        .bodystructure()
+        .ok_or("Server omitted BODYSTRUCTURE; inspect email in your mail client")?;
+    let multipart = matches!(structure, BodyStructure::Multipart { .. });
+    let mut text = vec![];
+    agent_parts(structure, vec![], &mut text, &mut mail.attachments);
+    if text.len() > 40
+        || text.iter().map(|(_, bytes)| u64::from(*bytes)).sum::<u64>() > u64::from(MAX_MESSAGE)
+    {
+        return Err("Email text exceeds the bounded automation reader limit".into());
+    }
+    if text.is_empty() {
+        return Ok(mail);
+    }
+    let mut sections = vec!["UID".to_owned()];
+    for (path, _) in &text {
+        let part = path
+            .iter()
+            .map(u32::to_string)
+            .collect::<Vec<_>>()
+            .join(".");
+        if multipart {
+            sections.push(format!("BODY.PEEK[{part}.MIME]"));
+        }
+        sections.push(format!("BODY.PEEK[{part}]"));
+    }
+    let parts = s
+        .uid_fetch(r.uid.to_string(), format!("({})", sections.join(" ")))
+        .map_err(|_| "Cannot read email text parts")?;
+    let fetched = parts
+        .iter()
+        .find(|row| row.uid == Some(r.uid))
+        .ok_or("Message moved during text retrieval")?;
+    let mut total = 0;
+    for (path, _) in text {
+        let mime = if multipart {
+            fetched
+                .section(&SectionPath::Part(path.clone(), Some(MessageSection::Mime)))
+                .ok_or("Email MIME headers unavailable")?
+        } else {
+            header
+        };
+        let bytes = fetched
+            .section(&SectionPath::Part(path, None))
+            .ok_or("Email text part unavailable")?;
+        total += bytes.len();
+        if total > MAX_MESSAGE as usize {
+            return Err("Email text exceeds the bounded reader limit".into());
+        }
+        let mut raw = mime.to_vec();
+        if !raw.ends_with(b"\r\n\r\n") {
+            raw.extend_from_slice(b"\r\n");
+        }
+        raw.extend_from_slice(bytes);
+        let parsed = mailparse::parse_mail(&raw).map_err(|_| "Cannot parse email text part")?;
+        // Check MIME headers again; a server's BODYSTRUCTURE can omit disposition.
+        text_parts(
+            &parsed,
+            &mut mail.body,
+            &mut mail.html,
+            &mut mail.inline_images,
+        );
+    }
+    Ok(mail)
+}
+
+/// Resolve only ancestors named by the triggering message, in its queue,
+/// Inbox and Sent. Header names are claims; exact IDs and a shared claimed
+/// correspondent narrow context, and duplicate IDs are treated as ambiguous.
+pub(super) fn related_messages(
+    s: &mut Session,
+    c: &Config,
+    source: &MailRef,
+) -> Result<Vec<Mail>, String> {
+    let trigger = message_header(s, source)?;
+    let mut ids: Vec<String> = Vec::new();
+    for value in [trigger.in_reply_to.as_str(), trigger.references.as_str()] {
+        for id in value.split_whitespace().rev() {
+            if id.starts_with('<')
+                && id.ends_with('>')
+                && id.len() <= 255
+                && id != source.message_id
+                && !ids.iter().any(|old| old == id)
+            {
+                ids.push(id.to_owned());
+                if ids.len() == 10 {
+                    break;
+                }
+            }
+        }
+        if ids.len() == 10 {
+            break;
+        }
+    }
+    if ids.is_empty() {
+        return Ok(vec![]);
+    }
+    let correspondent = |mail: &Mail| -> Vec<String> {
+        [mail.from.as_str(), mail.reply_to.as_str()]
+            .iter()
+            .filter_map(|value| mailparse::addrparse(value).ok())
+            .flat_map(|addresses| {
+                addresses
+                    .iter()
+                    .filter_map(|address| match address {
+                        mailparse::MailAddr::Single(address) => Some(address.addr.to_lowercase()),
+                        _ => None,
+                    })
+                    .collect::<Vec<_>>()
+            })
+            .collect()
+    };
+    let contacts = correspondent(&trigger);
+    if contacts.is_empty() { return Ok(vec![]); }
+    let mut folders = vec![source.folder.as_str(), "INBOX", c.sent.as_str()];
+    folders.retain(|folder| {
+        !folder.is_empty() && *folder != c.metadata && *folder != c.notes && *folder != c.drafts
+    });
+    folders.sort_unstable();
+    folders.dedup();
+    let mut matches: HashMap<String, Vec<Mail>> = HashMap::new();
+    let mut ambiguous = std::collections::HashSet::new();
+    for folder in folders {
+        let validity = select(s, folder, None)?;
+        // One search per folder, then one bounded header fetch for exact matches.
+        let mut query = ids
+            .iter()
+            .rev()
+            .map(|id| quote(id).map(|value| format!("HEADER Message-ID {value}")))
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut query_expression = query.remove(0);
+        for term in query {
+            query_expression = format!("OR {term} ({query_expression})");
+        }
+        let found = s
+            .uid_search(format!("UNDELETED {query_expression}"))
+            .map_err(|_| "Cannot inspect related mail headers")?;
+        if found.len() > 30 {
+            return Err("Related header search is ambiguous; inspect the thread manually".into());
+        }
+        if found.is_empty() {
+            continue;
+        }
+        let mut uids: Vec<_> = found.into_iter().collect();
+        uids.sort_unstable();
+        let rows = s
+            .uid_fetch(
+                uids.iter()
+                    .map(u32::to_string)
+                    .collect::<Vec<_>>()
+                    .join(","),
+                "(UID BODY.PEEK[HEADER])",
+            )
+            .map_err(|_| "Cannot fetch related headers")?;
+        for row in rows.iter() {
+            let (Some(uid), Some(header)) = (row.uid, row.header()) else {
+                continue;
+            };
+            if !uids.contains(&uid) { continue; }
+            let mail = parse(
+                header,
+                MailRef {
+                    folder: folder.into(),
+                    validity,
+                    uid,
+                    message_id: String::new(),
+                },
+                0,
+                false,
+            )?;
+            let id = &mail.reference.message_id;
+            if !ids.contains(id) {
+                continue;
+            }
+            // Count every exact match, including one with a different correspondent.
+            if matches.contains_key(id) {
+                ambiguous.insert(id.clone());
+            }
+            matches.entry(id.clone()).or_default().push(mail);
+        }
+    }
+    let mut result = Vec::new();
+    for id in ids {
+        if ambiguous.contains(&id) {
+            continue;
+        }
+        if let Some(mut candidates) = matches.remove(&id) {
+            if candidates.len() == 1 {
+                let mail = candidates.pop().unwrap();
+                if !correspondent(&mail)
+                    .iter()
+                    .any(|address| contacts.contains(address))
+                    && !mail
+                        .recipients
+                        .iter()
+                        .any(|address| contacts.contains(&address.to_lowercase()))
+                {
+                    continue;
+                }
+                if result.len() < 3 {
+                    result.push(read_agent_text(s, &mail.reference)?);
+                } else {
+                    result.push(mail);
+                }
+            }
+        }
+    }
+    Ok(result)
+}
+
 const MAX_ATTACHMENT: usize = 10_000_000;
 const MAX_ATTACHMENT_MESSAGE: u32 = 16_000_000;
 
@@ -340,12 +679,24 @@ pub(super) fn email(
         .map_err(|_| "Cannot construct email; check its headers".into())
 }
 
+#[cfg(test)]
 pub(super) fn reply(
     s: &mut Session,
     c: &Config,
     secret: &str,
     request: &Request,
     r: &MailRef,
+) -> Result<serde_json::Value, String> {
+    reply_with_effect(s, c, secret, request, r, None)
+}
+
+pub(super) fn reply_with_effect(
+    s: &mut Session,
+    c: &Config,
+    secret: &str,
+    request: &Request,
+    r: &MailRef,
+    mut effect: Option<&mut Effect>,
 ) -> Result<serde_json::Value, String> {
     if request.action == "send" && !c.allow_send {
         return Err("Sending is disabled for this project mailbox. Save a draft or explicitly enable sending in Email settings.".into());
@@ -366,7 +717,7 @@ pub(super) fn reply(
             request.operation_id
         ))
     } else {
-        None
+        effect.as_deref().map(Effect::message_id)
     };
     let mut outgoing = c.clone();
     outgoing.address = selected_sender(c, &request.sender)?;
@@ -381,9 +732,11 @@ pub(super) fn reply(
     let raw = message.formatted();
     if request.action == "draft" {
         ensure(s, &c.drafts)?;
+        if let Some(effect) = effect.as_deref() { effect.begin()?; }
         s.append_with_flags(wire_folder(&c.drafts), raw, &[imap::types::Flag::Draft])
             .map_err(|_| "Could not save reply draft")?;
-        return Ok(serde_json::json!({"saved":"draft"}));
+        let result = serde_json::json!({"saved":"draft"});
+        return if let Some(effect) = effect.as_deref_mut() { effect.finish(result) } else { Ok(result) };
     }
     if !c.allow_send {
         return Err("Sending is disabled for this project mailbox. Save a draft or explicitly enable sending in Email settings.".into());

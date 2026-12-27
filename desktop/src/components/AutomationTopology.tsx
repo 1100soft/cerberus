@@ -30,12 +30,12 @@ function edgeContext(edge: TopologyEdge) {
   const flags = input.flags.length ? ` · flags ${input.flags.join(', ')}` : '';
   const branch = filters.commitBranch && (filters.commitBranch !== '*' || filters.commitAllExcept) ?
     ` · ${filters.commitAllExcept ? 'except ' : 'branch '}${filters.commitBranch}` : '';
-  const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient].filter(Boolean).join(' · ');
+  const mail = [filters.feedbackPath?.filter(part => !part.startsWith('\0')).join('/') || filters.feedbackFolder, filters.emailRecipient, filters.emailState].filter(Boolean).join(' · ');
   const approval = output.kind==='handoff' && output.generated==='reviewed' ? ' · Approved change requiring assessment (including legacy verdicts)' : '';
   const producer = edge.trigger === 'commit' && filters.architectureProducerId ?
     ` · producer ${filters.architectureProducerId} · changed paths and Git checks unknown` : '';
   const uncertainty = edge.trigger === 'feedback' ?
-    ` · recipient unknown${edge.folderMatch === 'unresolved' ? ' · folder match unresolved' : ''}` :
+    ` · recipient unknown${filters.emailState?' · message state unknown':''}${edge.folderMatch === 'unresolved' ? ' · folder match unresolved' : ''}` :
     edge.trigger === 'commit' ? ' · output branch and commit classification unknown' :
     edge.compatibility === 'uncertain' ? ' · output flags unknown' : '';
   return `Set ${input.setIndex + 1} · ${conditions}${flags}${branch}${filters.commitContent ? ` · ${filters.commitContent} commit` : ''}${mail ? ` · ${mail}` : ''}${approval}${producer}${uncertainty}`;
@@ -96,7 +96,7 @@ function GraphConnections({layout, routes, strokes, zoom, names, highlight, setH
       const evidence = matches.map(match=>[
         edgeContext(match),
         match.mailbox && match.mailbox !== 'available' && mailboxLabel[match.mailbox],
-        ...match.precedence?.map(rule=>`${rule.title}${rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence ${rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}`) || [],
+        ...match.precedence?.map(rule=>`${rule.title}${rule.priority!==undefined ? ` (priority ${rule.priority})` : ''} takes precedence ${rule.recipient ? `for ${rule.recipient}` : 'for any recipient'}${rule.state ? ` · ${rule.state}` : ''}`) || [],
       ].filter(Boolean).join(' · ')).join(' | ');
       const label = active && highlight.side === 'trigger' ?
         `Edit ${names.get(edge.to)} · ${edge.trigger} · Set ${selectedMatch.input.setIndex+1}` :

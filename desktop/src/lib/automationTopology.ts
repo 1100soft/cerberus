@@ -34,8 +34,8 @@ export type TopologyEdge = {
   compatibility: 'compatible' | 'uncertain';
   mailbox?: MailboxAvailability;
   folderMatch?: 'matched' | 'unresolved';
-  precedence?: { id: string; title: string; priority?: number; recipient?: string; phase: 'poll' | 'dispatch' }[];
-  filters: Pick<SavedPrompt, 'commitBranch' | 'commitAllExcept' | 'commitContent' | 'architectureProducerId' | 'feedbackPath' | 'feedbackFolder' | 'emailRecipient'>;
+  precedence?: { id: string; title: string; priority?: number; recipient?: string; state?: SavedPrompt['emailState']; phase: 'poll' | 'dispatch' }[];
+  filters: Pick<SavedPrompt, 'commitBranch' | 'commitAllExcept' | 'commitContent' | 'architectureProducerId' | 'feedbackPath' | 'feedbackFolder' | 'emailRecipient' | 'emailState'>;
 };
 
 export function inTopologyProject(job: SavedPrompt, project: Repository) {
@@ -63,7 +63,7 @@ function topologyEvents(job: SavedPrompt, sets: ReturnType<typeof externalCondit
     const folder = filters.feedbackPath?.length ? folderPathLabel(filters.feedbackPath) : filters.feedbackFolder;
     const details = [filters.commitContent, filters.commitBranch &&
       (filters.commitAllExcept ? 'except ' + filters.commitBranch : filters.commitBranch),
-      filters.emailRecipient, folder, conditions.includes('interval') && job.minutes + ' min'];
+      filters.emailRecipient, filters.emailState, folder, conditions.includes('interval') && job.minutes + ' min'];
     const title = [conditions.map(condition => labels[condition]).join(' + '), ...details].filter(Boolean).join(' · ');
     return {id: JSON.stringify(['event', job.id, setIndex]), title, setIndex, condition: conditions[0]};
   });
@@ -90,6 +90,7 @@ function edgeFilters(job: SavedPrompt, conditions: TopologyEdge['input']['condit
     filters.feedbackPath = job.feedbackPath;
     filters.feedbackFolder = job.feedbackFolder;
     filters.emailRecipient = job.emailRecipient;
+    filters.emailState = job.emailState;
   }
   return filters;
 }
@@ -145,7 +146,7 @@ export function deriveAutomationTopology(
         node.outputs.push({kind: 'commit', id: 'declared-commit', name: 'May commit', conditional: false, matched: false});
       } else {
         node.outputs.push({...output, id: JSON.stringify(['mail-move', output.destination]),
-          name: `May move mail to ${folderPathLabel(output.destination)}`, conditional: false, matched: false});
+          name: `${job.nativeMailMove?'Move':'May move'} mail to ${folderPathLabel(output.destination)}`, conditional: false, matched: false});
       }
     }
     nodes.push(node);
@@ -186,7 +187,7 @@ export function deriveAutomationTopology(
             const poll = preemptsEmailAtPoll(candidate.job, job);
             const dispatch = preemptsSharedTrigger(candidate.job, job) && triggerCompetitors(job,[candidate.job]).length > 0;
             if (poll || dispatch) precedence.set(candidate.job.id, {id:candidate.job.id, title: candidate.job.title, priority:candidate.job.emailPriority,
-              recipient: candidate.job.emailRecipient, phase: poll ? 'poll' : 'dispatch'});
+              recipient: candidate.job.emailRecipient, state:candidate.job.emailState, phase: poll ? 'poll' : 'dispatch'});
           }
           output.matched = true;
           edges.push({id: JSON.stringify([node.id,output.id,job.id,input.id]), from: node.id, to: job.id,

@@ -443,7 +443,8 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
         let tracking = tracking_run_id.as_deref().or(automation_run_id.as_deref())
             .map(|id| commit_provenance::environment(&environment_root, &repo, &repository_id, id))
             .transpose()?;
-        let mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
+        let mut mail_env = feedback::environment(&environment_root, &repository_id, read_only)?;
+        feedback::bind_mail_role(&environment_root,&repository_id,tracking_run_id.as_deref().or(automation_run_id.as_deref()),&mut mail_env)?;
         let issue_env = issue_feedback::environment(&environment_root, &repository_id, read_only)?;
         Ok::<_, operation_failure::OperationFailure>((repo, key, tracking, mail_env, issue_env))
     }).await.map_err(|error| operation_failure::OperationFailure::preflight("applicationDefect",error.to_string()))?
@@ -716,7 +717,8 @@ async fn handoff_output_path(repository_id:String,name:String,run_id:String,stat
 #[tauri::command]
 async fn publish_handoff(repository_id:String,name:String,run_id:String,payload:Option<String>,expected_reviewed_sha:Option<String>,state:State<'_,AppState>)->Result<bool,String>{
     let db = state.db.clone();
-    tauri::async_runtime::spawn_blocking(move || { let repository=db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}if let Some(sha)=expected_reviewed_sha{handoffs::validate_review_checkpoint(&repository,&name,&run_id,&sha)?;}handoffs::publish(&repository,&name,&run_id) })
+    let root = state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move || { let repository=db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}feedback::validate_mail_handoff(&root,&repository,&repository_id,&name,&run_id)?;if let Some(sha)=expected_reviewed_sha{handoffs::validate_review_checkpoint(&repository,&name,&run_id,&sha)?;}handoffs::publish(&repository,&name,&run_id) })
         .await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
