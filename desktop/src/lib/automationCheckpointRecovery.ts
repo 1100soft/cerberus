@@ -25,6 +25,9 @@ export async function recoverNotificationAutomations(runtime: RecoveryRuntime){
       const log=await api.readAutomationLog(job.id,summary.repositoryId,summary.runId);
       // Recheck after the read: recovery must never finalize an active execution.
       if(runtime.isRunActive(log.runId)||await api.automationRetrySuccessorActive(log)||log.status!=='running')continue;
+      // Mail effects must retain their original reference and retry snapshot.
+      // recoverFeedbackRuns owns their receipt-aware recovery.
+      if(log.feedback||log.retry?.job.nativeMailMove)continue;
       const delivered=currentAutomationNotices().some(notice=>notice.automationId===job.id&&notice.repositoryId===log.repositoryId&&notice.runId===log.runId&&notice.status==='message');
       const confirmed=delivered&&!log.activity;
       const recovered:AutomationLog={...log,recovery:confirmed?undefined:recoveryFor(new AutomationOperationError('uncertainEffect','Notification delivery or emission was not confirmed.')),status:confirmed?'completed':'error',response:delivered?log.command:log.response,stderr:confirmed?log.stderr:'The app restarted before notification completion was recorded. Delivery or handoff emission could not be confirmed. Future triggers remain enabled; this run was not replayed.',retry:undefined};

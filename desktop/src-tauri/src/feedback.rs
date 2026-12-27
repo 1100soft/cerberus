@@ -1,14 +1,17 @@
 //! Mailbox-backed feedback. Connection settings and trusted certificates live on disk; content and
 //! processing receipts stay on IMAP. Passwords never cross read IPC or agent env.
 mod connection;
+mod effects;
 mod folders;
 mod messages;
 mod polling;
+mod policy;
 mod settings;
 
 pub use folders::{setup, setup_batch, setup_operation, FolderBatch, FolderNode, FolderOperation};
 pub use settings::{config, save};
 use connection::*;
+use effects::*;
 use folders::*;
 use messages::*;
 use polling::*;
@@ -106,6 +109,7 @@ pub struct MailRef {
 pub struct Mail {
     #[serde(flatten)]
     pub reference: MailRef,
+    pub recipients: Vec<String>,
     pub subject: String,
     pub from: String,
     pub reply_to: String,
@@ -128,6 +132,7 @@ pub struct Request {
     pub action: String,
     pub sender: String,
     pub flag: String,
+    pub expected_state: String,
     pub folder: String,
     pub message: Option<MailRef>,
     pub attachment_index: Option<usize>,
@@ -410,9 +415,21 @@ fn read_only_request(action:&str)->bool {
     matches!(action,"folderTree"|"folderNames"|"folders"|"folderStatus"|"list"|"read"|"attachments"|"attachment"|"status"|"test")
 }
 fn overview_request(action:&str)->bool {
-    matches!(action,"folderTree"|"folderNames"|"folders"|"folderStatus"|"status"|"test")
+    matches!(action,"folderTree"|"folderNames"|"folders"|"folderStatus"|"status"|"test"|"poll")
 }
 pub fn execute(root: &Path, id: &str, mut request: Request) -> Result<serde_json::Value, String> {
+    if request.action == "nativeMove" {
+        use sha2::{Digest, Sha256};
+        if !valid_id(&request.subscription) { return Err("Native move requires an automation identifier".into()); }
+        let reference=request.message.as_ref().ok_or("Native move requires an exact message reference")?;
+        let input=serde_json::to_vec(&("native-mail-move-v1",id,&request.subscription,reference)).map_err(|e|e.to_string())?;
+        request.operation_id=format!("{:x}",Sha256::digest(input));
+        request.action="move".into();
+    }
+    execute_scoped(root, id, request, None)
+}
+fn execute_scoped(root: &Path, id: &str, mut request: Request, policy: Option<&policy::Policy>) -> Result<serde_json::Value, String> {
+    if let Some(policy) = policy { policy.validate(&mut request)?; }
     let read_only=read_only_request(&request.action);
     let lock = mailbox_lock(root, id)?;
     let _guard = if read_only {None}else{Some(lock.lock().map_err(|_| "The mailbox operation queue failed inside Cerberus. Reopen the app and try again.")?)};
@@ -463,33 +480,88 @@ pub fn execute(root: &Path, id: &str, mut request: Request) -> Result<serde_json
                 Ok(serde_json::json!({"created":true}))
             }
             "list" => Ok(serde_json::to_value(list(s,name,request.message.as_ref().map(|r| r.uid))?).unwrap()),
-            "read" => Ok(serde_json::to_value(read(s,request.message.as_ref().ok_or("Choose an email")?,)?).unwrap()),
+            "read" => {
+                let r=request.message.as_ref().ok_or("Choose an email")?;
+                let mail=if policy.is_some() { read_agent_text(s,r)? } else { read(s,r)? };
+                Ok(serde_json::to_value(mail).unwrap())
+            }
             "attachments" => list_attachments(s, request.message.as_ref().ok_or("Choose an email")?),
             "attachment" => download_attachment(s, request.message.as_ref().ok_or("Choose an email")?,
                 request.attachment_index.ok_or("Choose a zero-based attachment index")?, &attachment_directory()?),
 
             "move" => {
                 let r = request.message.as_ref().ok_or("Choose an email")?;
-                message_header(s, r)?;
                 folder(&request.destination)?;
+                if let Some(policy) = policy { policy.validate_destination(s, &c, &request.destination)?; }
                 if request.destination == c.metadata || r.folder == c.metadata {
                     return Err("Automation receipt folder is reserved".into());
                 }
-                ensure(s, &request.destination)?;
-                select(s, &r.folder, Some(r.validity))?;
-                s.uid_mv(r.uid.to_string(),wire_folder(&request.destination)).map_err(|_|"Moving failed. The server must support UID MOVE; no copy/delete fallback is used to avoid deleting other messages.")?;
-                Ok(serde_json::json!({"moved":true}))
+                if !request.operation_id.is_empty() && [c.notes.as_str(),c.sent.as_str(),c.drafts.as_str()].iter().any(|folder| *folder == request.destination || *folder == r.folder) {
+                    return Err("Replay-aware moves cannot use protected folders".into());
+                }
+                let mut effect = Effect::open(root, &c, &request, r, &request.destination)?;
+                if let Some(effect) = effect.as_mut() {
+                    if let Some(result) = effect.replay(s, &request.destination)? { return Ok(result); }
+                }
+                message_header(s, r)?;
+                if !request.expected_state.is_empty() {
+                    let rows=s.uid_fetch(r.uid.to_string(), "(UID FLAGS)").map_err(|_|"Cannot check source message state")?;
+                    let row=rows.iter().find(|row|row.uid==Some(r.uid)).ok_or("Source message moved")?;
+                    let read=row.flags().contains(&imap::types::Flag::Seen);
+                    let starred=row.flags().contains(&imap::types::Flag::Flagged);
+                    let matches=match request.expected_state.as_str() {"read"=>read,"unread"=>!read,"starred"=>starred,"unstarred"=>!starred,_=>false};
+                    if !matches { return Err("Message state changed before the configured move".into()); }
+                }
+                // Replay-aware automation moves require an existing destination.
+                if effect.is_none() { ensure(s, &request.destination)?; }
+                else { select(s, &request.destination, None)?; }
+                let source_mailbox=select_mailbox(s, &r.folder, Some(r.validity))?;
+                if let Some(effect) = effect.as_mut() {
+                    effect.begin_move(s,r,source_mailbox.permanent_flags.contains(&imap::types::Flag::MayCreate))?;
+                    let response = s.run_command_and_read_response(format!("UID MOVE {} {}", r.uid, quote(&wire_folder(&request.destination))?))
+                        .map_err(|_| "Moving failed or its outcome is uncertain; inspect the mailbox")?;
+                    let mut reference = moved_reference(&response, r, &request.destination);
+                    if reference.is_none() {
+                        reference=effect.reconcile_move(s,r,&request.destination)?;
+                    }
+                    let result=effect.finish(serde_json::json!({"moved":true,"reference":reference}))?;
+                    if let Some(reference)=reference { effect.clear_move_marker(s,&reference); }
+                    Ok(result)
+                } else {
+                    s.uid_mv(r.uid.to_string(),wire_folder(&request.destination)).map_err(|_|"Moving failed. The server must support UID MOVE; no copy/delete fallback is used to avoid deleting other messages.")?;
+                    Ok(serde_json::json!({"moved":true}))
+                }
             }
-            "draft" | "send" => reply(s,&c,&secret,&request,request.message.as_ref().ok_or("Choose an email")?),
+            "draft" | "send" => {
+                let r = request.message.as_ref().ok_or("Choose an email")?;
+                let mut effect = if request.action == "draft" { Effect::open(root, &c, &request, r, &c.drafts)? } else { None };
+                if let Some(effect) = effect.as_mut() {
+                    if let Some(result) = effect.replay(s, &c.drafts)? { return Ok(result); }
+                }
+                reply_with_effect(s,&c,&secret,&request,r,effect.as_mut())
+            }
             "note" => {
                 let r = request.message.as_ref().ok_or("Choose an email")?;
+                let mut effect = Effect::open(root, &c, &request, r, &c.notes)?;
+                if let Some(effect) = effect.as_mut() {
+                    if let Some(result) = effect.replay(s, &c.notes)? { return Ok(result); }
+                }
                 let source = message_header(s, r)?;
-                let note = email(&c,&c.address,&format!("Internal note: {}", source.subject),&request.text,Some(r),None)?;
+                let note = email(&c,&c.address,&format!("Internal note: {}", source.subject),&request.text,Some(r),effect.as_ref().map(Effect::message_id))?;
                 ensure(s, &c.notes)?;
+                if let Some(effect) = effect.as_ref() { effect.begin()?; }
                 s.append_with_flags(wire_folder(&c.notes),note.formatted(),&[imap::types::Flag::Seen]).map_err(|_| "Could not append internal note")?;
-                Ok(serde_json::json!({"saved":"note","sent":false}))
+                let result = serde_json::json!({"saved":"note","sent":false});
+                if let Some(effect) = effect.as_mut() { effect.finish(result) } else { Ok(result) }
             }
             "poll" => poll(s, &c, &request, name),
+            "handled" => {
+                let r = request.message.as_ref().ok_or("Choose an email")?;
+                let key = subscription_key(&request, &r.folder);
+                let ids = receipt_ids(s, &c, &key)?;
+                Ok(serde_json::json!(ids.contains(&URL_SAFE_NO_PAD.encode(identity(r))) ||
+                    ids.contains(&URL_SAFE_NO_PAD.encode(legacy_identity(r)))))
+            }
             "ack" => {
                 let r = request.message.as_ref().ok_or("Choose an email")?;
                 acknowledge(s, &c, &request, r)?;
@@ -532,11 +604,12 @@ pub fn cli_main() -> Option<i32> {
         {
             return Err("Analyze mode permits only reading email; use an edit automation for mailbox changes.".into());
         }
-        if matches!(request.action.as_str(), "ack" | "poll" | "test" | "status") {
+        if matches!(request.action.as_str(), "ack" | "handled" | "poll" | "nativeMove" | "test" | "status") {
             return Err("This operation is reserved for the automation scheduler".into());
         }
         let message=request.message.clone();
-        let result=execute(Path::new(&root), &id, request)?;
+        let policy=policy::current(Path::new(&root), &id)?;
+        let result=execute_scoped(Path::new(&root), &id, request, policy.as_ref())?;
         if let Some(message)=message { crate::item_activity::record(Path::new(&root),&id,Some(message),None); }
         Ok(result)
     })();
@@ -550,6 +623,18 @@ pub fn cli_main() -> Option<i32> {
             Some(1)
         }
     }
+}
+pub fn validate_mail_handoff(root:&Path, repository:&Path, project:&str, name:&str, run:&str) -> Result<(),String> {
+    policy::validate_handoff(root,repository,project,name,run)
+}
+pub fn authorize_mail_role_issue(root: &Path, project: &str, request: &mut crate::issue_feedback::Request) -> Result<bool, String> {
+    let Some(policy) = policy::current(root, project)? else { return Ok(true) };
+    if !policy.allows_issue_write() { return Ok(false); }
+    if request.action == "update" { return Err("Mail feedback can create or comment on scoped issues".into()); }
+    if matches!(request.action.as_str(), "create" | "comment") {
+        request.operation_id = policy.operation_id("issue-intake");
+    }
+    Ok(true)
 }
 pub fn environment(
     root: &Path,
@@ -801,7 +886,7 @@ mod tests {
         assert!(path(Path::new("/tmp"), "../other").is_err());
     }
     #[test]
-    fn receipt_identity_survives_moves_but_not_distinct_replies() {
+    fn receipt_identity_distinguishes_arrivals_even_with_duplicate_message_ids() {
         let r = MailRef {
             folder: "INBOX".into(),
             validity: 1,
@@ -813,7 +898,9 @@ mod tests {
             uid: 50,
             ..r.clone()
         };
-        assert_eq!(identity(&r), identity(&moved));
+        assert_ne!(identity(&r), identity(&moved));
+        assert_ne!(identity(&r), identity(&MailRef { uid: 3, ..r.clone() }));
+        assert_ne!(identity(&r), identity(&MailRef { validity: 2, ..r.clone() }));
         assert_ne!(
             receipt_key("job", 1, "INBOX"),
             receipt_key("job", 1, "Ready")
@@ -1150,6 +1237,51 @@ mod wire_tests {
             uid: 2,
             message_id: "<feedback@example.org>".into(),
         }
+    }
+    #[test]
+    fn mail_role_reader_fetches_text_without_binary_attachment() {
+        let header=HEADER;
+        let body_structure=r#"(("TEXT" "PLAIN" ("CHARSET" "UTF-8") NIL NIL "7BIT" 5 1 NIL NIL NIL NIL)("APPLICATION" "PDF" ("NAME" "report.pdf") NIL NIL "BASE64" 2000000 NIL ("ATTACHMENT" ("FILENAME" "report.pdf")) NIL NIL) "MIXED" ("BOUNDARY" "fixture") NIL NIL NIL)"#;
+        let mime="Content-Type: text/plain; charset=UTF-8\r\n\r\n";
+        let (root,port,server)=fixture(vec![
+            ("SELECT",SELECT.into()),
+            ("BODYSTRUCTURE",format!("* 1 FETCH (UID 2 FLAGS () BODY[HEADER] {{{}}}\r\n{} BODYSTRUCTURE {})\r\n",header.len(),header,body_structure)),
+            ("BODY.PEEK[1.MIME] BODY.PEEK[1]",format!("* 1 FETCH (UID 2 BODY[1.MIME] {{{}}}\r\n{} BODY[1] {{5}}\r\nhello)\r\n",mime.len(),mime)),
+        ]);
+        let c=config_for(root.path(),port);
+        let mut s=connect(&c,"fixture-secret").unwrap();
+        let mail=read_agent_text(&mut s,&reference()).unwrap();
+        assert_eq!(mail.body.trim(),"hello");
+        assert_eq!(mail.attachments,vec!["report.pdf"]);
+        s.logout().unwrap();
+        server.join().unwrap();
+    }
+    #[test]
+    fn uncertain_append_reconciles_exact_generated_message_id() {
+        let root=tempfile::tempdir().unwrap();
+        let mut c=config_for(root.path(), 1);
+        c.notes="Notes".into();
+        let source=reference();
+        let request=Request { scope:"project".into(),action:"note".into(),operation_id:"stable-note".into(),text:"private body".into(),..Default::default() };
+        let effect=Effect::open(root.path(),&c,&request,&source,&c.notes).unwrap().unwrap();
+        effect.begin().unwrap();
+        let marker=effect.message_id();
+        let (_fixture_root,port,server)=fixture(vec![
+            ("SELECT",SELECT.into()),
+            ("UID SEARCH","* SEARCH 2\r\n".into()),
+            ("UID FETCH",fetched(true,&format!("Message-ID: {marker}\r\n\r\n"))),
+        ]);
+        let fixture_config=config_for(_fixture_root.path(),port);
+        let mut session=connect(&fixture_config,"fixture-secret").unwrap();
+        let mut retry=Effect::open(root.path(),&c,&request,&source,&c.notes).unwrap().unwrap();
+        assert_eq!(retry.replay(&mut session,&c.notes).unwrap().unwrap()["reference"]["uid"],2);
+        let mut finished=Effect::open(root.path(),&c,&request,&source,&c.notes).unwrap().unwrap();
+        assert_eq!(finished.replay(&mut session,&c.notes).unwrap().unwrap()["saved"],"note");
+        let receipt=fs::read_to_string(root.path().join("email-operations/project/stable-note.json")).unwrap();
+        assert!(!receipt.contains("private body"));
+        assert!(Effect::open(root.path(),&c,&request,&MailRef { uid:3,..source },&c.notes).is_err());
+        session.logout().unwrap();
+        server.join().unwrap();
     }
     #[test]
     fn folder_subscription_sync_adds_only_missing_selectable_folders() {
@@ -1815,7 +1947,7 @@ mod wire_tests {
     }
     #[test]
     fn polling_catches_old_mail_moved_after_baseline_and_suppresses_handled_ids() {
-        let event = URL_SAFE_NO_PAD.encode(identity(&reference()));
+        let event = URL_SAFE_NO_PAD.encode(identity(&MailRef { uid: 3, ..reference() }));
         let mut steps = vec![
             ("EXAMINE", SELECT.into()),
             ("SELECT", SELECT.into()),

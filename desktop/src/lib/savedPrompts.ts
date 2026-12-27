@@ -12,9 +12,9 @@ import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
 import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
 export { savedPrompts, subscribeSavedPrompts } from './automationStore';
 import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
-import { completedProducerHandoffs, requiresCompletedHandoffProducer, nativeDeliveryDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, ciInfrastructureDefinitionError } from './automationDefinition';
+import { completedProducerHandoffs, requiresCompletedHandoffProducer, nativeDeliveryDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, commitBranchPatterns, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, automationRequiresMailbox, validDeclaredOutputs, matchesArchitectureProducer, ciInfrastructureDefinitionError, emailRoleDefinitionError, nativeMailMoveDefinitionError } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns } from './automationDefinition';
-import {triggerCompetitors,triggerConflict,matchesRecipient,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
+import {triggerCompetitors,triggerConflict,matchesRecipient,matchesEmailState,preemptsEmailAtPoll,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
 import {resolveFeedbackFolder,mailboxScopeKey} from './feedbackFolders';
 import {feedback,mailKey,mailReference,type MailRef} from './feedback';
@@ -371,7 +371,7 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
- const error=nativeDeliveryDefinitionError(job,automationConditionSets(job))||ciInfrastructureDefinitionError(job,automationConditionSets(job));
+ const error=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job))||ciInfrastructureDefinitionError(job,automationConditionSets(job));
  if(error)throw Error(error);
 
  if(job.scope==='app'){
@@ -624,12 +624,13 @@ async function scheduledMailboxEligible(job:SavedPrompt,repositoryId:string){
   catch(error){console.warn('Could not inspect automation mailbox scope:',error);return false;}
 }
 const inboxBatches=new Set<string>();
-export async function collectInboxReferences(repositoryId:string):Promise<MailRef[]>{
- const references:MailRef[]=[];let before:MailRef|undefined,validity:number|undefined;
+type MailArrival=MailRef&{recipients?:string[];read?:boolean;starred?:boolean};
+export async function collectInboxReferences(repositoryId:string):Promise<MailArrival[]>{
+ const references:MailArrival[]=[];let before:MailRef|undefined,validity:number|undefined;
  while(true){
-  const rows=await feedback.request<MailRef[]>(repositoryId,{action:'list',folder:'INBOX',...(before?{message:before}:{})},true);
+  const rows=await feedback.request<MailArrival[]>(repositoryId,{action:'list',folder:'INBOX',...(before?{message:before}:{})},true);
   if(!rows.length)break;
-  for(const row of rows){const ref=mailReference(row);if(!Number.isInteger(ref.uid)||ref.uid<=0||ref.folder!=='INBOX'||before&&ref.uid>=before.uid)throw Error('Inbox changed while collecting messages. Refresh and retry.');if(validity!==undefined&&ref.validity!==validity)throw Error('Inbox was reset. Refresh and retry.');validity=ref.validity;references.push(ref);}
+  for(const row of rows){const ref=mailReference(row);if(!Number.isInteger(ref.uid)||ref.uid<=0||ref.folder!=='INBOX'||before&&ref.uid>=before.uid)throw Error('Inbox changed while collecting messages. Refresh and retry.');if(validity!==undefined&&ref.validity!==validity)throw Error('Inbox was reset. Refresh and retry.');validity=ref.validity;references.push({...ref,recipients:row.recipients,read:row.read,starred:row.starred});}
   const next=rows.reduce((a,b)=>a.uid<b.uid?a:b);before=mailReference(next);if(rows.length<50)break;
  }
  return references;
@@ -685,7 +686,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     await enqueueAutomaticArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',crypto.randomUUID(),[]);
     return;
   }
-  const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+  const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job));
   if(nativeError){
     if(incoming)await releaseIncomingHandoff(incoming);
     deliveryStatus(job,nativeError,true);
@@ -738,10 +739,38 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     }
   }
   if(job.inboxBatch&&manual&&!mail){
-    const project=runtimeRepositoryId||job.repositoryId,key=JSON.stringify([id,project]);
-    if(inboxBatches.has(key))throw Error('Inbox triage is already running for this project.');
-    inboxBatches.add(key);
-    try{const messages=await collectInboxReferences(project);for(const message of messages){if(!jobs.some(item=>item.id===id&&(!job.enabled||item.enabled)))break;if(currentAutomationRuns().some(run=>run.repositoryId===project&&run.feedback&&mailKey(run.feedback)===mailKey(message)))continue;const started=Date.now();await runSavedPrompt(id,true,project,undefined,undefined,undefined,undefined,['manual'],undefined,manualInputValues,message);if(currentAutomationLogs(id).some(log=>log.repositoryId===project&&log.feedback&&mailKey(log.feedback)===mailKey(message)&&log.createdAt>=started&&log.status==='error'))throw Error('Inbox triage paused after a blocked message. Open its log and retry that message before rerunning the batch.');}if(!messages.length)addAutomationNotice({automationId:id,repositoryId:project,title:'Inbox is empty',message:'No emails to triage.',status:'message'});}finally{inboxBatches.delete(key);}return;
+    const project=runtimeRepositoryId||job.repositoryId;
+    if(inboxBatches.has(project))throw Error('Inbox triage is already running for this project.');
+    inboxBatches.add(project);
+    try{
+      const config=await feedback.config(project);
+      if(!config?.enabled)throw Error('Configure Email before running Inbox triage.');
+      const folderNodes=await feedback.setup(project,config);
+      const messages=await collectInboxReferences(project);
+      for(const message of messages){
+        if(!jobs.some(item=>item.id===id&&(!job.enabled||item.enabled)))break;
+        const latestConfig=await feedback.config(project);
+        if(!latestConfig?.enabled||mailboxScopeKey(latestConfig)!==mailboxScopeKey(config))
+          throw Error('Mailbox changed during Inbox triage. Refresh and retry.');
+        if(currentAutomationRuns().some(run=>run.repositoryId===project&&run.feedback&&mailKey(run.feedback)===mailKey(message)))continue;
+        if([...pendingConditionEvents.values()].some(pending=>pending.repositoryId===project&&pending.events.feedback?.feedback&&mailKey(pending.events.feedback.feedback)===mailKey(message)))continue;
+        const candidates=emailArrivalCandidates(project,'INBOX',message,config,folderNodes)
+          .filter(rule=>automationConditionSets(rule).some(set=>set.length===1&&set[0]==='feedback'));
+        const winners=candidates.filter(rule=>!candidates.some(other=>preemptsEmailAtPoll(other,rule)));
+        for(const rule of winners.length?winners:[job]){
+          const automatic=rule.id!==id;
+          const since=rule.feedbackSince||Date.now();
+          if(automatic&&!rule.feedbackSince)change(rule.id,{feedbackSince:since});
+          if(automatic&&await feedback.request<boolean>(project,{action:'handled',message:mailReference(message),subscription:rule.id,since}))continue;
+          const started=Date.now();
+          await runSavedPrompt(rule.id,!automatic,project,undefined,undefined,undefined,undefined,automatic?['feedback']:['manual'],undefined,automatic?undefined:manualInputValues,message);
+          if(currentAutomationLogs(rule.id).some(log=>log.repositoryId===project&&log.feedback&&mailKey(log.feedback)===mailKey(message)&&log.createdAt>=started&&log.status==='error'))
+            throw Error('Inbox triage paused after a blocked message. Open its log and retry that message before rerunning the batch.');
+        }
+      }
+      if(!messages.length)addAutomationNotice({automationId:id,repositoryId:project,title:'Inbox is empty',message:'No emails to triage.',status:'message'});
+    }finally{inboxBatches.delete(project);}
+    return;
   }
   const executionKey=appContext?JSON.stringify([id,'automationFailed',appContext.failure.automationId,appContext.failure.repositoryId,appContext.failure.runId]):contextKey(id,runtimeRepositoryId||'',eventBranch||ciRun?.headBranch||undefined,eventSha||ciRun?.headSha,incoming,mail,ciRun);
   if(hasAutomationRun(executionKey)){if(appContext)throw Error('This failure is already being processed.');if(incoming)await releaseIncomingHandoff(incoming);return;}
@@ -813,8 +842,18 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       log.executionPhase='dispatching';await checkpointAutomationLog(log);
       if(!appContext&&mail&&!(retry?.manual??manual))await feedback.request(repositoryId,{action:'ack',message:mail,subscription:id,since:job.feedbackSince});
       if(job.kind==='notification'){
+        if(job.nativeMailMove){
+          if(!mail)throw Error('Native mail move requires a triggering message reference.');
+          const config=await feedback.config(repositoryId);
+          if(!config?.enabled)throw Error('Mailbox is unavailable.');
+          const nodes=await feedback.setup(repositoryId,config);
+          const output=job.declaredOutputs?.find(item=>item.kind==='mail-move');
+          const destination=output&&resolveFeedbackFolder(config,nodes,{feedbackPath:output.destination});
+          if(!destination||destination===mail.folder)throw Error('Configured destination is unavailable or matches the source.');
+          await feedback.request(repositoryId,{action:'nativeMove',message:mail,destination,subscription:id,expectedState:job.emailState});
+        }
         incomingStarted=true;
-        addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} · ${repositoryLabel}`,message:job.prompt,status:'message'});
+        addAutomationNotice({automationId:id,repositoryId,runId,title:`${job.title} · ${repositoryLabel}`,message:job.prompt,status:'message'},mail?JSON.stringify(['mail-notice-v1',id,repositoryId,mailKey(mail)]):undefined);
         const emissionId=runId;let emissionError='';
         for(const {name,conditional} of (job.emitsHandoffs||[]).map(emittedHandoff)){if(conditional)continue;try{if(await api.publishHandoff(handoffRepository,name,emissionId,job.prompt)){log.emittedHandoffs!.push(name);if(!completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);}}catch(error){failures++;emissionError+=` Could not emit ${name}: ${String(error)}`;}}
         const finalLog:AutomationLog={...log,retry:undefined,status:emissionError?'error':'completed',response:job.prompt,stderr:emissionError};
@@ -1371,7 +1410,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
     }
     const ready: {key:string;job:SavedPrompt;pending:PendingConditions;conditions:Trigger[];handoffId?:string}[]=[];
     for(const job of jobs.filter(item=>item.enabled&&composite(item)&&!triggerConflict(item,jobs))){
-      const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job));
+      const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job));
       if(nativeError){deliveryStatus(job,nativeError,true);continue;}
       const conditions=automationConditions(job);
       if(conditions.includes('handoff')&&validHandoffName(job.handoffName||'')){
@@ -1725,6 +1764,21 @@ function reportEmailPollingFailure(repositoryId:string,repositoryLabel:string,au
   feedbackNoticeAt.set(repositoryId,now);
   addAutomationNotice({automationId:'email-monitor',repositoryId,title,message:`Mailbox polling could not check ${folder||'the watched folder'} (${automationTitle}). This does not mean an email agent failed. Checks will retry automatically; automations remain enabled.`,details:String(reason),steps:['Open Email and select this project to inspect the affected folder.','For a local mail bridge, check that it is running. Change connection settings only if the mailbox itself cannot be opened.'],status:'message'});
 }
+function emailArrivalCandidates(project:string,folder:string,arrival:MailArrival,config:NonNullable<Awaited<ReturnType<typeof feedback.config>>>,nodes:Awaited<ReturnType<typeof feedback.setup>>){
+  const rules=jobs.filter(rule=>rule.enabled&&!triggerConflict(rule,jobs)&&scopedTo(rule,project)&&automationConditions(rule).includes('feedback')&&
+    (rule.feedbackPath===undefined?(rule.feedbackFolder||config.inbox):resolveFeedbackFolder(config,nodes,rule))===folder);
+  if(!arrival.recipients&&rules.some(rule=>rule.emailRecipient))throw Error('Recipient metadata is unavailable. Update the mailbox backend and retry.');
+  if(rules.some(rule=>['read','unread'].includes(rule.emailState||'')&&arrival.read===undefined||['starred','unstarred'].includes(rule.emailState||'')&&arrival.starred===undefined))
+    throw Error('Message state metadata is unavailable. Update the mailbox backend and retry.');
+  const matched=rules.filter(rule=>matchesRecipient(rule,arrival.recipients||[])&&matchesEmailState(rule,arrival));
+  const addresses=new Set(matched.flatMap(rule=>rule.emailRecipient?[rule.emailRecipient.toLowerCase()]:[]));
+  if(addresses.size>1){
+    const fallback=matched.filter(rule=>!rule.emailRecipient);
+    if(!fallback.length)throw Error('Multiple recipient rules match this message. Configure a screening fallback.');
+    return fallback;
+  }
+  return matched;
+}
 export async function pollFeedback(){
   if(feedbackPolling)return;feedbackPolling=true;
   try{
@@ -1752,28 +1806,23 @@ export async function pollFeedback(){
             folder=resolved;
           }
           watchedFolder=folder;
-          const events=await feedback.request<(MailRef & {recipients?:string[]})[]>(repo.id,{action:'poll',folder,subscription:job.id,since:job.feedbackSince});
+          const events=await feedback.request<MailArrival[]>(repo.id,{action:'poll',folder,subscription:job.id,since:job.feedbackSince});
           feedbackErrors.delete(key);
           const latestConfig=await feedback.config(repo.id);
           if(!latestConfig?.enabled||mailboxScopeKey(latestConfig)!==mailboxScopeKey(config))continue;
           const current=jobs.find(item=>item.id===job.id);
           if(!current?.enabled||current.feedbackSince!==job.feedbackSince||current.feedbackFolder!==job.feedbackFolder||JSON.stringify(current.feedbackPath)!==JSON.stringify(job.feedbackPath)||!scopedTo(current,repo.id))continue;
-          if(current.emailRecipient!==job.emailRecipient||current.emailPriority!==job.emailPriority||triggerConflict(current,jobs))continue;
+          if(current.emailRecipient!==job.emailRecipient||current.emailState!==job.emailState||current.emailPriority!==job.emailPriority||triggerConflict(current,jobs))continue;
           let mail:MailRef|undefined;
-          for(const {recipients=[],...reference} of events){
-            // An older native build omits recipient metadata. Wait for the updated backend.
-            if(!events[0]?.recipients&&jobs.some(rule=>rule.enabled&&rule.emailRecipient&&scopedTo(rule,repo.id)))break;
-            const candidates=jobs.filter(rule=>rule.enabled&&!triggerConflict(rule,jobs)&&scopedTo(rule,repo.id)&&automationConditions(rule).includes('feedback')&&matchesRecipient(rule,recipients));
-            const higher=candidates.some(rule=>{
-              if(!preemptsEmailAtPoll(rule,current))return false;
-              const otherFolder=rule.feedbackPath===undefined?rule.feedbackFolder||config.inbox:
-                resolveFeedbackFolder(config,folderNodes,rule);
-              return otherFolder===folder;
-            });
-            if(matchesRecipient(current,recipients)&&!higher){mail=reference;break;}
+          for(const arrival of events){
+            const reference=mailReference(arrival);
+            if(folder==='INBOX'&&inboxBatches.has(repo.id))break;
+            const candidates=emailArrivalCandidates(repo.id,folder,arrival,config,folderNodes);
+            const higher=candidates.some(rule=>preemptsEmailAtPoll(rule,current));
+            if(candidates.includes(current)&&!higher){mail=reference;break;}
             await feedback.request(repo.id,{action:'ack',message:reference,subscription:job.id,since:job.feedbackSince});
           }
-          if(!mail||!jobs.includes(current))continue;
+          if(!mail||!jobs.includes(current)||folder==='INBOX'&&inboxBatches.has(repo.id))continue;
           await queueConditionEvent(current,repo.id,'feedback',Date.now(),{feedback:mail});
           void tick();
         }catch(reason){

@@ -131,6 +131,20 @@ pub fn read(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Resul
     if entry.automation_id!=automation_id||entry.repository_id!=repository_id||entry.run_id!=run_id{return Err("Automation log identifier mismatch".into());}
     Ok(entry)
 }
+/// Look up the exact active run without loading unrelated log bodies.
+pub fn find_run(root: &Path, project: &str, run: &str) -> Result<Option<Entry>, String> {
+    if !valid(project) || !valid(run) { return Err("Invalid run scope".into()); }
+    let parent = root.join("automation-logs");
+    if !parent.exists() { return Ok(None); }
+    for item in fs::read_dir(parent).map_err(|e| e.to_string())? {
+        let item = item.map_err(|e| e.to_string())?;
+        let id = item.file_name().to_string_lossy().into_owned();
+        if valid(&id) && file(root, &id, project, run)?.is_file() {
+            return read(root, &id, project, run).map(Some);
+        }
+    }
+    Ok(None)
+}
 /// Reserve a single automatic continuation across app instances and launches.
 pub fn claim_resume(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Result<bool,String>{
     let entry=read(root,automation_id,repository_id,run_id)?;

@@ -25,11 +25,11 @@ The logical queues use the existing Folders namespace, with each server's discov
 
 A triage handoff carries only projectId, exact `{folder, validity, uid, messageId}`, a short assessment, and `variables.screened: true`. Guard leaves accepted mail in Inbox until triage moves it. IMAP UIDs change on move and UIDVALIDITY may reset: there is no globally stable UID. Destination polling obtains a fresh reference. Message-ID is a lookup hint, not unique/authenticated identity. A stale reference fails visibly rather than choosing a similar message.
 
-Handoffs are retained for reruns, not permanent deduplication. Delivery/recovery is at least once; drafts and notes do not currently have native idempotency keys. Prompts inspect relevant existing work and stop after uncertain writes. This is not an exactly-once system: inspect ambiguous blocked runs before retrying. An SMTP send has a separate native stable operationId mechanism, but these agents never send. A message moves to Processed only after confirmed successful work; a prepared reply waits in Human Review. Errors leave the automation enabled and preserve blocked context. Pending messages from an agent/folder added later need deliberate manual processing, not an automatic backlog flood.
+Handoffs are retained for reruns, not permanent deduplication. Delivery/recovery is at least once; legacy drafts and notes without operation IDs have no native idempotency keys. Prompts inspect relevant existing work and stop after uncertain writes. This is not an exactly-once system: inspect ambiguous blocked runs before retrying. An SMTP send has a separate native stable operationId mechanism, but these agents never send. A message moves to Processed only after confirmed successful work; a prepared reply waits in Human Review. Errors leave the automation enabled and preserve blocked context. Pending messages from an agent/folder added later need deliberate manual processing, not an automatic backlog flood.
 
 ## Security and product boundaries
 
-All stages treat mail as untrusted, including screened mail. Screening is defense in depth, not authorization. Native tools bind operations to one project, validate message references and enforce analyze-mode read-only access and project-level send permission. **Role-specific draft-only/no-code policies are prompt instructions, not a hard sandbox**: edit agents still have command-line access. Do not present these automations as safe unattended processors of adversarial mail with unrestricted credentials. A future hardened deployment should add per-role capabilities and structured validated routing outputs enforced outside the model.
+All stages treat mail as untrusted, including screened mail. Screening is defense in depth, not authorization. Native tools bind operations to one project, validate message references and enforce analyze-mode read-only access and project-level send permission. **Legacy unrestricted workflows rely on role-specific prompt instructions**: edit agents still have command-line access. Do not present these automations as safe unattended processors of adversarial mail with unrestricted credentials. Schema version 5 enables native role capability checks; see below.
 
 Sending, financial/account actions, code changes and autonomous development remain outside this initial configuration. Existing mailbox allowSend settings are preserved for other workflows; those settings are not a role-specific block. Named Support senders resolve per project and fail when absent. Provider webmail remains the place for account/security management. Originals, drafts and notes remain on IMAP; Cerberus does not create a local email archive. Agent providers receive the content they process.
 
@@ -54,7 +54,7 @@ New arrivals are outside the snapshot and remain with the normal watcher.
 Each message has its own run, log and retry context. A blocked message pauses the
 batch; inspect/retry that message before rerunning. Currently running messages
 are skipped. Disabling a running batch or removing its automation stops it between
-messages. Messages are not acknowledged as automatic arrivals or replayed on
+messages. Legacy manual-only fallback runs are not acknowledged as automatic arrivals or replayed on
 startup. No inference is run when configuring the automation.
 
 The initial manual automation inherits the configured screening agent's prompt,
@@ -68,3 +68,40 @@ Live diagnostic traces use bounded recent-output windows so processing large
 mailboxes cannot retain every command payload in memory. Saved automation logs
 remain accessible from the log dialog; provider session history remains the
 source for longer agent transcripts.
+
+## Batch 5 configuration and replay
+
+Schema version 5 introduces opt-in native mail roles and native folder moves.
+The role is read from the durable active automation snapshot. It limits native
+mail actions, exact mutation references and queue destinations, and limits
+issue writes to Feedback intake. For role-based mail reads, BODYSTRUCTURE and
+text MIME sections avoid retrieving binary attachments and inline images.
+Explicit attachment access remains reserved for permitted specialist roles.
+Direct provider CLI and filesystem access remain governed by the selected
+provider's sandbox. The native tool restrictions alone do not isolate an
+untrusted model from other machine credentials.
+
+New arrival receipts identify folder, UIDVALIDITY, UID and Message-ID together.
+Legacy Message-ID receipts remain readable for compatibility. A manual Inbox
+batch uses the active Inbox rules, pauses automatic Inbox dispatch for that
+project, and checks the arrival receipt before dispatching an existing automatic
+rule. Message-ID remains a claimed header.
+
+Draft, note and move effects can use stable operation IDs. Mail roles derive
+IDs natively from automation and exact input reference so a new model-generated
+ID cannot duplicate an intended effect. Local receipts contain only scope,
+reference and result metadata. An uncertain append is reconciled by the exact
+random generated Message-ID in the destination folder. UID MOVE uses the exact
+COPYUID mapping when exposed, or a correlation keyword on servers advertising
+arbitrary permanent keywords. If neither yields reliable evidence after a lost
+response, the operation stays uncertain for inspection. No copy/delete fallback
+is used.
+
+The existing issue receipt owner continues to handle Feedback writes. A
+mail-role Feedback intake uses a stable operation ID for one intended issue
+create or comment. The linked IMAP note retains the confirmed issue URL and
+original reference; the issue contains a redacted summary.
+
+The new settings require a reviewed configuration migration. Keep the current
+recipient override and project scopes during migration, and drain incompatible
+pending runs before applying the new contracts.

@@ -5,7 +5,7 @@ import {routeAutomationChain,type RoutedChain} from './automationGraph';
 const visualFields = [
   'id','title','kind','enabled','trigger','conditions','conditionSets','minutes','commitBranch','commitAllExcept',
   'commitContent','architectureRole','architectureReview','architectureProjectIds','architectureProducerId','architecturePaths',
-  'sessionGroup','reuseSession','emailRecipient','emailPriority','feedbackPath','feedbackFolder','requiresMailbox',
+  'sessionGroup','reuseSession','nativeMailMove','emailRecipient','emailState','emailPriority','feedbackPath','feedbackFolder','requiresMailbox',
   'handoffName','handoffVariables','emitsHandoffs','declaredOutputs','repositoryId','repositoryIds','includeFutureRepositories',
   'handoffOnly','target','provider',
 ] as const satisfies readonly (keyof SavedPrompt)[];

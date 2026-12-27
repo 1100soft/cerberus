@@ -1,0 +1,36 @@
+{
+  "schemaVersion": 5,
+  "revision": "replace-with-current-revision",
+  "automations": [
+    {
+      "id": "example-email-informational",
+      "title": "Process informational queue",
+      "kind": "notification",
+      "provider": "codex",
+      "enabled": false,
+      "prompt": "Informational message archived.",
+      "includeFutureRepositories": true,
+      "repositoryIds": [],
+      "conditions": ["feedback"],
+      "requiresMailbox": true,
+      "feedbackPath": ["\u0000mailbox", "Folders", "Informational"],
+      "nativeMailMove": true,
+      "declaredOutputs": [
+        {"kind": "mail-move", "destination": ["\u0000mailbox", "Folders", "Processed"]}
+      ]
+    },
+    {
+      "id": "example-email-review",
+      "title": "Email review needed",
+      "kind": "notification",
+      "provider": "codex",
+      "enabled": false,
+      "prompt": "An email requires human review.",
+      "includeFutureRepositories": true,
+      "repositoryIds": [],
+      "conditions": ["feedback"],
+      "requiresMailbox": true,
+      "feedbackPath": ["\u0000mailbox", "Folders", "Human Review"]
+    }
+  ]
+}

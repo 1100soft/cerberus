@@ -7,7 +7,8 @@
     "reasoningEffort": "high",
     "trigger": "feedback",
     "folder": "INBOX",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "guard"
   },
   {
     "key": "triage",
@@ -17,7 +18,8 @@
     "reasoningEffort": "medium",
     "trigger": "handoff",
     "folder": null,
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "triage"
   },
   {
     "key": "support",
@@ -27,7 +29,8 @@
     "reasoningEffort": "medium",
     "trigger": "feedback",
     "folder": "Support",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "support"
   },
   {
     "key": "feedback",
@@ -37,7 +40,8 @@
     "reasoningEffort": "high",
     "trigger": "feedback",
     "folder": "Reports",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "feedback"
   },
   {
     "key": "follow-up",
@@ -47,7 +51,8 @@
     "reasoningEffort": "medium",
     "trigger": "feedback",
     "folder": "Follow-up",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "follow-up"
   },
   {
     "key": "admin",
@@ -57,7 +62,8 @@
     "reasoningEffort": "medium",
     "trigger": "feedback",
     "folder": "Admin",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "admin"
   },
   {
     "key": "security",
@@ -67,7 +73,8 @@
     "reasoningEffort": "high",
     "trigger": "feedback",
     "folder": "Security",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "security"
   },
   {
     "key": "escalation",
@@ -77,7 +84,8 @@
     "reasoningEffort": null,
     "trigger": "feedback",
     "folder": "Human Review",
-    "requiresMailbox": true
+    "requiresMailbox": true,
+    "emailRole": "review"
   },
   {
     "key": "inbox-triage",
@@ -88,6 +96,7 @@
     "trigger": "manual",
     "folder": "INBOX",
     "requiresMailbox": true,
-    "inboxBatch": true
+    "inboxBatch": true,
+    "emailRole": "guard"
   }
 ]

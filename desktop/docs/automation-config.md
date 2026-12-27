@@ -399,3 +399,36 @@ integrate, revise and (if needed) architecture-local-approved outputs using the
 Review template. The topology includes conditional direct delivery and generated
 architecture-reviewed connections. See [handoffs](handoffs.md) for the verdict
 and opt-in routine-document policy.
+
+### Mail automation roles and native moves (schema version 5)
+
+An Agent workflow with a mailbox-only trigger can select an explicit
+`emailRole` (guard, triage, support, feedback, follow-up, admin, security,
+expense or review). The native email and issue tools consult the active run
+snapshot for the role. The role limits mutations to the original exact
+message reference and its authorized queue destinations. Explicit mailbox-wide
+mail-move outputs allow project-specific queue overrides. The Feedback role
+can create or comment on scoped issues. Other roles use read-only issue access.
+Provider CLI access remains subject to the provider's own sandbox.
+
+An email-triggered Notification can opt into `nativeMailMove: true`.
+Configure one explicit mailbox-wide source folder, one distinct mail-move
+output, and a notification message. The rule performs its move before
+notifying. This is intended for queues whose folder membership itself
+authorizes the move. Recipient filters are excluded because generic IMAP
+delivery and address headers are unverified claims.
+
+Manual Inbox processing evaluates the current enabled Inbox rules, folder
+coverage and recipient priorities for each snapshot reference. Rules at the
+same priority retain their tie behavior. Messages with multiple matching
+recipient addresses use a general screening rule. Existing claimed-recipient
+rules retain their configured meaning; they do not establish authenticated
+sender or envelope identity.
+
+The optional `emailState` condition matches read, unread, starred or unstarred
+using server FLAGS. Missing state evidence leaves routing pending. A native
+move rechecks the configured state before starting a new effect.
+The disabled [workflow example](automation-prompts/email/workflow-v5.example.json)
+illustrates informational queue moves and notification-only Human Review.
+Merge chosen definitions into the current export using their actual revision
+and project folder coverage before applying.

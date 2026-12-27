@@ -73,6 +73,25 @@ export function requiresCompletedHandoffProducer(job:SavedPrompt,name:string){
   return job.gitAction==='deliver'||name==='delivery-fallback'||name==='release-ready'||
     !!job.architectureRole&&completedProducerHandoffs.has(name);
 }
+export const emailRoles=['guard','triage','support','feedback','follow-up','admin','security','expense','review'] as const;
+export function emailRoleDefinitionError(job:Pick<SavedPrompt,'emailRole'|'kind'|'scope'|'requiresMailbox'|'inboxBatch'|'handoffName'|'emitsHandoffs'>,sets:Trigger[][]){
+  if(job.emailRole===undefined)return '';
+  if(!emailRoles.includes(job.emailRole)||job.kind!=='prompt'||job.scope==='app'||!job.requiresMailbox||
+      !sets.every(set=>job.emailRole==='triage'?job.handoffName==='triage'&&set.includes('handoff'):
+        set.includes('feedback')||job.emailRole==='guard'&&job.inboxBatch===true&&set.includes('manual')))
+    return 'Email roles require a mailbox-only agent with an email, screened triage handoff, or manual Inbox trigger.';
+  if((job.emitsHandoffs||[]).some(output=>job.emailRole!=='guard'||output!=='(triage)'))
+    return 'Mail roles may emit only the conditional screening handoff from the guard.';
+  return '';
+}
+export function nativeMailMoveDefinitionError(job:Pick<SavedPrompt,'nativeMailMove'|'kind'|'scope'|'emailRecipient'|'declaredOutputs'|'feedbackPath'|'emitsHandoffs'>,sets:Trigger[][]){
+  if(!job.nativeMailMove)return '';
+  if(job.kind!=='notification'||job.scope==='app'||job.emitsHandoffs?.length||job.emailRecipient||job.feedbackPath?.[0]!==mailboxFolderScope||job.feedbackPath.length<2||
+      sets.length!==1||sets[0].length!==1||sets[0][0]!=='feedback'||job.declaredOutputs?.length!==1||job.declaredOutputs[0].kind!=='mail-move'||
+      JSON.stringify(job.feedbackPath)===JSON.stringify(job.declaredOutputs[0].destination))
+    return 'Native mail moves require a single explicit source folder and one distinct destination, without recipient filtering.';
+  return '';
+}
 export function nativeDeliveryDefinitionError(job: Pick<SavedPrompt,'kind'|'gitAction'|'deliveryMerge'|'scope'|'handoffName'|'emitsHandoffs'>, sets:Trigger[][]) {
   if(job.gitAction!=='deliver')return job.deliveryMerge!==undefined?'Merge policy requires native delivery.':'';
   if(job.kind!=='git'||job.scope==='app'||!['publish','integrate'].includes(job.handoffName||'')||sets.some(set=>!set.includes('handoff')))
