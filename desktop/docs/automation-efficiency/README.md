@@ -64,6 +64,9 @@ The first real native delivery succeeded for 9200fa5.
 Batch 2b is now integrated at 9f2b40a; see [implementation and coordinator
 acceptance](02b-implementation.md). The shared Architect coordinator is active.
 Continue with Batch 4, addressing observed missing Review verdicts first.
+Batch 4 implementation is committed as `257c5c3` on an isolated branch from the
+latest wip; see the [implementation and validation handoff](04-implementation.md).
+Its live configuration migration and rollout measurement remain with the coordinator.
 
 ## Common assignment instructions
 
@@ -108,3 +111,8 @@ prompt/response bytes, available provider usage, and wall time. Compare equivale
 workload windows; do not count log size as billable tokens. Acceptance includes
 one model call on the safe ordinary path, zero model calls for mechanically
 recoverable failures, no loss of authorized work, and no duplicate side effects.
+
+Batch 4 compact Review contracts and reporting are now active at 6c08260.
+See [implementation and rollout](04-implementation.md) for measured configured
+prompt sizes and validation. Continue with Batch 5 and monitor the actual
+Review verdict completeness and invocation counts.

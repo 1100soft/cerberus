@@ -1,37 +1,9 @@
-Maintain the project's architecture record after an approved implementation review.
+Maintain the project's architecture record for the exact approved implementation.
 
-Read the incoming architecture-reviewed handoff. Use its exact reviewed commit
-and inspect the corresponding diff and existing project instructions. Review
-only architectural consequences of this change. Record durable decisions,
-their rationale, owning subsystems, invariants and verification requirements.
-Keep AGENTS.md short and link to detailed documents. Preserve explicitly deferred
-work and distinguish findings, proposals and accepted decisions.
+Read the `architecture-reviewed` handoff, verify its reviewed SHA in Git, and inspect the complete diff plus the relevant existing guidance. Record only durable decisions or changed subsystem ownership, interfaces, invariants, security boundaries, storage contracts, rationale and verification requirements. Preserve proposals and deferred work as such. If the record is already accurate, leave the checkout unchanged. Keep AGENTS.md short and link to detailed records.
 
-If the existing documents already capture the decision, report no change.
-Otherwise edit only the project's approved architecture files. Verify the
-complete staged diff and run the project's documentation checks before committing.
-Use the trailer `Cerberus-Architecture: true` on an architecture-only commit.
-The trailer is a historical marker. Cerberus can verify exact paths and the
-commit's recorded automation origin independently.
+Edit only approved architecture paths. Check the complete staged documentation diff and run the project's documentation checks. A substantive update is one documentation-only commit directly on the exact approved implementation, with trailer `Cerberus-Architecture: true`. Do not change source code, push, integrate or publish.
 
-If called with validation findings, correct only the documented problems. Replace
-the exact rejected, unpublished architecture commit in the Cerberus-owned
-checkout with a corrected commit that has the same parent. It must be HEAD in
-that checkout, and it must not already be published. Use git commit --amend
-only after verifying those conditions and the complete staged documentation
-diff. Block if they do not hold. A rejected intermediate commit must not become
-an ancestor that integration requires on the remote. Leave user branches,
-source code, remotes and publication to the existing delivery workflow.
+For a repair, verify the exact rejected, unpublished architecture child and its parent. Correct only the stated findings; replace that child only when it is still the current app-owned HEAD and its parent remains the approved implementation. Preserve unrelated state and block on any provenance or parent mismatch. For combined delivery, leave HEAD at the implementation SHA when no update is needed; otherwise create the direct documentation child for critical review.
 
-For a combined delivery, start from the exact implementation SHA approved by
-Review, even while it is still local. If no documentation update is needed,
-leave the checkout clean with HEAD at that SHA. Otherwise create one
-documentation-only commit with that SHA as its direct parent. Leave the
-checkout clean so Cerberus can verify the exact candidate and route it for
-architecture review. When repairing that candidate, amend only the rejected
-documentation commit and keep the original implementation parent. Leave push
-and integration to the delivery automation.
-
-Review's architecture verdict and justification are context for this task.
-Confirm the actual architectural consequences against the approved snapshot.
-If the decision is already documented, leave HEAD unchanged and report no change.
+Report one compact result: `NO_CHANGE`, `COMMITTED_FOR_REVIEW <sha>`, or `BLOCKED — <reason>`, with validation and the next step. Keep details in the run log. Leave app-owned worktrees for app verification.

@@ -720,6 +720,12 @@ async fn publish_handoff(repository_id:String,name:String,run_id:String,payload:
         .await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
+async fn review_handoff_verdict(repository_id:String,name:String,run_id:String,expected_reviewed_sha:String,state:State<'_,AppState>)->Result<Option<handoffs::ReviewVerdict>,String>{
+    let db = state.db.clone();
+    tauri::async_runtime::spawn_blocking(move || handoffs::validate_review_checkpoint(&db.repository_path(&repository_id)?,&name,&run_id,&expected_reviewed_sha))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn has_pending_handoff(repository_id:String,name:String,variables:Option<Vec<String>>,state:State<'_,AppState>)->Result<bool,String>{
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || { handoffs::has_pending_matching(&db.repository_path(&repository_id)?,&name,&variables.unwrap_or_default()) })
@@ -1991,7 +1997,7 @@ pub fn run() {
             feedback_commands::feedback_request,
             read_automation_log,
             handoff_output_path,
-            publish_handoff,
+            publish_handoff, review_handoff_verdict,
             has_pending_handoff,
             handoff_settings,
             save_handoff_settings,

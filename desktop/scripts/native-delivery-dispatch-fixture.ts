@@ -30,6 +30,7 @@ async function fixture(){
   const add=(name:string,id:string,payload:Payload)=>pending.push({id,name,repo,payload,claimed:false,retained:false,path:'/fixture/'+name+'/'+id});
   const lookup=(name:string,id:string)=>pending.find(item=>item.name===name&&item.id===id);
   const matches=(item:Item,name:string,flags:string[]=[])=>item.name===name&&!item.claimed&&flags.every(flag=>item.payload.variables?.[flag]===true);
+  api.reviewHandoffVerdict=async(_repo,name,id)=>outbox.get(name+'/'+id)?.reviewVerdict;
   api.handoffOutputPath=async(_repo,name,id)=>'/fixture/'+name+'/'+id;
   api.publishHandoff=async(_repo,name,id,payload)=>{
     const value=payload?JSON.parse(payload):outbox.get(name+'/'+id);
@@ -87,6 +88,11 @@ async function fixture(){
     }
     modelCalls++;
     if(prompt.includes('Fixture Review')){
+      if(scenario==='revise'||scenario==='blocked'){
+        const verdict={schema:1,reviewedSha:reviewed,disposition:scenario,architecture:'uncertain',justification:'Fixture uncertainty',findings:'Fixture finding'};
+        if(scenario==='revise'){outbox.set('revise/'+runId,{reviewedSha:reviewed,reviewVerdict:verdict});return {text:'Revision required',sessionId:'review-'+runId};}
+        return {text:JSON.stringify({reviewVerdict:verdict})+'\nCERBERUS_DISPOSITION: BLOCKED',sessionId:'review-'+runId};
+      }
       const approval:Payload={schema:1,sourceBranch:branch,reviewedSha:reviewed,remoteName:'origin',remoteUrl:'fixture',upstreamRef:'refs/heads/development',upstreamSha:'c'.repeat(40)};
       if(scenario!=='legacy')approval.reviewRun=runId;
       if(['selective','needed','uncertain','no-change','mechanical','repair'].includes(scenario))approval.reviewVerdict={schema:1,reviewedSha:reviewed,disposition:'approved',approval:{runId,route:'publish'},architecture:scenario==='selective'?'none':scenario==='uncertain'?'uncertain':'needed',justification:'Fixture architectural assessment'};
@@ -215,6 +221,16 @@ async function fixture(){
     await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
     await settled(()=>nativeCalls===previousNative+1,next+' approval did not finish');
     assert(modelCalls===previousModels+expectedModels,next+' invoked an unexpected number of models');
+  }
+
+  savePrompt({...savedPrompts().find(job=>job.id==='review')!,emitsHandoffs:['(publish)','(revise)']});
+  for(const next of ['revise','blocked']){
+    scenario=next;
+    const before=(await api.listAutomationLogs(review.id)).map(log=>log.runId);
+    await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+    const entries=(await api.listAutomationLogs(review.id)).filter(log=>!before.includes(log.runId));
+    const entry=await api.readAutomationLog(review.id,repo,entries[0].runId);
+    assert(entry.reviewVerdictStatus==='complete'&&entry.reviewVerdict?.disposition===next,next+' verdict completeness was not recorded');
   }
 
   stopArchitect();

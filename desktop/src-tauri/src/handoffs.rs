@@ -539,25 +539,26 @@ pub fn validate_review_checkpoint(
     name: &str,
     id: &str,
     expected_sha: &str,
-) -> Result<(), String> {
+) -> Result<Option<ReviewVerdict>, String> {
     if !matches!(
         name,
         "publish" | "integrate" | "architecture-local-approved" | "revise"
     ) {
-        return Ok(());
+        return Ok(None);
     }
     let path = file(repository, "outgoing", name, id)?;
     if !path.exists() {
-        return Ok(());
+        return Ok(None);
     }
     if let Ok(payload) = architecture_payload(&path) {
         if let Some(verdict) = review_verdict(&payload, name, id)? {
             if verdict.reviewed_sha != expected_sha {
                 return Err("Review verdict does not match the triggering checkpoint.".into());
             }
+            return Ok(Some(verdict));
         }
     }
-    Ok(())
+    Ok(None)
 }
 
 pub fn publish(repository:&Path,name:&str,run_id:&str)->Result<bool,String>{
@@ -895,7 +896,7 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         }});
         assert!(review_verdict(&revise, "revise", "revision").is_ok());
         write_payload(repo, "revise", "revision", &revise.to_string()).unwrap();
-        assert!(validate_review_checkpoint(repo, "revise", "revision", &sha).is_ok());
+        assert_eq!(validate_review_checkpoint(repo, "revise", "revision", &sha).unwrap().unwrap().disposition, "revise");
         assert!(validate_review_checkpoint(repo, "revise", "revision", &"b".repeat(40)).is_err());
         revise["reviewVerdict"]["findings"] = serde_json::json!("");
         assert!(review_verdict(&revise, "revise", "revision").is_err());
