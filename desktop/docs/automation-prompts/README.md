@@ -5,6 +5,13 @@ an automatic migration of other users' prompts. The corresponding local Release,
 release-recovery, CI fix, Revise and Review automations were updated on 2026-11-04,
 and Release publish was added. Existing enabled settings were preserved.
 
+When `architectureReview` is enabled, Cerberus adds the schema-1 Review verdict
+contract to each new Review prompt before the task and diff. This keeps the exact
+run/SHA/route fields with the approval handoff. Logs distinguish complete,
+incomplete and missing verdicts from the architecture decision itself; old logs
+without a completeness value are unobserved legacy records. Review approvals
+without a verdict keep the existing conservative architecture route.
+
 ## Release chain, including documentation
 
 Configure these stages together:

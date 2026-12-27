@@ -8,7 +8,17 @@ export type ReviewVerdict = {
   architecture?:'none'|'needed'|'uncertain'; justification?:string;
   approval?:{runId:string;route:'publish'|'integrate'}; findings?:string;
 };
+export type ReviewVerdictCompleteness='complete'|'incomplete'|'missing';
 export type ArchitectureApproval = ArchitectureTarget & {reviewedSha:string;delivery?:ArchitectureDelivery;reviewVerdict?:ReviewVerdict;skipMaintenance?:boolean};
+
+export function reviewVerdictCompleteness(verdict?:ReviewVerdict):ReviewVerdictCompleteness {
+  if(!verdict)return 'missing';
+  return verdict.architecture&&verdict.justification?.trim()?'complete':'incomplete';
+}
+
+export function reviewApprovalInstructions(runId:string,reviewedSha:string) {
+  return `Required Review approval field (schema 1): include this in the approved handoff JSON itself, not only in your response. Use reviewRun ${JSON.stringify(runId)} and exact reviewedSha ${JSON.stringify(reviewedSha)} at top level and in reviewVerdict. Add reviewVerdict:{"schema":1,"reviewedSha":${JSON.stringify(reviewedSha)},"disposition":"approved","architecture":"none","justification":"short evidence-based reason","approval":{"runId":${JSON.stringify(runId)},"route":"publish"}}; replace architecture and route with the actual decisions. Use none for routine work or a decision already documented, needed for a material undocumented/changed decision or invariant, and uncertain only when the consequence or existing record is ambiguous. Every architecture value needs a nonempty justification. For architecture-local-approved, omit approval. For revise, use disposition revise plus nonempty findings and omit approval. For blocked, return a single-line JSON verdict with schema 1, exact reviewedSha, disposition blocked and nonempty findings, plus CERBERUS_DISPOSITION: BLOCKED; emit no approval. Never infer a verdict from a missing field.\n\n`;
+}
 
 /** A blocked Review has no handoff, so its verdict lives in the run log. */
 export function blockedReviewVerdict(response:string,expectedSha?:string):ReviewVerdict|undefined {

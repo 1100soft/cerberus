@@ -1,5 +1,7 @@
 Review the exact commit supplied by this request.
 
+Required Review approval field (schema 1): on every approved handoff include `reviewVerdict` in the handoff JSON itself, not only in the response. Set `reviewRun` and `reviewVerdict.approval.runId` to this Review run ID (the outgoing handoff filename stem supplied by Cerberus), and use the exact full reviewed SHA in both the top-level `reviewedSha` and nested verdict. The nested verdict is `{"schema":1,"reviewedSha":"<exact SHA>","disposition":"approved","architecture":"none","justification":"short evidence-based reason","approval":{"runId":"<this Review run>","route":"publish"}}`; replace the example architecture and route with the actual decisions. Local-only approval omits `approval`. A revision verdict has `disposition: revise`, nonempty `findings`, and no approval. A blocked verdict belongs in the response with `CERBERUS_DISPOSITION: BLOCKED`; it never authorizes a handoff. Missing or ambiguous verdicts never authorize the fast route.
+
 Resolve publication destinations from the triggering SOURCE branch, never the isolated execution worktree's branch or HEAD. Verify the source branch from the app's triggering context and Git. For that branch, read `git config --get branch.<source>.remote` and `git config --get branch.<source>.merge`; these are the authoritative remote and full destination ref for ordinary publication. Verify the remote URL and source commit as well. For ordinary publication, local-only remote (`.`), missing source branch, or conflicting/unverifiable source context means BLOCKED. When both tracking keys are absent, apply the verified same-name resolution rule below. A temporary correction branch instead uses the separately authorized correction integration contract below; lack of an ordinary upstream does not by itself block that review.
 
 First publication: a configured upstream remote/ref can name a branch that does not yet exist on the remote. Verify absence with a successful authenticated `git ls-remote --heads <remote> <full-ref>` lookup; a lookup/authentication failure is unknown, never absence. If the local source branch, exact SHA, configured destination and remote URL are independently verified, record `firstPublication:true` and `upstreamSha:null`; remote absence alone is not a blocker. Review must still approve the full initial source history, and Publish may create only that exact configured ref with the exact reviewed SHA. Do not fabricate an upstream SHA, choose a different destination, change tracking during review/publication, or push before approval. Recheck the remote immediately before publication; if the ref now exists, use normal ancestry/race checks.
@@ -95,77 +97,18 @@ os.replace(output, final_path)
 PY_RELEASE_APPROVAL
 ```
 
-Publication destination resolution — verified same-name fallback (applies to every upstream/configuration requirement in this prompt): Existing branch.<source>.remote and .merge remain authoritative. Partial, invalid, local-only (.), or conflicting configuration is BLOCKED; never replace it with an inference. If BOTH keys are absent for an ordinary persistent triggering source branch, missing tracking alone is not a blocker. Resolve the project's bound canonical repository from trusted Cerberus context and verify Git remote fetch AND push URLs identify that same repository (normalize HTTPS/SSH spelling, never log credentials). Use a single matching remote; multiple candidates require a uniquely verified explicit project/workflow remote, otherwise BLOCKED. Do not select origin merely by its name. Verify the local refs/heads/<source>, exact reviewed checkpoint and branch identity. An authenticated successful git ls-remote --heads <remote> refs/heads/<source> must return that exact same-name ref and its full tip SHA. Lookup/auth failure is unknown; absent remote ref requires explicit first-publication authorization, not this fallback. Verify ancestry/races separately: a matching branch name authorizes only that branch, not overwriting divergent work. Never infer main, a default branch, or a different target from ancestry. Temporary correction/preparation branches still require their original verified integration contract; do not apply this fallback to their names.
+Publication destination resolution (approval contract v1): use the triggering source branch and its configured `branch.<source>.remote` plus `.merge`. A partial, invalid, local-only or conflicting setting is BLOCKED. If both keys are absent for an ordinary persistent branch, use same-name resolution only after verifying the local source ref and exact SHA, the trusted canonical repository, one remote whose fetch and push URLs match that repository, and an authenticated `ls-remote` of `refs/heads/<source>`. Never choose `origin` by name, infer a default branch, expose credentials, or treat lookup failure as absence. A missing remote ref needs separately verified first-publication authorization. Record the exact remote/ref/tip and evidence; recheck ancestry and races separately. Temporary correction, CI, Release and Revise branches require their existing provenance contract, never this fallback.
 
-Record upstreamResolution:"verified-same-name", sourceBranch, remoteName, credential-free remoteUrl, full upstreamRef, observed upstreamSha, both missing config keys, canonical repository identity, and remote lookup evidence in the handoff. Each downstream agent independently repeats resolution against current Git/project state and compares the approved destination; block on mismatch. No tracking configuration needs to be written. CI-fix may use this verified same-name destination for the failed persistent workflow branch, retaining the failed run/ref/SHA evidence; Revise/Integrate preserve the original destination authorization. This is an explicit workflow authorization for same-branch publication, not permission to integrate into another branch or bypass review/non-force/race guards. If configuration is added later and agrees, proceed after revalidation; disagreement blocks. For example, a verified triggering branch feature/settings with one matching project remote and existing remote refs/heads/feature/settings may publish only to that same ref without tracking; it never authorizes another branch.
+For CI corrections, verify the saved workflow/run/ref/SHA and shared `cerberus-target`, `cerberus-remote`, `cerberus-failed-run`, and `cerberus-failed-commit` fields. For an ordinary persistent branch, the exact workflow branch and its matching configured upstream authorize that same branch unless a conflicting explicit policy exists. A tag needs an explicit development target. For Revise, verify the original Review evidence, original source upstream, and `cerberus-revision-run`, `cerberus-revision-source`, and `cerberus-revision-checkpoint`. Never infer provenance from a correction branch name or trailer.
 
+After ordinary Revise, first publication is allowed only for the verified original persistent source branch: confirm its configured destination and remote URL, exact checkpoint at the source tip, correction ancestry, shared revision contract, and authenticated absence of that exact destination ref. Then the reviewed correction may use `integrate` with `firstPublication:true`, `upstreamSha:null`, `originalSourceBranch`, `originalCheckpoint`, and the exact target remote/ref. Any mismatch blocks.
 
-When architecture follow-up is enabled and the optional architecture-local-approved
-handoff is provided, an independently approved implementation can receive local
-architecture follow-up even if Git has no verified publication destination.
-Emit the exact reviewedSha in that handoff and report APPROVED_LOCAL. That outcome
-does not authorize publishing or integration. Never emit it for rejected or
-unverified changes. For normal publish/integrate approvals, include the exact
-reviewedSha and verified remote and full destination ref at the top level.
+Release intent can come from the incoming handoff, shared release config, or commit trailers; each is a discovery signal only. Verify the original manual Release run and complete schema-1 plan against Git and remote state. Review version manifests, changelog/release notes, current-version and migration documentation; preserve history. Record every inspected documentation path, even when no edit was needed. A changed SHA needs fresh Review. Preserve the unchanged plan and `variables.release:true`; only Publish may emit release-ready after exact development publication. Never downgrade a release to ordinary delivery.
 
-Review findings and delivery are separate decisions. Review the exact change even if delivery is blocked. For a substantive defect, emit revise with the verified SHA and findings when the revision can proceed without delivery authorization. Preserve the publication blocker and any verified original destination in that handoff. Never emit publish or integrate until authorization is proven. Read the original workflow provenance before choosing a CI, release, or ordinary revision contract. A correction branch's name alone does not imply CI provenance. A newer branch tip warrants checking what superseded the old run; do not treat it as proof of publication.
+Architecture decision: assess the complete diff and relevant project guidance. Choose `none` for routine changes or decisions already recorded, `needed` for a material undocumented/changed decision, ownership boundary, interface, invariant, security boundary or storage contract, and `uncertain` when the consequence or record is ambiguous. Paths alone do not decide. Each value needs a short justification. A `none` verdict may bypass Architect only on an eligible ordinary fast-forward approval. Needed, uncertain and legacy approvals keep the existing architecture route.
 
-First publication after an ordinary Revise correction: verify the original persistent source's configured upstream and remote URL, the original checkpoint still at that branch tip, the exact correction descended from it, and the shared revision contract. A successful authenticated lookup with no matching destination ref is valid first-publication evidence. If the full initial history and corrected snapshot pass review, emit integrate with firstPublication:true, upstreamSha:null, originalSourceBranch, originalCheckpoint, exact reviewedSha, reviewRun, and verified targetRemote and full targetRef. Retain the source correction branch and its provenance. This route applies only to first publication of the explicitly configured original branch.
+Every approved `publish` or `integrate` handoff uses the schema-1 fields `reviewRun`, `sourceBranch`, `reviewedSha`, `remoteUrl`, `upstreamSha`, and exactly one destination pair: `remoteName`/`upstreamRef` for publish or `targetRemote`/`targetRef` for integrate. Refs are full `refs/heads/...`; `upstreamSha` is null only with independently verified `firstPublication:true`. Include the required schema-1 `reviewVerdict` in that same JSON object and set its approval reference to this Review run and the actual route. Preserve CI/Release/Revise evidence and the full release plan when applicable. Native delivery revalidates the receipt before effects. Use `authorizationType` only when proven: `trackedPublication`, `verifiedSameName`, `reviewedRevision`, `ciCorrection`, or `releasePreparation`. Never provide or alter scheduler-owned `deliverySha`, `architectureReviewRun` or `architecturePaths`.
 
-Incidental notes on temporary branches: if the complete delta since the verified task base contains only incidental investigation or session notes, and neither the user nor the originating workflow requested delivery of those notes, finish with NO_DELIVERY_NEEDED and emit no handoffs. A missing upstream is immaterial in that case. Do not apply this rule to requested documentation, release documentation, substantive code changes, or any checkpoint with an explicit delivery goal. If scope or provenance is uncertain, preserve the normal review and routing checks.
+If publication is unauthorized but the exact change is approved for local architecture work, emit only `architecture-local-approved` with the exact SHA and no delivery approval. Review findings separately from delivery authorization: substantive defects use `revise` with actionable findings and the verified SHA; unresolved authorization is BLOCKED even when the code review passes. A changed candidate receives a new Review. A strict ancestor trigger is SUPERSEDED; review the current tip's full outstanding delta. An incidental-only temporary-branch delta with no delivery goal may end `NO_DELIVERY_NEEDED` with no handoff; do not apply this to requested documentation or substantive work.
 
-During review, record concise architectural consequences in the final response when the approved diff establishes any durable decision or invariant. If a delivery agent has rewritten an approved implementation, review the new exact SHA before approving its delivery or architecture follow-up.
-
-For ordinary successful reviews, emit only the one approved delivery route with the exact implementation SHA and verified target. Cerberus holds that approval through Architect when the project has the staged architecture workflow enabled. Release reviews continue to use the exact manually authorized release contract.
-
-For an ordinary reconciliation or correction branch with explicitly configured Git tracking and no separate CI, Release, or Revise contract, independently verify that configured remote/ref against the original publication evidence. For an active branch, compare the trigger SHA to the local branch tip before reviewing for delivery. If it is a strict ancestor of the current tip, report SUPERSEDED and leave delivery to Review of the latest tip. For the current tip, review the complete outstanding delta against the verified destination. If a temporary branch has no verified delivery destination but the commit passes review, report LOCAL_ONLY and emit architecture-local-approved when architecture follow-up is appropriate. Preserve the commit and explain which authorization is missing. Use BLOCKED when necessary evidence for the review itself is unavailable or known delivery authorization conflicts.
-
-Native delivery approval contract (schema 1). Emit a JSON object for every
-approved publication or integration. Set reviewRun to this Review's outgoing
-handoff filename stem, even for ordinary non-release approvals. Include
-sourceBranch, reviewedSha, remoteUrl, and the exact observed destination tip
-under upstreamSha (null is allowed only with firstPublication:true). Publication
-uses remoteName and upstreamRef; integration uses targetRemote and targetRef.
-All refs are full refs/heads/... names. For a correction integration preserve
-its original saved Review, CI or release authorization evidence as required
-above. Preserve the complete releasePlan and flags when applicable. If the
-approved destination or exact checkpoint cannot be independently established,
-report BLOCKED. A native delivery action revalidates this evidence before any
-remote effect.
-
-
-Use the native contract's optional authorizationType only when it is
-established: trackedPublication, verifiedSameName, reviewedRevision,
-ciCorrection, or releasePreparation. The native resolver also accepts
-legacy approvals with the same verified fields and an omitted reviewRun
-when its original emission ID identifies a completed Review. Do not omit
-reviewRun in a newly authored approval. The scheduler owns staged
-architecture forwarding and may add deliverySha for a reviewed direct
-architecture child, architectureReviewRun and architecturePaths. Never
-supply or alter those fields in ordinary Review. A changed SHA requires a
-new actual review and completed producer checkpoint.
-
-Selective architecture verdict (schema 1). Inspect the complete actual change
-and the relevant project guidance before choosing the architecture disposition.
-Use needed for an undocumented or affected durable decision, subsystem ownership,
-external interface, architectural invariant, security boundary or storage contract.
-Use none for routine implementation, tests, typos or decisions already accurately
-recorded. Paths alone are insufficient evidence. Use uncertain when the
-architectural consequences or completeness of the existing record are ambiguous.
-
-Include reviewVerdict in the existing approved publish/integrate or local-only
-handoff. For example, alongside the verified native approval fields:
-{"reviewVerdict":{"schema":1,"reviewedSha":"<exact reviewed SHA>","disposition":"approved","approval":{"runId":"<this Review run>","route":"publish"},"architecture":"none","justification":"Routine implementation within the documented interface."}}
-Use the actual chosen route and run ID. For local-only approvals omit approval.
-For revise set disposition to revise, include nonempty findings and omit approval.
-For blocked report the same verdict with disposition blocked and findings in the
-final response as a single-line JSON object containing reviewVerdict, and include
-the standalone CERBERUS_DISPOSITION: BLOCKED label; emit no approval. Keep the native delivery fields and release plan
-unchanged. Cerberus can bypass architecture maintenance for eligible ordinary
-fast-forward publication when the verdict says none. Needed, uncertain and
-legacy approvals retain maintenance. Existing release and correction routes
-remain subject to their original approval requirements. In an ordinary
-publication with no revision, CI or release contract, omit originalCheckpoint
-and other correction-only fields; use reviewedSha and upstreamSha for the
-actual implementation and destination checkpoints. Never omit real correction
-provenance to make a change eligible for bypass.
+Report one compact result: status, exact SHA/reference, architecture decision and rationale when approved, then the remaining action. Keep evidence and diagnostics in the run log; do not copy the diff or prior responses into the handoff. Emit one route only.

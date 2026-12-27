@@ -7,6 +7,7 @@ pub struct Context {
     #[serde(default,skip_serializing_if="Option::is_none")] pub previous_run_id:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub recovery:Option<serde_json::Value>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub review_verdict:Option<serde_json::Value>,
+    #[serde(default,skip_serializing_if="Option::is_none")] pub review_verdict_status:Option<String>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_no_change:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub architecture_maintenance_bypassed:Option<bool>,
     #[serde(default,skip_serializing_if="Option::is_none")] pub emitted_handoff_ids:Option<std::collections::HashMap<String,String>>,
@@ -579,6 +580,9 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
         assert!(delete(root.path(),"live","repo","run").is_err());
         entry.context.branch=Some("correction/test".into());entry.context.commit_sha=Some("selected-commit".into());entry.activity="working".into();write(root.path(),&entry).unwrap();
         assert_eq!(read(root.path(),"live","repo","run").unwrap().activity,"working");assert_eq!(list(root.path(),"live").unwrap()[0].context.branch.as_deref(),Some("correction/test"));
+        entry.context.review_verdict_status=Some("missing".into());
+        write(root.path(),&entry).unwrap();
+        assert_eq!(list(root.path(),"live").unwrap()[0].context.review_verdict_status.as_deref(),Some("missing"));
         entry.triage=Some(Triage{checked_at:43,diagnosis:"Destination unverified".into()});
         entry.context.recovery=Some(serde_json::json!({"version":1,"category":"busy","disposition":"deferred","attempt":2,"reason":"Busy","nextEligibleAt":1234}));
         entry.context.previous_run_id=Some("origin".into());

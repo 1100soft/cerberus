@@ -514,7 +514,7 @@ try{
  assert.deepEqual(compactPriorities([1,1,3]),[1,1,2]);
  assert(triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff','idleTime'],handoffName:'ready'}]));
  assert(!triggerConflict({...expense,trigger:'handoff',conditions:['handoff'],handoffName:'ready'},[{...guard,trigger:'handoff',conditions:['handoff'],handoffName:'other'}]));
- const {architectureOnly,classifyCommit,readArchitectureReview,architectureReviewEvidence,architectureReviewFirstTurnPrompt,architectureReviewFollowUpPrompt,splitArchitectureReviewDiff,architectureReviewChunkBudget,architecturePromptBytes,planArchitectureReviewChunks}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
+ const {architectureOnly,classifyCommit,readArchitectureReview,reviewApprovalInstructions,reviewVerdictCompleteness,architectureReviewEvidence,architectureReviewFirstTurnPrompt,architectureReviewFollowUpPrompt,splitArchitectureReviewDiff,architectureReviewChunkBudget,architecturePromptBytes,planArchitectureReviewChunks}=await import(pathToFileURL(join(dir,'architectureWorkflow.mjs')));
  const reviewRoutes=['ordinary','architecture','architectureInvalid'].map((commitContent,index)=>({...job,id:`route-${index}`,trigger:'commit',conditions:['commit'],commitContent,architectureProducerId:'architect'}));
  assert(reviewRoutes.every(rule=>!triggerConflict(rule,reviewRoutes)),'Disjoint commit routes must not request priorities');
  const owned={paths:['AGENTS.md'],diagnostics:'',producerIds:['architect']};
@@ -522,6 +522,11 @@ try{
  assert(architectureOnly(['AGENTS.md','docs/decisions/custom.adoc']));
  assert(!architectureOnly(['docs/design.md','src/app.ts']));
  assert(!architectureOnly([]));
+ const approvalInstructions=reviewApprovalInstructions('review-run','a'.repeat(40));
+ assert(approvalInstructions.indexOf('Required Review approval field')<100&&approvalInstructions.includes('reviewVerdict')&&approvalInstructions.includes('review-run')&&approvalInstructions.includes('a'.repeat(40))&&approvalInstructions.includes('top level')&&approvalInstructions.includes('disposition blocked')&&approvalInstructions.includes('nonempty findings'),'Review approval instructions must frontload exact verdict provenance and failure shapes');
+ assert.equal(reviewVerdictCompleteness(), 'missing');
+ assert.equal(reviewVerdictCompleteness({schema:1,reviewedSha:'a'.repeat(40),disposition:'approved'}), 'incomplete');
+ assert.equal(reviewVerdictCompleteness({schema:1,reviewedSha:'a'.repeat(40),disposition:'approved',architecture:'none',justification:'Routine change.'}), 'complete');
  assert.deepEqual(readArchitectureReview('```json\n{"disposition":"approved"}\n```'),{disposition:'approved',findings:''});
  assert.equal(readArchitectureReview('{"disposition":"repair","findings":"broken link"}').findings,'broken link');
  const approved='```json\n{"disposition":"approved"}\n```';

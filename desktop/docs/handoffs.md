@@ -99,7 +99,10 @@ must only list routine documents for which those checks suffice. The usual
 staged-parent, eligible-path and completed-producer checks still apply.
 
 For a rollout comparison, count completed Review logs by
-`reviewVerdict.architecture` (include missing separately), and
+`reviewVerdictStatus` (`complete`, `incomplete`, `missing`) separately from
+`reviewVerdict.architecture` (`none`, `needed`, `uncertain`). Older logs without
+`reviewVerdictStatus` predate completeness tracking; treat them as unobserved,
+not as missing current output. Also count
 `architectureMaintenanceBypassed: true` for actual bypasses. Count
 `architectureNoChange: true` among completed staged maintenance runs.
 Retain exact SHA, run ID, justification and destination evidence when sampling
