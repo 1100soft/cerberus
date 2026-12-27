@@ -1107,7 +1107,11 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
                 validation:verdict.findings||'Architecture-only update passed critical review.'});
             }
           }else if(reportedAutomationBlock(result)){
-            if(architectureReviewEnabled(job,repositoryId))log.reviewVerdict=blockedReviewVerdict(result,eventSha);
+            if(architectureReviewEnabled(job,repositoryId)){
+              log.reviewVerdictStatus='incomplete';
+              log.reviewVerdict=blockedReviewVerdict(result,eventSha);
+              log.reviewVerdictStatus=reviewVerdictCompleteness(log.reviewVerdict);
+            }
             throw new Error(result);
           }else if(architectureApproval?.delivery&&(job.architectureRole==='maintain'||job.architectureRole==='repair')){
             const delivery=architectureApproval.delivery;
@@ -1180,7 +1184,12 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         if((job.gitAction==='deliver'&&failure)||(appContext?.performAgent&&failure)||blockedByAgent||deferred.has(name)||(failure&&architectEnabled&&isArchitectureApprovalOutput(name))||
           log.architectureTarget?.localOnly&&(name==='publish'||name==='integrate'))continue;
         try{
+          const revisionVerdict=architectEnabled&&eventSha&&name==='revise'?await api.reviewHandoffVerdict(handoffRepository,name,runId,eventSha):undefined;
           if(await api.publishHandoff(handoffRepository,name,runId,agentOutputs[name],architectEnabled?eventSha:undefined)){
+            if(architectEnabled&&name==='revise'){
+              log.reviewVerdict=revisionVerdict;
+              log.reviewVerdictStatus=reviewVerdictCompleteness(revisionVerdict);
+            }
             log.emittedHandoffs!.push(name);
             if(!completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
           }

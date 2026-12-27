@@ -188,6 +188,10 @@ export const api = {
     if(!inTauri())return false;
     return invoke('publish_handoff',{repositoryId,name,runId,payload:payload??null,expectedReviewedSha:expectedReviewedSha??null});
   },
+  async reviewHandoffVerdict(repositoryId:string,name:string,runId:string,expectedReviewedSha:string):Promise<import('./architectureWorkflow').ReviewVerdict|undefined>{
+    if(!inTauri())return undefined;
+    return (await invoke<import('./architectureWorkflow').ReviewVerdict|null>('review_handoff_verdict',{repositoryId,name,runId,expectedReviewedSha}))??undefined;
+  },
   async hasPendingHandoff(repositoryId:string,name:string,variables:string[]=[]):Promise<boolean>{
     if(!inTauri())return !!demoHandoffs.get(`${repositoryId}:${name}`)?.some(item=>!item.claimed&&!variables.length);
     return invoke('has_pending_handoff',{repositoryId,name,variables});

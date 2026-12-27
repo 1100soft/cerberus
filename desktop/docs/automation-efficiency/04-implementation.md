@@ -81,3 +81,16 @@ measure completeness and architecture decisions separately from retained live
 logs. Native parsing continues to reject malformed present verdicts and
 conservatively route missing legacy verdicts. The observed omission should be
 rechecked after migration before further prompt reduction.
+
+## Coordinator follow-up
+
+Record completeness for blocked responses and for actual revise emissions.
+The latter uses the existing native checkpoint validator to return the
+verified outgoing verdict before publication; the publish boundary still
+validates the original payload. A malformed or conflicting verdict cannot
+authorize a handoff. Ordinary publication guidance retains the distinction
+between reviewedSha/upstreamSha and correction-only originalCheckpoint.
+Coordinator verification passed the production build, configuration and
+reporting fixtures, all ten native handoff tests, recovery and release
+provenance checks, and expanded delivery dispatch (13 native deliveries,
+27 mock model calls including revision and blocked reporting).

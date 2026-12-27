@@ -25,7 +25,7 @@ Emit exactly one applicable handoff:
 - `integrate`: approved temporary/correction commit destined for another target.
 - `revise`: substantive defect or relevant validation failure requiring correction.
 
-Include verified source, target, base, reviewed SHA, original checkpoint, remaining work, validation, and actionable findings. Preserve the original publication goal across handoffs.
+Include verified source, target, base, reviewed SHA, remaining work, validation, and actionable findings. Include originalCheckpoint only for a real correction contract; ordinary publication uses reviewedSha and upstreamSha. Never omit actual correction provenance. Preserve the original publication goal across handoffs.
 
 If the intended goal is already fully satisfied, report `ALREADY_SATISFIED` without a handoff. If essential context cannot be verified, report `BLOCKED` with an actionable reason.
 
