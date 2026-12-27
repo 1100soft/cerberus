@@ -128,3 +128,8 @@ The [Batch 5 coordinator follow-up](05-followup.md) addresses the native
 recipient/replay defects, role access and screened Expense routing. The
 [Expense migration proposal](05-expense-migration.md) preserves the current
 accounting workflow and describes scoped queue preparation and activation.
+
+Batch 5 is integrated at 05fa876. See [coordinator acceptance and live rollout](05-email-review.md).
+Schema-5 mail roles and the screened Expense route are active. Observe actual
+mail receipt outcomes and model usage. The independent routine maintenance
+assignment remains available separately.
