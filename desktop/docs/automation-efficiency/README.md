@@ -111,3 +111,8 @@ prompt/response bytes, available provider usage, and wall time. Compare equivale
 workload windows; do not count log size as billable tokens. Acceptance includes
 one model call on the safe ordinary path, zero model calls for mechanically
 recoverable failures, no loss of authorized work, and no duplicate side effects.
+
+Batch 4 compact Review contracts and reporting are now active at 6c08260.
+See [implementation and rollout](04-implementation.md) for measured configured
+prompt sizes and validation. Continue with Batch 5 and monitor the actual
+Review verdict completeness and invocation counts.

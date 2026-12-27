@@ -94,3 +94,39 @@ Coordinator verification passed the production build, configuration and
 reporting fixtures, all ten native handoff tests, recovery and release
 provenance checks, and expanded delivery dispatch (13 native deliveries,
 27 mock model calls including revision and blocked reporting).
+
+## Coordinator activation
+
+Integrated 6c08260 into wip and started the normal Tauri development session.
+The integrated production build and saved-prompts WebKit fixture passed.
+The approved workflow transaction
+batch4-compact-contracts-1c590727-42e1-404b-a973-11b53848b2ee
+was acknowledged successfully. Review uses the compact template, retaining
+the live reconciliation first-parent rule, explicit native architecture
+routing and existing first-publication scope. The existing Publish and
+Integrate fallback, Revise and CI fix definitions received exact paragraph
+replacements rather than wholesale replacements, retaining customized
+merge and correction instructions. Architect uses the compact template
+with the existing default documentation paths and legacy route policy.
+The Correct prompt received the runtime-configuration distinction and
+remains disabled. All other scopes, providers, flags, accounts, enabled
+states and release scripts are unchanged.
+
+Actual configured UTF-8 bytes across six affected project agent prompts
+decreased from 80,156 to 70,234 (12.4%). Review decreased from 24,259 to
+20,254 bytes. Runtime dynamic instructions add per-run data; these are
+stored-prompt sizes, not measured billed token savings. Immediately before
+activation, six of eight retained completed Review runs with the earlier
+selective rubric had no logged verdict. Some completed runs have no
+approval to emit, so the count is not an approval omission rate.
+Review logging now distinguishes approved, revise and blocked verdict
+completeness; old records remain unobserved. Inspect actual approval
+handoffs and completeness metadata on subsequent work before reducing
+further or tightening legacy compatibility.
+
+The existing native versioned approval, delivery, and release contracts
+remain the authoritative typed contracts; a second schema is unnecessary.
+Further generic handoff compaction and routine display improvements should
+be directed by observed usage and defects. The remaining email-specific
+effect receipts and routing belong to Batch 5. No paid validation run,
+manual push or external effect was initiated for this rollout.
