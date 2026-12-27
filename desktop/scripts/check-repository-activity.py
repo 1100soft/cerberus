@@ -205,7 +205,7 @@ script = r"""
  selectedRow.click();
  architect=await wait(findArchitect);
  await pause();assert(Math.abs(architect.scrollTop-120)<5,'Architect project return offset '+architect.scrollTop+' '+localStorage.getItem('gitcerberus.conversationScroll'));
- await wait(()=>Object.keys(JSON.parse(localStorage.getItem('gitcerberus.conversationScroll')||'{}')).some(key=>key.includes('architect-one')));
+ await wait(()=>Object.keys(JSON.parse(localStorage.getItem('gitcerberus.conversationScroll')||'{}')).some(key=>{try{const parsed=JSON.parse(key);return parsed[0]===repo.id&&parsed[1]==='architect';}catch{return false;}}));
  await pause();await pause();await pause();
  sessionStorage.setItem('fixture-conversation-scroll-reload',JSON.stringify({readerTop:savedReaderTop,architect:visibleMessage(architect)}));
  location.reload();
