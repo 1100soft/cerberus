@@ -35,7 +35,7 @@ import { addAutomationNotice } from './automationNotifications';
 import type { Provider } from './conversationCache';
 import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, architectSessionTransition, recordArchitectOutcome } from './agentChats';
 import { automationConfigurationRevision, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
-import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
+import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, reviewApprovalRoute, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { resolveAutomationRunAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
 import { repositoryHistoryWorking } from './conversationCache';
@@ -1151,17 +1151,15 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             const stagedReview=hasStagedArchitectureReview(jobs,rule=>scopedTo(rule,repositoryId));
             if(approval.reviewVerdict)log.reviewVerdict=approval.reviewVerdict;
             if(architectureReviewEnabled(job,repositoryId))log.reviewVerdictStatus=reviewVerdictCompleteness(approval.reviewVerdict);
-            if(approval.skipMaintenance&&stagedReview)log.architectureMaintenanceBypassed=true;
-            if(!approval.skipMaintenance&&!architectureOnly(change.paths,job.architecturePaths)&&(approval.localOnly||approval.delivery&&stagedReview)){
-              if(approval.delivery&&stagedReview){
-                deferred.add(name);
-                if(await api.stageArchitectureApproval(repositoryId,name,runId,approval.reviewedSha)){
-                  log.emittedHandoffs!.push('architecture-reviewed');
-
-                }
-              }else{
-                await emitArchitectureHandoff('architecture-reviewed',{...approval,delivery:undefined,reviewRun:runId,sourceBranch:eventBranch,changedPaths:change.paths});
+            const route=reviewApprovalRoute(approval,change.paths,job.architecturePaths,stagedReview);
+            if(route==='bypass')log.architectureMaintenanceBypassed=true;
+            if(route==='stage'){
+              deferred.add(name);
+              if(await api.stageArchitectureApproval(repositoryId,name,runId,approval.reviewedSha)){
+                log.emittedHandoffs!.push('architecture-reviewed');
               }
+            }else if(route==='local'){
+              await emitArchitectureHandoff('architecture-reviewed',{...approval,delivery:undefined,reviewRun:runId,sourceBranch:eventBranch,changedPaths:change.paths});
             }
           }
         }catch(error){failure=`Could not route architecture review: ${String(error)}`;failures++;}

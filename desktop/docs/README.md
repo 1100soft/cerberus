@@ -12,6 +12,7 @@
 - [A3 interrupted-session eligibility](refactoring/a3-handoff.md)
 - [A3 deferred-account eligibility](refactoring/a3-deferred-handoff.md)
 - [A3 delivery reconciliation and acceptance](refactoring/a3-delivery-handoff.md)
+- [A4 Review verdict routing checkpoint](refactoring/a4-verdict-handoff.md)
 - [Engineering rules and stability backlog](stability.md)
 - [Local operations and verification](agent-operations.md)
 - [Project creation and GitHub accounts](projects.md)
