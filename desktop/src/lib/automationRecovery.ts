@@ -164,6 +164,15 @@ export function eligibleDeferredAccount(accountKey:string|undefined,accountAttem
   return !accountKey||(!accountAttempts.has(accountKey)&&now>=(accountTimes.get(accountKey)||0));
 }
 
+/** Native delivery can reconcile interrupted or uncertain effects using the
+ * original approval and receipt. The retry operation verifies that context. */
+export function eligibleDeliveryReconciliation(log:AutomationLog,job:SavedPrompt|undefined,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  return !!(retry?.job.gitAction==='deliver'&&job?.enabled&&
+    (retry.interrupted||log.recovery?.category==='uncertainEffect')&&
+    !retry.autoResumeAttempted&&!log.dismissed&&now-log.createdAt<=retentionHours*3_600_000);
+}
+
 /** Immutable inputs are logged separately from the outputs (which may change
  * the observed branch or SHA). A retry successor inherits this identity. */
 export function recoveryInputKey(log:Pick<AutomationLog,'branch'|'commitSha'|'handoffName'|'handoffId'|'feedback'|'inputValues'>,ciRun?:GithubCiRun):string {

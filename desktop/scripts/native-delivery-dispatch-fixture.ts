@@ -1,5 +1,5 @@
 import {api, type AutomationLog} from '../src/lib/api';
-import {blockedAutomationRuns, checkSavedPromptSchedule, removePrompt, retryBlockedAutomation, runSavedPrompt, startArchitectDispatch, recordConditionEvent, savePrompt, savedPrompts} from '../src/lib/savedPrompts';
+import {blockedAutomationRuns, checkSavedPromptSchedule, removePrompt, retryBlockedAutomation, resumeInterruptedAutomations, runSavedPrompt, startArchitectDispatch, recordConditionEvent, savePrompt, savedPrompts} from '../src/lib/savedPrompts';
 import {publishAutomationDefinitions} from '../src/lib/automationStore';
 import {currentAutomationRuns} from '../src/lib/automationRuns';
 import {enqueueArchitectTurn, initializeArchitectState} from '../src/lib/architectQueue';
@@ -236,6 +236,67 @@ async function fixture(){
   }
 
   stopArchitect();
-  (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, selective bypass, needed/uncertain, no-change, mechanical review, repair, durable checkpoint delay, legacy, fallback, retry and release-ready; no delivery model calls',nativeCalls,modelCalls};
+
+  // Simulate a lost response after the native effect was completed. The
+  // automatic retry must reclaim the original approval and receive its receipt.
+  stage=false;scenario='ordinary';savePrompt(review);
+  const originalDeliver=api.deliverAutomationApproval,originalRetryHandoff=api.retryHandoff,originalReserve=api.reserveAutomationRetry;
+  const originalCalls=nativeCalls,originalModels=modelCalls;
+  type DeliveryArgs=Parameters<typeof api.deliverAutomationApproval>;
+  let firstDelivery:DeliveryArgs|undefined;
+  let savedReceipt:Awaited<ReturnType<typeof api.deliverAutomationApproval>>|undefined;
+  let reconciled=0,successorId:string|undefined;
+  const reclaimed:string[][]=[];
+  api.deliverAutomationApproval=async(...args)=>{
+    if(!firstDelivery){
+      firstDelivery=args;
+      savedReceipt={...await originalDeliver(...args),input:{schema:1,sourceBranch:branch,deliverySha:reviewed}};
+      throw Error('Fixture response lost after delivery');
+    }
+    const [repository,route,id,runId,outputs,allowMerge]=args;
+    assert(repository===firstDelivery[0]&&route===firstDelivery[1]&&id===firstDelivery[2],'Automatic delivery retry changed original project, route or approval');
+    assert(runId===successorId&&runId!==firstDelivery[3],'Automatic delivery retry lost its reserved successor');
+    assert(JSON.stringify(outputs)===JSON.stringify(firstDelivery[4])&&allowMerge===firstDelivery[5],'Automatic delivery retry changed the saved delivery settings');
+    assert(lookup(route,id)?.claimed,'Automatic delivery retry did not hold the original approval claim');
+    reconciled++;nativeCalls++;
+    return {...savedReceipt!,disposition:'alreadyDelivered'};
+  };
+  api.retryHandoff=async(repository,route,id)=>{
+    reclaimed.push([repository,route,id]);
+    return originalRetryHandoff(repository,route,id);
+  };
+  try{
+    await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
+    await settled(()=>blockedAutomationRuns(native.id).length===1,'Uncertain native delivery was not retained');
+    const failed=blockedAutomationRuns(native.id)[0];
+    assert(failed.recovery?.category==='uncertainEffect'&&failed.runId===firstDelivery?.[3],'Lost delivery response did not retain uncertain recovery');
+    assert(failed.retry?.incoming?.id===firstDelivery?.[2]&&failed.retry?.incoming?.name===firstDelivery?.[1]&&failed.retry?.incoming?.repositoryId===repo,'Uncertain delivery lost its original approval');
+    assert(lookup(firstDelivery![1],firstDelivery![2])?.retained,'Uncertain delivery approval was not retained');
+    api.reserveAutomationRetry=async(log,input,revision,successor,automatic,deferred)=>{
+      assert(log.automationId===native.id&&log.repositoryId===repo&&log.runId===failed.runId,'Automatic delivery reserved a different original run');
+      assert(automatic&&!deferred&&input===failed.recoveryInput&&revision===failed.definitionRevision,'Automatic delivery changed the exact retry reservation');
+      successorId=successor;
+      return originalReserve(log,input,revision,successor,automatic,deferred);
+    };
+    const editedDelivery={...native,handoffName:'integrate',deliveryMerge:true,emitsHandoffs:['(delivery-fallback)']};
+    savePrompt({...editedDelivery,enabled:false});
+    await resumeInterruptedAutomations();
+    assert(reconciled===0&&!successorId,'Disabled delivery reconciled automatically');
+    savePrompt(editedDelivery);
+    await resumeInterruptedAutomations();
+    assert(reconciled===1&&nativeCalls===originalCalls+2&&modelCalls===originalModels+1,'Uncertain delivery did not reconcile once without a new model turn');
+    assert(JSON.stringify(reclaimed)===JSON.stringify([[repo,firstDelivery![1],firstDelivery![2]]]),'Automatic delivery reclaimed a different handoff');
+    const parent=await api.readAutomationLog(native.id,repo,failed.runId);
+    const successor=await api.readAutomationLog(native.id,repo,successorId!);
+    const receipt=JSON.parse(successor.response);
+    assert(parent.recovery?.disposition==='recovered'&&parent.recovery.reference===successor.runId&&successor.previousRunId===failed.runId,'Automatic delivery lost retry lineage');
+    assert(successor.status==='completed'&&successor.recoveryInput===failed.recoveryInput&&successor.handoffId===firstDelivery![2]&&successor.handoffName===firstDelivery![1]&&successor.branch===branch&&successor.commitSha===reviewed,'Reconciled delivery changed the original execution context');
+    assert(receipt.disposition==='alreadyDelivered'&&receipt.emissionId===savedReceipt?.emissionId&&receipt.approvalRun===savedReceipt?.approvalRun&&receipt.verifiedTip===reviewed,'Automatic reconciliation lost its original delivery receipt');
+    await resumeInterruptedAutomations();
+    assert(reconciled===1&&!blockedAutomationRuns(native.id).length,'Completed native reconciliation was retried again');
+  }finally{
+    api.deliverAutomationApproval=originalDeliver;api.retryHandoff=originalRetryHandoff;api.reserveAutomationRetry=originalReserve;
+  }
+  (window as any).__savedPromptCheck={passed:true,checks:'ordinary and staged Review, selective bypass, needed/uncertain, no-change, mechanical review, repair, durable checkpoint delay, legacy, fallback, retry and release-ready; automatic reconciliation of original delivery context and receipt; no delivery model calls',nativeCalls,modelCalls};
 }
 fixture().catch(error=>(window as any).__savedPromptCheck={passed:false,error:String(error)});

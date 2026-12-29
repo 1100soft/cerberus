@@ -8,7 +8,7 @@ const load=async name=>{
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 };
 const {AutomationOperationError,recoveryFor,shouldDiagnose,nativeAgentFailure,structuredProviderFailure,
-  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,recoveryAccount,eligibleDeferredRetry,eligibleDeferredAccount,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
+  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,recoveryAccount,eligibleDeferredRetry,eligibleDeferredAccount,eligibleDeliveryReconciliation,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
 const {parseCorrectionResponse}=await load('automationCorrectionResponse');
 const now=1000, fixed=()=>0.5;
 const busy=recoveryFor(new AutomationOperationError('busy','Busy',true),undefined,now,fixed);
@@ -131,3 +131,24 @@ assert(eligibleDeferredAccount(otherAccountKey,attempted,accountTimes,due));
 assert(eligibleDeferredAccount(undefined,attempted,accountTimes,due));
 assert.equal(attempted.size,1);
 console.log('Deferred eligibility: original inputs, persisted due time, retention, live enablement, account grouping and per-pass attempt checks passed.');
+
+const deliveryJob={enabled:true,gitAction:'deliver'};
+const uncertainDelivery={createdAt:now,retry:{job:deliveryJob},
+  recovery:recoveryFor(new AutomationOperationError('uncertainEffect','Reconcile original delivery'),undefined,now,fixed)};
+const eligibleDelivery=(log=uncertainDelivery,job=deliveryJob)=>eligibleDeliveryReconciliation(log,job,1,now);
+assert(eligibleDelivery());
+assert(eligibleDelivery({...uncertainDelivery,recovery:undefined,retry:{job:deliveryJob,interrupted:true}}));
+assert(eligibleDelivery({...uncertainDelivery,createdAt:now-3_600_000}));
+assert(!eligibleDelivery({...uncertainDelivery,createdAt:now-3_600_001}));
+assert(!eligibleDelivery({...uncertainDelivery,recovery:undefined}));
+assert(!eligibleDelivery({...uncertainDelivery,recovery:{category:'network'}}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:undefined}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:{job:{gitAction:'push'},interrupted:true}}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:{job:deliveryJob,autoResumeAttempted:true}}));
+assert(!eligibleDelivery({...uncertainDelivery,dismissed:true}));
+assert(!eligibleDelivery(uncertainDelivery,{...deliveryJob,enabled:false}));
+assert(!eligibleDeliveryReconciliation(uncertainDelivery,undefined,1,now));
+// Eligibility uses the saved action and the live enabled state. The retry
+// operation still validates and dispatches that exact saved input.
+assert(eligibleDelivery(uncertainDelivery,{enabled:true,gitAction:'commit'}));
+console.log('Delivery reconciliation eligibility: uncertain and interrupted evidence, saved action, live enablement, retention and prior attempts passed.');

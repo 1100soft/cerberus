@@ -1,5 +1,5 @@
 import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
-import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
+import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, eligibleDeliveryReconciliation, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
 import { CorrectionResponseError } from './automationCorrectionResponse';
 import { reportedAutomationBlock } from './automationDisposition';
 import { contextKey, automationExecutionKey, createAutomationRunContext, currentAutomationRuns, hasAutomationRun, isAutomationContextRunning, isJobRunning, removeAutomationRun, setAutomationRun } from './automationRuns';
@@ -1740,7 +1740,7 @@ export async function resumeInterruptedAutomations(){
       }
       continue;
     }
-    if(retry?.job.gitAction==='deliver'&&job?.enabled&&(retry.interrupted||log.recovery?.category==='uncertainEffect')&&!retry.autoResumeAttempted&&!log.dismissed&&Date.now()-log.createdAt<=retentionHours*3_600_000){
+    if(eligibleDeliveryReconciliation(log,job,retentionHours,Date.now())){
       try{await retryBlockedAutomation(log,true,undefined,true);}catch(error){console.warn('Could not reconcile interrupted delivery:',error);}
       continue;
     }
