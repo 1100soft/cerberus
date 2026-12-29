@@ -1,5 +1,5 @@
 import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
-import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
+import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
 import { CorrectionResponseError } from './automationCorrectionResponse';
 import { reportedAutomationBlock } from './automationDisposition';
 import { contextKey, automationExecutionKey, createAutomationRunContext, currentAutomationRuns, hasAutomationRun, isAutomationContextRunning, isJobRunning, removeAutomationRun, setAutomationRun } from './automationRuns';
@@ -1721,9 +1721,11 @@ export async function resumeInterruptedAutomations(){
   for(const log of [...blockedRuns.values()].sort((a,b)=>b.createdAt-a.createdAt)){
     const retry=log.retry;
     const job=jobs.find(item=>item.id===log.automationId);
-    if(log.recovery?.disposition==='deferred'&&retry&&!log.emittedHandoffs?.length&&(retry.eventSha||retry.incoming||retry.ciRun||retry.feedback)&&job?.enabled&&Date.now()-log.createdAt<=retentionHours*3_600_000&&!log.dismissed&&!expiredRuns.has(retryKey(log))&&Date.now()>=(log.recovery.nextEligibleAt??Infinity)){
+    if(eligibleDeferredRetry(log,job,expiredRuns.has(retryKey(log)),retentionHours,Date.now())){
       const accountKey=recoveryAccount(log);
-      if(accountKey&&(accountAttempts.has(accountKey)||Date.now()<(accountTimes.get(accountKey)||0)))continue;
+      // A due run waiting on its account must skip the other recovery paths.
+      if(!eligibleDeferredAccount(accountKey,accountAttempts,accountTimes,Date.now()))continue;
+      // Claim the account for this pass before retrying, including failed attempts.
       if(accountKey)accountAttempts.add(accountKey);
       try{
         await retryBlockedAutomation(log,false,undefined,false,true);

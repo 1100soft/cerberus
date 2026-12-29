@@ -148,6 +148,22 @@ export function accountRetryTimes(logs:AutomationLog[]):Map<string,number>{
   return times;
 }
 
+/** A deferred run must retain its original input and be due independently
+ * of the shared account backoff. */
+export function eligibleDeferredRetry(log:AutomationLog,job:SavedPrompt|undefined,expired:boolean,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  return !!(log.recovery?.disposition==='deferred'&&retry&&!log.emittedHandoffs?.length&&
+    (retry.eventSha||retry.incoming||retry.ciRun||retry.feedback)&&job?.enabled&&
+    now-log.createdAt<=retentionHours*3_600_000&&!log.dismissed&&!expired&&
+    now>=(log.recovery.nextEligibleAt??Infinity));
+}
+
+/** Account-wide delays and the scheduler's attempts for this pass gate a due
+ * run. Unbound runs have no shared account restriction. */
+export function eligibleDeferredAccount(accountKey:string|undefined,accountAttempts:ReadonlySet<string>,accountTimes:ReadonlyMap<string,number>,now:number):boolean{
+  return !accountKey||(!accountAttempts.has(accountKey)&&now>=(accountTimes.get(accountKey)||0));
+}
+
 /** Immutable inputs are logged separately from the outputs (which may change
  * the observed branch or SHA). A retry successor inherits this identity. */
 export function recoveryInputKey(log:Pick<AutomationLog,'branch'|'commitSha'|'handoffName'|'handoffId'|'feedback'|'inputValues'>,ciRun?:GithubCiRun):string {

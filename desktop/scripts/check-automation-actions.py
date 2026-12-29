@@ -98,6 +98,36 @@ script = r"""
    assert(!blockedAutomationRuns(delayed.id).length,'Successful deferred execution remained blocked');
    const resolved=await api.readAutomationLog(delayed.id,repo.id,failed.runId);
    assert(resolved.recovery.disposition==='recovered'&&resolved.recovery.reference,'Recovery did not retain a successor receipt');
+
+   // A failed reservation must consume this pass's account attempt and delay
+   // the retained entry. Other accounts may still try their own newest run.
+   const due=Date.now(),accountA={provider:'codex',id:'deferred-a'},accountB={provider:'codex',id:'deferred-b'};
+   const createDeferred=(runId,profile,createdAt)=>{
+     const recovery={...persisted.recovery,category:'usageLimit',nextEligibleAt:due};
+     return {...persisted,runId,createdAt,commitSha:runId,recovery,
+       retry:{...persisted.retry,eventSha:runId,recovery,job:{...persisted.retry.job,accountsByRepository:{[repo.id]:{profile,route:'profile'}}}}};
+   };
+   const older=createDeferred('deferred-older',accountA,due-20);
+   const independent=createDeferred('deferred-independent',accountB,due-15);
+   const newest=createDeferred('deferred-newest',accountA,due-10);
+   for(const entry of [older,independent,newest])await api.writeAutomationLog(entry);
+   await refreshBlockedAutomations();
+   const originalReserve=api.reserveAutomationRetry,attempted=[];
+   api.reserveAutomationRetry=async(log,_input,_revision,_successor,automatic,deferred)=>{
+     assert(!automatic&&deferred,'Deferred retry changed reservation flags');
+     attempted.push(log.runId);throw Error('Fixture retry reservation failed');
+   };
+   try{
+     await resumeInterruptedAutomations();
+     assert(JSON.stringify(attempted)===JSON.stringify([newest.runId,independent.runId]),'Deferred account attempts lost newest-first order or repeated an account: '+JSON.stringify(attempted));
+     const delayedNewest=await api.readAutomationLog(delayed.id,repo.id,newest.runId);
+     const untouchedOlder=await api.readAutomationLog(delayed.id,repo.id,older.runId);
+     assert(delayedNewest.recovery.attempt===newest.recovery.attempt+1&&delayedNewest.recovery.nextEligibleAt>due&&delayedNewest.retry.recovery.nextEligibleAt===delayedNewest.recovery.nextEligibleAt,'Failed reservation did not persist fresh backoff');
+     assert(untouchedOlder.recovery.nextEligibleAt===due,'Skipped account entry changed its own backoff');
+     await refreshBlockedAutomations();
+     await resumeInterruptedAutomations();
+     assert(attempted.length===2,'Account retried during persisted backoff');
+   }finally{api.reserveAutomationRetry=originalReserve;}
  }finally{Date.now=originalClock;removePrompt(delayed.id);}
  window.__actionStage="provider fixture";
  // A disconnected assigned Copilot identity must keep its own account
@@ -216,7 +246,7 @@ script = r"""
    corrector.configureCerberusAgent({account:oldAccount});
    if(bridgeExisted)window.__TAURI_INTERNALS__=oldBridge;else delete window.__TAURI_INTERNALS__;
  }
- window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, concurrent-error acknowledgement, persisted deferred retry, one shared diagnosis, bounded format repair, rejected approval, provider phase, original account, reset timing, exact restart session, stale handoff, uncertain mailbox and revision conflict'};
+ window.__savedPromptCheck={passed:true,checks:'error preservation, acknowledgement, menus at 100/140/150%, edit navigation, branch re-selection, timestamped inputs, concurrent contexts, pinned logs, completed-row removal, exact failed-context retry, persisted dismissal, log deletion, bulk deletion across projects with live-run protection, concurrent-error acknowledgement, persisted deferred retry, newest-first account attempts and failed reservation backoff, one shared diagnosis, bounded format repair, rejected approval, provider phase, original account, reset timing, exact restart session, stale handoff, uncertain mailbox and revision conflict'};
 })().catch(error=>window.__savedPromptCheck={passed:false,error:String(error)});
 
 """

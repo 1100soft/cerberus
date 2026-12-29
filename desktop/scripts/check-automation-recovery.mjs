@@ -8,7 +8,7 @@ const load=async name=>{
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 };
 const {AutomationOperationError,recoveryFor,shouldDiagnose,nativeAgentFailure,structuredProviderFailure,
-  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
+  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,recoveryAccount,eligibleDeferredRetry,eligibleDeferredAccount,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
 const {parseCorrectionResponse}=await load('automationCorrectionResponse');
 const now=1000, fixed=()=>0.5;
 const busy=recoveryFor(new AutomationOperationError('busy','Busy',true),undefined,now,fixed);
@@ -97,3 +97,37 @@ assert(canResumeInterruptedAutomation(timeout));
 assert(!eligible(timeout));
 assert(eligible({...interrupted,retry:{...interrupted.retry,autoResumeAttempted:true}}));
 console.log('Interrupted resume eligibility: session evidence, retention, current and saved modes, cancellation, legacy markers and attempt ordering boundary passed.');
+
+const deferredJob={enabled:true,profile};
+const due=now+30_000;
+const deferred={...run,createdAt:due,recovery:{...limited,nextEligibleAt:due},retry:{job:deferredJob,eventSha:'original-sha'}};
+const eligibleDeferred=(log=deferred,job=deferredJob,expired=false,at=due)=>eligibleDeferredRetry(log,job,expired,1,at);
+assert(eligibleDeferred());
+assert(!eligibleDeferred(deferred,deferredJob,false,due-1));
+assert(!eligibleDeferred({...deferred,recovery:{...deferred.recovery,nextEligibleAt:undefined}}));
+assert(!eligibleDeferred({...deferred,recovery:{...deferred.recovery,disposition:'blocked'}}));
+assert(!eligibleDeferred({...deferred,retry:undefined}));
+assert(!eligibleDeferred({...deferred,retry:{job:deferredJob,eventBranch:'main'}}));
+for(const input of [{incoming:{id:'handoff'}},{ciRun:ci},{feedback:{uid:1}}]){
+  assert(eligibleDeferred({...deferred,retry:{job:deferredJob,...input}}));
+}
+assert(!eligibleDeferred(deferred,{...deferredJob,enabled:false}));
+assert(!eligibleDeferred({...deferred,dismissed:true}));
+assert(!eligibleDeferred({...deferred,emittedHandoffs:['output']}));
+assert(!eligibleDeferred(deferred,deferredJob,true));
+assert(eligibleDeferred({...deferred,createdAt:due-3_600_000}));
+assert(!eligibleDeferred({...deferred,createdAt:due-3_600_001}));
+const accountKey=recoveryAccount(deferred);
+const otherAccountKey=recoveryAccount({...deferred,retry:{...deferred.retry,job:{profile:{...profile,id:'other'}}}});
+const future={...deferred,automationId:'another-job',recovery:{...limited,nextEligibleAt:due+1000}};
+const accountTimes=accountRetryTimes([deferred,future,{...future,dismissed:true,recovery:{...limited,nextEligibleAt:due+2000}},{...future,recovery:{...busy,nextEligibleAt:due+3000}}]);
+assert.equal(accountTimes.get(accountKey),due+1000);
+const attempted=new Set();
+assert(!eligibleDeferredAccount(accountKey,attempted,accountTimes,due));
+assert(eligibleDeferredAccount(accountKey,attempted,accountTimes,due+1000));
+attempted.add(accountKey);
+assert(!eligibleDeferredAccount(accountKey,attempted,accountTimes,due+1000));
+assert(eligibleDeferredAccount(otherAccountKey,attempted,accountTimes,due));
+assert(eligibleDeferredAccount(undefined,attempted,accountTimes,due));
+assert.equal(attempted.size,1);
+console.log('Deferred eligibility: original inputs, persisted due time, retention, live enablement, account grouping and per-pass attempt checks passed.');
