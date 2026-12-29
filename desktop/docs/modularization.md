@@ -1,5 +1,9 @@
 # Desktop modularization plan
 
+The [repository-wide refactoring programme](refactoring/README.md) proposes
+the next sequence for approval. The implementation handoff below records the
+earlier work and remains a reference for completed extractions.
+
 ## Objective and scope
 
 Make each capability easy to find, change, and verify through its normal entry

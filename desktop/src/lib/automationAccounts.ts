@@ -1,5 +1,8 @@
 import type { Repository, Identity } from '../types';
 import type { AgentProfile } from './agentChats';
+import type { SavedPrompt, AutomationRetry } from './automationTypes';
+import type { AutomaticInput } from './architectQueue';
+import { AutomationOperationError, decodeOperationFailure } from './automationRecovery';
 import type { Provider } from './conversationCache';
 import { assignedChatgpt, repositoryAccountKey, type AccountSettings } from './chatgptAccounts';
 import { assignedExternalIdentity, type ExternalIdentity, type Settings } from './externalIdentities';
@@ -38,7 +41,7 @@ export function automationAccount(repository:Repository|undefined,provider:Provi
 }
 
 export function resolveAutomationRunAccount(
-  job: import('./savedPrompts').SavedPrompt, repositoryId: string, repository: Repository | undefined,
+  job: SavedPrompt, repositoryId: string, repository: Repository | undefined,
   profiles: AgentProfile[], settings: AccountSettings, external: {identities: ExternalIdentity[]; settings: Settings}, identities: Identity[], preserveAccount=false,
 ): AutomationAccount | undefined {
   const saved = job.accountsByRepository?.[repositoryId];
@@ -53,4 +56,48 @@ export function resolveAutomationRunAccount(
   if (assigned) return assigned;
   if (job.profile?.provider === job.provider && job.route) return {profile: job.profile, route: job.route};
   return undefined;
+}
+
+// Capture the queue's original assignment in the retry definition before dispatch.
+export function queuedAutomationJob(job: SavedPrompt, repositoryId: string, account: AutomaticInput['account']): SavedPrompt {
+  if (!account) return job;
+  return {...job,accountsByRepository:{...job.accountsByRepository,
+    [repositoryId]:{profile:{id:account.id,label:account.label||account.id,provider:account.provider},route:account.route}}};
+}
+
+// Account resolution occurs immediately before provider execution. Preserve the
+// pinned assignment on retry, including a disconnected Copilot identity whose
+// diagnostic must be saved with the failure. Only the caller's retry snapshot is updated.
+export function prepareAutomationRunAccount(job: SavedPrompt, repositoryId: string, repository: Repository | undefined,
+    profiles: AgentProfile[], settings: AccountSettings, external: {identities: ExternalIdentity[]; settings: Settings},
+    identities: Identity[], retry: AutomationRetry | undefined, retryContext: AutomationRetry,
+    queuedAccount: AutomaticInput['account']): AutomationAccount {
+  const account=resolveAutomationRunAccount(job,repositoryId,repository,profiles,settings,external,identities,!!retry);
+  if(queuedAccount&&(!account||account.profile.id!==queuedAccount.id||account.profile.provider!==queuedAccount.provider||account.route!==queuedAccount.route)){
+    const original=queuedAccount;
+    retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:{profile:{id:original.id,label:original.label||original.id,provider:original.provider},route:original.route}};
+    throw new AutomationOperationError('authentication','The queued Architect account changed. Reconnect or restore the original assignment to resume.',false);
+  }
+  if(retry&&account&&job.accountsByRepository?.[repositoryId]&&account.profile.id!==job.accountsByRepository[repositoryId].profile.id)throw new AutomationOperationError('authentication','Reconnect the original assigned account.',true);
+  if(!account){
+    if(job.provider==='copilot'){
+      const defaultId=external.settings.defaultAccounts.copilot;
+      const selectedId=retry?.job.accountsByRepository?.[repositoryId]?.profile.id||
+        (identities.find(identity=>identity.id===repository?.identity?.id&&identity.providerUsername&&!identity.azureOrganization)?.id)||defaultId;
+      const selected=identities.find(identity=>identity.id===selectedId);
+      if(selected){
+        if(selected.providerUsername&&!selected.azureOrganization){
+          retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:{profile:{id:selected.id,label:selected.label,provider:'copilot'},route:'identity'}};
+          const failure=decodeOperationFailure({version:1,category:selected.connectionFailure||'authentication',
+            phase:'preTurn',retryAfterSeconds:selected.connectionRetryAfterSeconds,diagnostic:selected.connectionError||'Reconnect the selected Copilot account.'});
+          throw failure??new AutomationOperationError('unknown','The selected Copilot identity could not be verified.');
+        }
+        throw new AutomationOperationError('configuration','The selected identity cannot execute Copilot.');
+      }
+      throw new AutomationOperationError('configuration','Connect a GitHub account and choose a Copilot default in Identities.');
+    }
+    throw new AutomationOperationError('authentication','The configured provider account is unavailable. Reconnect the assigned account.',!!(job.accountsByRepository?.[repositoryId]||job.profile));
+  }
+  retryContext.job.accountsByRepository={...job.accountsByRepository,[repositoryId]:account};
+  return account;
 }

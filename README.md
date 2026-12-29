@@ -10,11 +10,14 @@ GitCerberus is a Tauri desktop workspace for projects, GitHub and Azure DevOps i
 | `desktop/src-tauri/` | Rust commands, Git/SQLite services, identity storage, provider adapters |
 | `desktop/scripts/` | Frontend logic and WebKitGTK regression checks |
 | `desktop/docs/` | Current desktop architecture and operations |
+| `desktop/docs/refactoring/` | Baseline and staged refactoring programme briefs |
 | `website/` | Static product site |
 | `legacy/` | Earlier shell implementation, retained as reference |
 | `docs/archive/` | Superseded project notes |
 
 Start with [the documentation index](docs/README.md) for current behavior. [HANDOFF.md](HANDOFF.md) records the present working tree, verification, and unresolved integration limits.
+
+The [Cerberus refactoring programme](desktop/docs/refactoring/README.md) links the baseline, code map, and independently reviewable implementation sequence.
 
 Icon sources and regeneration are documented in [Application icon](desktop/docs/branding.md).
 

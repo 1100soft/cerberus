@@ -24,3 +24,8 @@ export function resolveInputValues(inputs:AutomationInput[],supplied:AutomationI
  return result;
 }
 export function inputEnvironment(values:AutomationInputValues){return Object.fromEntries(Object.entries(values).map(([name,value])=>[`CERBERUS_INPUT_${name.toUpperCase()}`,String(value)]));}
+
+// Retries retain the original manual flag and values even after editor changes.
+export function resolveRunInputValues(job: Pick<import('./automationTypes').SavedPrompt, 'manualInputs'>, manual: boolean, retry?: import('./automationTypes').AutomationRetry, supplied?: AutomationInputValues): AutomationInputValues {
+ return (retry?.manual ?? manual) ? resolveInputValues(job.manualInputs || [], retry?.inputValues || supplied || {}) : {};
+}

@@ -2,6 +2,8 @@
 
 Accepted direction, 2026-12-26. These briefs are implementation assignments for
 Cerberus agents. They describe proposed changes, not completed functionality.
+The [repository-wide refactoring programme](../refactoring/README.md) records
+the F1 baseline and the wider ownership sequence around this implementation work.
 
 ## Objective
 

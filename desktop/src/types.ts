@@ -68,7 +68,8 @@ export type CodexThread = { id: string; name?: string; preview: string; cwd: str
 export type CodexThreadPage = { data: CodexThread[]; nextCursor?: string | null };
 export type FileEdit = {path:string; kind:string; diff?:string; source?:string};
 export type AgentStep={createdAt?:number;id?:string;kind:string;title:string;text:string;status?:string};
-export type ArchitectTurn = {schema:1;origin:"interactive"|"maintenance"|"repair";runId:string;turnId:string;mode:string;accountId:string;provider:string;checkout?:string;commit?:string;sessionId?:string;state?:"running"|"completed"|"failed"|"interrupted"};
+export type ArchitectOutcome = {kind:"noChange"} | {kind:"updated";commit:string;paths:string[]} | {kind:"blocked";reason:string};
+export type ArchitectTurn = {outcome?:ArchitectOutcome;schema:1;origin:"interactive"|"maintenance"|"repair";runId:string;turnId:string;mode:string;accountId:string;provider:string;checkout?:string;commit?:string;sessionId?:string;state?:"running"|"completed"|"failed"|"interrupted"};
 export type CodexMessage = {architectTurn?:ArchitectTurn;createdAt?:number; id: string; role: string; text: string; edits?:FileEdit[]; steps?:AgentStep[] };
 
 export type CodexMessagePage = { data: CodexMessage[]; nextCursor?: string | null };

@@ -1,4 +1,4 @@
-import { AutomationOperationError, decodeOperationFailure, canResumeProviderFailure, recoveryFor } from './automationRecovery';
+import { AutomationOperationError, decodeOperationFailure, canResumeProviderFailure, recoveryFor, interruptedMessage } from './automationRecovery';
 import { api, type AutomationLog } from './api';
 import { currentAgentChats, initializeAgentChats, restoreAgentConversation, updateAgentChat } from './agentChats';
 import { finishAutomationLog } from './automationLogs';
@@ -14,7 +14,7 @@ type RecoveryRuntime = {
   recordBlocked: (log: AutomationLog) => void;
 };
 
-export const interruptedMessage='Interrupted before completion was recorded. Retry this run to resume its saved conversation and input.';
+export { interruptedMessage } from './automationRecovery';
 
 export async function recoverNotificationAutomations(runtime: RecoveryRuntime){
   for(const job of savedPrompts().filter(item=>item.scope!=='app'&&item.kind==='notification'))try{

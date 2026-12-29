@@ -1,4 +1,6 @@
 import type { AutomationLog, GithubCiRun } from './api';
+import type { AgentChat } from './agentChats';
+import type { SavedPrompt } from './automationTypes';
 
 export type FailureCategory = 'interruption' | 'busy' | 'network' | 'credentialStore' |
   'authentication' | 'usageLimit' | 'providerOutage' | 'invalidResponse' |
@@ -182,4 +184,32 @@ export function canResumeProviderFailure(failure:OperationFailureEnvelope|undefi
     ['network','usageLimit','providerOutage','authentication','interruption'].includes(failure.category)&&
     !!sessionId&&failure.sessionId===sessionId&&!options.stopped&&!options.mail&&!options.emitted&&
     options.resumeInterrupted!==false&&(options.mode==='analyze'||options.resumeInterrupted===true);
+}
+
+export const interruptedMessage='Interrupted before completion was recorded. Retry this run to resume its saved conversation and input.';
+
+export function isInterruptedAutomation(log: Pick<AutomationLog,'retry'|'stderr'>){
+  return !!log.retry?.interrupted||log.stderr===interruptedMessage;
+}
+
+type RetryChatEvidence=Pick<AgentChat,'session'|'stopRequested'>;
+
+export function canResumeInterruptedAutomation(log:Pick<AutomationLog,'retry'|'stderr'|'conversation'>,chat?:RetryChatEvidence){
+  const timedOut=/^Copilot timed out after 15 minutes of active execution\. The conversation is preserved\.$/m.test(log.stderr);
+  return (isInterruptedAutomation(log)||timedOut)&&!!(log.conversation?.session||log.retry?.chatId&&chat?.session);
+}
+
+/** Automatic restart requires interruption evidence and a saved session.
+ * The retry operation verifies the original session before dispatch. */
+export function eligibleInterruptedResume(log:AutomationLog,job:SavedPrompt|undefined,chat:RetryChatEvidence|undefined,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  if(!retry||!job?.enabled||job.resumeInterrupted===false||
+    (log.recovery&&log.recovery.category!=='interruption')||
+    now-log.createdAt>retentionHours*3_600_000||log.dismissed||
+    retry.feedback||log.emittedHandoffs?.length||
+    !isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log,chat))return false;
+  if(job.mode!=='analyze'&&job.resumeInterrupted!==true)return false;
+  if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)return false;
+  if(retry.chatId&&chat?.stopRequested||log.conversation?.stopRequested||log.operationFailure?.cancelled)return false;
+  return true;
 }

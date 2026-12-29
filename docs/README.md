@@ -4,6 +4,8 @@
 | --- | --- |
 | [Project README](../README.md) | First look, project layout, development commands |
 | [Desktop architecture](../desktop/docs/architecture.md) | Finding the React/Rust owner of a feature or understanding provider limits |
+| [Cerberus refactoring programme](../desktop/docs/refactoring/README.md) | F1 baseline, capability map, and staged implementation briefs |
+| [F1 baseline and verification handoff](../desktop/docs/refactoring/f1-handoff.md) | Assigned base, navigation measurements, and check results |
 | [Desktop operations](../desktop/docs/agent-operations.md) | Running, checking, and troubleshooting the current app |
 | [Projects and GitHub repositories](../desktop/docs/projects.md) | Linked projects, accounts and Git operations |
 | [Project email](../desktop/docs/email.md) | Mailbox setup, per-project roots and email automation |

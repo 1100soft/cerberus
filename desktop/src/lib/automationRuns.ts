@@ -2,7 +2,7 @@ import {ciIdentity} from './automationRecovery';
 import type {GithubCiRun} from './api';
 import { useSyncExternalStore } from 'react';
 import { mailKey, type MailRef } from './feedback';
-import type { AutomationRunContext, HandoffClaim } from './automationTypes';
+import type { AutomationRunContext, HandoffClaim, AppFailureContext } from './automationTypes';
 
 const executions=new Map<string,AutomationRunContext>();
 let executionSnapshot:AutomationRunContext[]=[];
@@ -24,4 +24,20 @@ export function setAutomationRun(key: string, run: AutomationRunContext) {
 export function removeAutomationRun(key: string) {
   executions.delete(key);
   publishExecutions();
+}
+
+// The key identifies the event for duplicate suppression; a run ID identifies one attempt.
+export function automationExecutionKey(id: string, repositoryId?: string, branch?: string, sha?: string,
+    incoming?: HandoffClaim, mail?: MailRef, ciRun?: GithubCiRun, app?: AppFailureContext): string {
+  return app
+    ? JSON.stringify([id,'automationFailed',app.failure.automationId,app.failure.repositoryId,app.failure.runId])
+    : contextKey(id,repositoryId||'',branch||ciRun?.headBranch||undefined,sha||ciRun?.headSha,incoming,mail,ciRun);
+}
+
+// Allocate only after duplicate and session-lease checks; publish before any async preparation.
+export function createAutomationRunContext(id: string, repositoryId: string, branch?: string, sha?: string,
+    incoming?: HandoffClaim, mail?: MailRef, ciRun?: GithubCiRun, runId?: string): AutomationRunContext {
+  return {feedback:mail,id:runId??crypto.randomUUID(),automationId:id,repositoryId,
+    branch:branch||ciRun?.headBranch||undefined,commitSha:sha||ciRun?.headSha,
+    handoffName:incoming?.name,handoffId:incoming?.id,startedAt:Date.now(),status:'preparing'};
 }

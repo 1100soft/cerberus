@@ -8,7 +8,7 @@ const load=async name=>{
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 };
 const {AutomationOperationError,recoveryFor,shouldDiagnose,nativeAgentFailure,structuredProviderFailure,
-  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,decodeOperationFailure,canResumeProviderFailure}=await load('automationRecovery');
+  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
 const {parseCorrectionResponse}=await load('automationCorrectionResponse');
 const now=1000, fixed=()=>0.5;
 const busy=recoveryFor(new AutomationOperationError('busy','Busy',true),undefined,now,fixed);
@@ -66,3 +66,34 @@ assert(!decodeOperationFailure({version:1,category:'futureCode',diagnostic:'quot
 const cancelled=decodeOperationFailure({version:1,category:'interruption',diagnostic:'Stopped',phase:'accepted',sessionId:'saved',cancelled:true});
 assert(!canResumeProviderFailure(cancelled.envelope,'saved',{mode:'analyze'}));
 console.log('Provider refusal versus accepted turn, reset delay, exact session and cancellation checks passed');
+
+const resumeJob={enabled:true,mode:'analyze'};
+const session={sessionId:'original'};
+const interrupted={createdAt:now,stderr:'',retry:{job:resumeJob,chatId:'original-chat',interrupted:true},conversation:{session}};
+const eligible=(log=interrupted,job=resumeJob,chat=undefined)=>eligibleInterruptedResume(log,job,chat,1,now);
+assert(eligible());
+assert(eligible({...interrupted,createdAt:now-3_600_000}));
+assert(!eligible({...interrupted,createdAt:now-3_600_001}));
+assert(!eligible({...interrupted,dismissed:true}));
+assert(!eligible(interrupted,{...resumeJob,enabled:false}));
+assert(!eligible(interrupted,{...resumeJob,resumeInterrupted:false}));
+assert(!eligible(interrupted,{...resumeJob,mode:'edit'}));
+const editRetry={...interrupted,retry:{...interrupted.retry,job:{mode:'edit'}}};
+assert(!eligible(editRetry));
+assert(eligible(editRetry,{...resumeJob,mode:'edit',resumeInterrupted:true}));
+assert(!eligible({...interrupted,recovery:{category:'unknown'}}));
+assert(!eligible({...interrupted,retry:{...interrupted.retry,feedback:{uid:1}}}));
+assert(!eligible({...interrupted,emittedHandoffs:['output']}));
+assert(!eligible({...interrupted,conversation:{session,stopRequested:true}}));
+assert(!eligible({...interrupted,operationFailure:{cancelled:true}}));
+assert(!eligible(interrupted,resumeJob,{session,stopRequested:true}));
+const chatOnly={...interrupted,conversation:undefined};
+assert(!eligible(chatOnly));
+assert(eligible(chatOnly,resumeJob,{session}));
+const legacy={...interrupted,retry:{...interrupted.retry,interrupted:false},stderr:interruptedMessage};
+assert(eligible(legacy));
+const timeout={...legacy,stderr:'Copilot timed out after 15 minutes of active execution. The conversation is preserved.'};
+assert(canResumeInterruptedAutomation(timeout));
+assert(!eligible(timeout));
+assert(eligible({...interrupted,retry:{...interrupted.retry,autoResumeAttempted:true}}));
+console.log('Interrupted resume eligibility: session evidence, retention, current and saved modes, cancellation, legacy markers and attempt ordering boundary passed.');

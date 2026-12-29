@@ -1,6 +1,6 @@
 # Desktop architecture
 
-The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-tauri/src/`). `App.tsx` owns project selection and the Projects, Identities, Agents, Automation and Email views. The Agent pane is `components/CodexHistory.tsx`. It renders provider history, automation runs, and the project’s interactive Architect in one reader. Normal interactive Codex turns use the native runner and session-resume validation. The Architect also supports assigned Cursor and Claude CLI accounts. A provider or model switch starts a fresh provider session with the visible transcript. Interactive Architect sessions stay out of the history list, which still includes automated Architect runs. The project Architect coordinates
+The desktop app has a React frontend (`src/`) and Tauri commands in Rust (`src-tauri/src/`). `App.tsx` owns project selection and the Projects, Identities, Agents, Automation and Email views. The Agent pane is `components/CodexHistory.tsx`. It renders provider history, automation runs, and the project’s interactive Architect in one reader. Normal interactive Codex turns use the native runner and session-resume validation. The Architect also supports assigned Cursor and Claude CLI accounts. A provider or model switch starts a fresh provider session with bounded recent interactive history and concise cross-session decision and run references. Interactive Architect sessions stay out of the history list, which still includes automated Architect runs. The project Architect coordinates
 interactive, maintenance and repair turns through a shared project lease and
 a revisioned SQLite queue in the existing conversation database.
 Native sessions remain bound to their execution checkout and account;
@@ -9,7 +9,54 @@ The Architect reader presents the project’s interactive history across native
 sessions and can reveal automated messages with their turn origin.
 The critical architecture reviewer retains its independent review role.
 
-All desktop changes follow the [engineering rules and stability backlog](stability.md). The [modularization plan](modularization.md) records the current ownership gaps and proposed refactor sequence.
+All desktop changes follow the [accepted engineering rules and stability backlog](stability.md#accepted-rules-for-future-edits). The [repository-wide refactoring programme](refactoring/README.md) organizes staged ownership work; the [F1 handoff](refactoring/f1-handoff.md) records the assigned base and navigation baseline. The [modularization plan](modularization.md#implementation-handoff) records earlier completed extractions. The [automation topology decision](automation-topology.md) and [automation-efficiency index](automation-efficiency/README.md) link accepted feature contracts and rollout records.
+
+## Capability map
+
+Use the owner and entry point to start a change, then follow its state/effect boundary and fixture. The linked feature records contain detailed contracts.
+
+| Capability | Primary owner and normal entry point | State or effect boundary | Nearest existing regression fixture |
+| --- | --- | --- | --- |
+| App shell and shared UI | `src/App.tsx` routes pages; `src/lib/api.ts` calls commands registered by `src-tauri/src/lib.rs`; `db/mod.rs` owns the native project database. | React owns current page, project selection, and view lifetime; SQLite and app-data state persist native records; blocking commands dispatch off the UI thread. | `scripts/check-viewport.py`; build also runs `check-dropdowns.mjs` and `check-styles.mjs`. |
+| Projects and Git | `components/RepositoryCard.tsx` and `lib/repositories.ts`; native `repository_creation.rs`, `branch_listing.rs`, `branch_sync.rs`, and `git/`. | Project metadata and assignments use app-data SQLite; Git refs and worktrees change only in native operations. | `scripts/check-repositories.mjs`, `scripts/check-repository-creation.py`, `scripts/check-branch-sync.py`. |
+| Identities and providers | `components/IdentitiesPanel.tsx` enters `lib/externalIdentities.ts`; native provider adapters include `github_credentials.rs`, `agents.rs`, and the provider modules. | Project/account bindings and provider settings are local; credentials stay in the OS credential store; provider access is opt-in. | `scripts/check-identity-auth.py`; `scripts/check-chatgpt-capabilities.mjs`. |
+| Provider conversations | `components/CodexHistory.tsx` enters `lib/conversationCache.ts`; native history adapters feed `conversation_store.rs`. | Provider-owned transcripts stay with each provider; app-owned conversation records use the native conversation store. | `scripts/check-chat.mjs`; `scripts/check-history-refresh.py`. |
+| Interactive Architect | `components/ArchitectConversation.tsx` and `CerberusAgentPanel.tsx` enter `lib/architectQueue.ts` and `lib/agentChats.ts`; native session and history owners are `agent_sessions.rs` and `conversation_store.rs`. | A revisioned SQLite queue and project lease coordinate turns; each provider session stays tied to its account and checkout. | `scripts/check-conversation-recovery.mjs`; `scripts/check-architect-ui.py`. |
+| Automation definitions and editor | `components/SavedPromptsPanel.tsx` opens `AutomationEditDialog.tsx`; `lib/automationDefinition.ts` owns pure definition rules and shared CI trigger matching and `lib/automationStore.ts` owns persisted definitions. `workflow_config.rs` serves the file-based configuration workspace. | Definitions and execution snapshots have separate localStorage keys; file proposals are revision-checked before Apply. | `scripts/check-saved-prompts.py`; `scripts/check-automation-config.mjs`; `scripts/check-automation-config-ui.py`. |
+| Automation runtime and recovery | `lib/savedPrompts.ts` owns scheduling and blocked-run coordination; `automationRecovery.ts` owns typed recovery policy and interrupted-session eligibility and `automationCheckpointRecovery.ts` reconciles saved checkpoints. | Native `automation_logs.rs` stores durable run snapshots, retries, and receipts; uncertain external effects remain inspectable. | `scripts/check-automation-recovery.mjs`; `scripts/check-automation-actions.py`. |
+| Automation run preparation | `automationInputs.ts` resolves typed manual inputs, `automationRuns.ts` owns attempt identity and active contexts, `automationAccounts.ts` resolves provider assignments, and `automationRunPreparation.ts` builds project targets, log and retry snapshots, initial checkout context and shell environment. `savedPrompts.ts` owns live reads and dispatch. | The active attempt is published before async preparation; prepared and dispatching checkpoints precede external effects. | `scripts/check-automation-inputs.mjs`; `scripts/check-automation-actions.py`; `scripts/check-handoffs.py`. |
+| Handoffs and delivery | `savedPrompts.ts` dispatches through `handoffs.rs` and `native_delivery.rs`; `commit_provenance.rs` verifies the candidate. | Handoffs are scoped to a project and run; delivery verifies repository refs and persists receipts around Git effects. | `scripts/check-handoffs.py`; `scripts/check-native-delivery-dispatch.py`. |
+| Email | `components/EmailPage.tsx` uses `lib/feedback.ts` and Tauri's `feedback_commands.rs`. The CLI enters at `feedback::cli_main`. `automationMailDispatch.ts` owns arrival selection and manual Inbox coordination. `savedPrompts.ts` owns scheduling and dispatch. | GUI and CLI requests converge at native `execute_scoped` with a project ID; configuration is project-local, credentials use the OS store, and mailbox writes use native effect receipts. | `scripts/check-feedback.py`; `cd src-tauri && cargo test feedback:: -- --test-threads=1`. |
+| Issue feedback | `components/IssueFeedbackPage.tsx` enters `lib/issueFeedback.ts` and native `issue_feedback.rs`. | Native settings bind repository and project label; scoped writes use durable operation receipts. | `scripts/check-issue-feedback.py`; native tests can be selected with `cargo test issue_feedback::`. |
+| Activity and alerts | `components/NotificationCenter.tsx` enters `lib/automationNotifications.ts`; `components/EmailPage.tsx` reads `lib/itemActivity.ts` and native `item_activity.rs`; `agent_activity_watcher.rs` publishes provider activity. | Durable automation errors and activity records are distinct from transient provider-running state and UI badges. | `scripts/check-activity-logs.mjs`; `scripts/check-notification-help.py`; `scripts/check-conversation-activity.mjs`. |
+| Scripts | `components/ScriptRun.tsx` and automation jobs enter `script_runtime.rs` and `shell_automation.rs`; output is recorded through `automation_logs.rs`. | Processes run with the selected project/run context; output and handoff records belong to the automation log boundary. | `scripts/check-script-runtimes.py`; `scripts/check-automation-actions.py`. |
+| Static site and retained legacy surface | `website/index.html`, `website/script.js`, and `website/styles.css`; `legacy/README.md` identifies the earlier shell. | Static assets have no desktop runtime state; check legacy consumers before proposing removal. | No maintained site regression fixture is present. |
+
+Accepted and rollout records: [automation topology](automation-topology.md), [delivery contract](automation-efficiency/01-delivery-handoff.md), [recovery contract](automation-efficiency/03-implementation.md), and [mail role and replay acceptance](automation-efficiency/05-email-review.md#follow-up-acceptance-and-live-integration). The [refactoring programme](refactoring/README.md) separates these existing contracts from proposed ownership changes.
+
+## TypeScript definition conventions
+
+`lib/automationDefinition.ts` contains pure rules shared by the workflow
+configuration parser and editor, topology, scheduler, handoff routing, and
+email precedence. Keep persisted field and enum names, exported helpers, and
+user-facing validation text stable when changing those rules.
+
+- Name sets after their contents (`supportedTriggers`) and booleans after the
+  fact they establish (`hasOneFeedbackCondition`). In validators, replace
+  ambiguous `value` or `part` names with the specific definition or pattern
+  being checked.
+- Use guard clauses for independent rejection cases. Expand nested policy
+  conditions into named checks or explicit branches while keeping validation
+  order and each existing error string beside its rejecting branch.
+- Add a short comment when compatibility, ordering, or duplicate handling is
+  non-obvious. State what the branch preserves; do not narrate an ordinary
+  expression.
+- Keep this module's two-space indentation and spaced TypeScript syntax. The
+  repository has no configured TypeScript formatter or linter; `npm run build`
+  runs dropdown/style checks, `tsc`, and Vite. Rust has `cargo fmt`/rustfmt,
+  while Python scripts are run directly and have no repository formatter
+  configuration. Do not add a formatter configuration until a scoped,
+  repeatable result is demonstrated.
 
 The shared response renderer extends `react-markdown` with GitHub-flavored
 Markdown and a parse-and-sanitize pipeline for agent HTML. Parsing HTML as

@@ -156,15 +156,16 @@ assert(chats.architectProjectBusy('architect-two'));
 chats.releaseArchitectAutomation('architect-two');
 const turn=(runId)=>({schema:1,origin:'maintenance',runId,turnId:runId,mode:'full',accountId:profile.id,provider:profile.provider});
 const automatic={...record,...maintenance,id:'architect-maintenance',repositoryId:'architect-one',updatedAt:2000,messages:[
-  {id:'old',role:'assistant',text:'Old result',createdAt:10,architectTurn:turn('old')},
-  {id:'new',role:'assistant',text:'New result',createdAt:20,architectTurn:turn('new')},
+  {id:'old',role:'assistant',text:'Routine no-change report',createdAt:10,architectTurn:{...turn('old'),state:'completed',outcome:{kind:'noChange'}}},
+  {id:'new',role:'assistant',text:'New result with detailed validation report',createdAt:20,architectTurn:{...turn('new'),state:'completed',outcome:{kind:'updated',commit:'a'.repeat(40),paths:['docs/architecture.md']}}},
 ]};
 chats.restoreAgentConversation(automatic);
-assert.deepEqual(chats.architectRunMessages(automatic,'new').map(message=>message.text),['New result']);
+assert.deepEqual(chats.architectRunMessages(automatic,'new').map(message=>message.text),['New result with detailed validation report']);
 assert.deepEqual(chats.architectRunMessages(automatic,'unknown'),[]);
 assert.deepEqual(chats.architectTranscript('architect-one',undefined,false),[]);
 assert.equal(chats.architectTranscript('architect-one',undefined,true).length,2);
-assert.match(chats.architectContext('architect-one',undefined,true),/New result/);
+assert.match(chats.architectContext('architect-one',undefined,true),/docs\/architecture\.md/);
+assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/Routine no-change report|detailed validation report/);
 assert.equal(chats.architectContext('architect-two',undefined,true),'');
 const interactiveHistory={...record,...interactive,id:'architect-interactive',repositoryId:'architect-one',
   interactiveArchitect:true,running:false,status:'Completed',updatedAt:2100,messages:[
@@ -173,9 +174,17 @@ const interactiveHistory={...record,...interactive,id:'architect-interactive',re
   ]};
 chats.restoreAgentConversation(interactiveHistory);
 assert.match(chats.architectContext('architect-one',automatic.id,false),/Use one persistent decision owner/);
-assert.match(chats.architectContext('architect-one',interactiveHistory.id,true),/New result/);
+assert.match(chats.architectContext('architect-one',interactiveHistory.id,true),/docs\/architecture\.md/);
 assert.equal(chats.architectContext('architect-one',automatic.id,false,22),'');
 assert.equal(chats.architectContext('architect-two',undefined,true),'');
+const blockedTurn={...turn('unresolved'),state:'failed',outcome:{kind:'blocked',reason:'Architecture check requires an ownership decision.'}};
+chats.restoreAgentConversation({...automatic,id:'architect-blocked',architectTurn:blockedTurn,automationRetry:true,messages:[{id:'blocked-result',role:'assistant',text:'Long private diagnostic',createdAt:23,architectTurn:blockedTurn}]});
+assert.match(chats.architectContext('architect-one',undefined,true),/ownership decision/);
+assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/Long private diagnostic/);
+chats.updateAgentChat('architect-blocked',{automationRetry:false});
+assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/ownership decision/);
+chats.restoreAgentConversation({...automatic,id:'architect-legacy',messages:[{id:'legacy',role:'assistant',text:'Legacy verbose report',createdAt:24}]});
+assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/Legacy verbose report/);
 
 console.log('Architect capability fallback, independent project leases, per-run transcript and bounded cross-context history passed');
 

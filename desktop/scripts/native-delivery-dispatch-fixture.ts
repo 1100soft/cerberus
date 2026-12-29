@@ -221,6 +221,8 @@ async function fixture(){
     await runSavedPrompt(review.id,true,repo,undefined,undefined,branch,reviewed);
     await settled(()=>nativeCalls===previousNative+1,next+' approval did not finish');
     assert(modelCalls===previousModels+expectedModels,next+' invoked an unexpected number of models');
+    if(next==='no-change')assert(currentAgentChats().some(chat=>chat.architectTurn?.outcome?.kind==='noChange'),'No-change Architect outcome was not recorded for context filtering');
+    if(next==='mechanical')assert(currentAgentChats().some(chat=>chat.architectTurn?.outcome?.kind==='updated'&&chat.architectTurn.outcome.commit===child&&chat.architectTurn.outcome.paths.includes('docs/notes.md')),'Verified documentation reference was not recorded');
   }
 
   savePrompt({...savedPrompts().find(job=>job.id==='review')!,emitsHandoffs:['(publish)','(revise)']});
