@@ -1,5 +1,6 @@
 import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
 import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, eligibleDeliveryReconciliation, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
+import { dispatchAutomaticArchitect } from './architectAutomationDispatch';
 import { CorrectionResponseError } from './automationCorrectionResponse';
 import { reportedAutomationBlock } from './automationDisposition';
 import { contextKey, automationExecutionKey, createAutomationRunContext, currentAutomationRuns, hasAutomationRun, isAutomationContextRunning, isJobRunning, removeAutomationRun, setAutomationRun } from './automationRuns';
@@ -1810,33 +1811,6 @@ async function architectQueueAccount(job:SavedPrompt,repositoryId:string):Promis
     return id?{id,provider:job.provider,route:job.provider==='codex'?'profile':'identity'}:undefined;
   }catch(error){console.warn('Architect account preflight:',error);return undefined;}
 }
-async function dispatchAutomaticArchitect(turn:AutomaticTurn){
-  const input=turn.input;
-  const job=jobs.find(item=>item.id===input.jobId);
-  if(!job||!sharedArchitect(job)||automationConfigurationRevision([job])!==input.revision)
-    throw Error('The automation definition changed after this Architect turn was queued.');
-  if(!input.manual&&!job.enabled)throw Error('The Architect automation is disabled.');
-  if(!reserveArchitectAutomation(input.repositoryId))return false;
-  let incoming:HandoffClaim|undefined;
-  try{
-    if(input.handoff){
-      const {name,id,retained}=input.handoff;
-      const available=(await api.listMatchingHandoffs(input.repositoryId,name,job.handoffVariables)).find(item=>item.id===id);
-      if(!available)return false;
-      if(available.retained&&!retained)throw Error('The selected Architect handoff was already consumed. Inspect the original run.');
-      if(!await producerEligible(job,input.repositoryId,name,id))return false;
-      if(job.architectureRole==='maintain'&&name==='architecture-reviewed'&&!await api.architectureDeliveryBase(input.repositoryId,id).catch(()=>null))return false;
-      const claim=await api.claimSelectedHandoff(input.repositoryId,name,id,job.handoffVariables);
-      incoming={...claim,name,repositoryId:input.repositoryId,retained:available.retained};
-    }
-    const outcome={completed:false,runId:turn.id};
-    await runSavedPrompt(job.id,!!input.manual,input.repositoryId,incoming,input.ciRun,input.branch,input.sha,input.conditions,undefined,input.inputValues,input.feedback,undefined,outcome,turn);
-    if((await api.listAutomationLogs(job.id)).some(log=>log.repositoryId===input.repositoryId&&log.runId===turn.id))return true;
-    // No durable log was created. The scheduler's preflight returned without
-    // starting a turn. Leave the original input queued for the next check.
-    return false;
-  }finally{releaseArchitectAutomation(input.repositoryId);}
-}
 async function initializeArchitectHistory(){
   await initializeAgentChats();
   for(const chat of currentAgentChats()){
@@ -1848,7 +1822,18 @@ async function initializeArchitectHistory(){
   }
 }
 export function startArchitectDispatch(){
-  const unregister=registerArchitectAutomation(dispatchAutomaticArchitect);
+  const unregister=registerArchitectAutomation(turn=>dispatchAutomaticArchitect(turn,{
+    findJob: id=>{
+      const job=jobs.find(job=>job.id===id);
+      return job&&sharedArchitect(job)?job:undefined;
+    },
+    producerEligible,
+    run: async (turn,incoming)=>{
+      const input=turn.input;
+      const outcome={completed:false,runId:turn.id};
+      await runSavedPrompt(input.jobId,!!input.manual,input.repositoryId,incoming,input.ciRun,input.branch,input.sha,input.conditions,undefined,input.inputValues,input.feedback,undefined,outcome,turn);
+    },
+  }));
   const stopQueue=startArchitectQueue();
   void initializeArchitectHistory().then(restoreArchitectConditions).then(()=>tick()).catch(error=>console.warn('Architect recovery:',error));
   return()=>{stopQueue();unregister();};
