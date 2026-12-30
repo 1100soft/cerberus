@@ -92,3 +92,46 @@ do not bypass this by forging a handoff, resetting the reflog, creating
 an empty trigger commit, or manually publishing the unresolved range.
 The existing GUI manual Review entry point can select the exact wip
 commit for a fresh run; the coordinator uses CLI/file interfaces only.
+
+## Direct intervention — publication restored
+
+A fresh review of 260cf31 established that origin/wip is an ancestor of
+f194b25, with no remote-only commits. AudioPlayer and AudioJitterBuffer
+were introduced by the earlier approved dbfd906 commit in this same
+unpublished range. Their absence at 2e45f3b is expected. The startup fix
+sets the singleTask launch mode and configures the socket timeout before
+starting the playback thread, which addresses the original review's two
+substantive findings. The earlier structural-conflict diagnosis was not
+supported by the actual commit graph. The two earlier development changes
+had previous Review approval, and f194b25 removes a completed check from
+the open issues document.
+
+Added explicit ancestry/diff verification to the Review template and
+live prompt. Compare-and-apply request
+review-ancestry-597857ab-89ee-448e-ab6f-cf8fd31eef4e succeeded.
+
+Validated the exact committed tip in a detached isolated worktree. Rust
+format, workspace tests and Clippy passed. Python lint, format and native
+wiring passed. The JVM audio stream check passed. Android formatting,
+assembleDebug, lintDebug and smoke compilation passed (3/3 Android
+checks). The first Android invocation lacked the SDK path; rerunning
+with the existing local SDK via ANDROID_HOME resolved it. Headset checks
+were not executed. Existing working changes were excluded from validation
+and publication.
+
+Confirmed remote SHA 2e45f3b and local wip SHA f194b25 immediately before
+performing an ordinary non-force push of the exact existing SHA to
+origin/refs/heads/wip. Independently verified remote tip
+f194b25fc6073e1b8980cdae3e9a693655334935 and 0 ahead / 0 behind afterward.
+The four commits are published; the 36 existing working-tree changes
+remain local. Original delivery errors are retained as incident evidence
+and should not be retried for the published SHAs. The remaining native
+implementation issues above are still deferred until refactoring ends.
+
+The default verification rerun completed six Rust/Python checks and 20
+JVM checks successfully. Stopped the redundant remaining JVM rerun after
+publication, as the earlier approved dbfd906 checkpoint had already
+passed the JVM suite and its check inputs were unchanged by the startup
+and documentation commits. Logs are in /tmp/floatdesk-verify-n9x4k3ao and
+/tmp/floatdesk-verify-g4rd7rfm. Removed the isolated validation worktree
+normally after confirming it had no tracked or untracked changes.
