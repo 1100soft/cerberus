@@ -138,3 +138,9 @@ fits straightforward splits and fixtures. Use a stronger reasoning model at
 High for ordering, replay, authority or cross-layer contracts. Use a small
 model at Medium for bounded inventory and mechanical documentation edits that
 have an objective check.
+
+
+## After refactoring
+
+The [project-scoped agent coordination proposal](../../../docs/roadmap.md#deferred-proposal--project-scoped-agent-coordination)
+records the pilot lessons and the post-refactor product work.
