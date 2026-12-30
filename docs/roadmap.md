@@ -76,10 +76,12 @@ to inspect an external patch file produced no usable verdict.
   and invalidate a verdict when the reviewed snapshot changes. Retain the
   evidence needed to inspect or retry an interrupted step.
 - Keep a coordination timeline for submissions, verdicts and decisions.
-  Link individual run logs from it. The reviewer conversation must appear
-  in Cerberus conversation history and be openable from its review entry.
-  Preserve the actual reviewer provider and session, the transcript, and
-  the checkpoint evidence behind each finding. Keep empty queue checks
+  Link individual run logs from it. Each implementer and reviewer
+  conversation must appear in Cerberus conversation history. Link an
+  implementer conversation from its assignment and checkpoint, and a
+  reviewer conversation from its review entry. Preserve each agent's
+  role, provider, session and transcript, along with the checkpoint
+  evidence behind each finding. Keep empty queue checks
   out of ordinary automation history and pass compact references to prior
   decisions in model context.
 - Reuse native account, checkout, session, handoff and recovery boundaries.
@@ -94,6 +96,7 @@ to inspect an external patch file produced no usable verdict.
   matching, duplicate submission, stale verdicts, restart between each
   transition, output format failures, and quota pauses. Check that idle
   reconciliation creates no automation runs and that the helper can submit
-  and inspect a checkpoint without a GUI. Verify that a completed review
-  opens the correct conversation from the history list and the coordination
-  timeline, including after restart.
+  and inspect a checkpoint without a GUI. With multiple implementers,
+  verify that each assignment, checkpoint and review opens the correct
+  conversation from the coordination timeline, and that those conversations
+  remain discoverable in history after restart.
