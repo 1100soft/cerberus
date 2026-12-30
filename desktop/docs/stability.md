@@ -133,6 +133,13 @@ event ordering, missed-event recovery, and deduplication.
 See [desktop operations](agent-operations.md) for verification commands and
 [desktop guidance](../AGENTS.md) for the native viewport and dev server rules.
 
+## Maintenance backlog
+
+- [2026-12-30 · Floating Desktop delivery and Review failures](maintenance/delivery-review-incident-2026-12-30.md).
+  Deferred code fixes for native publication authorization, cumulative Review
+  and verdict validation, and explicit CLI rechecks. Resume after the active
+  refactoring programme completes.
+
 ## Implementation notes
 
 The P1–P3 stability work is implemented. The [architect handoff](automation-topology-handoff.md)

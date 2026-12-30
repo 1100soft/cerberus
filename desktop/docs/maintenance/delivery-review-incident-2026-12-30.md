@@ -1,5 +1,8 @@
 # December 30 — tracked development branch and Review delivery
 
+Regular maintenance incident. Code fixes are deferred until the active Cerberus
+refactoring programme completes.
+
 ## Observed failure
 
 Floating Desktop's primary checkout was on
