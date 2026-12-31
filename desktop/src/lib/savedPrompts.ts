@@ -1,4 +1,4 @@
-import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
+import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, prepareAutomaticArchitectInput, prepareAutomaticArchitectEnqueue, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
 import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, eligibleDeliveryReconciliation, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
 import { dispatchAutomaticArchitect } from './architectAutomationDispatch';
 import { CorrectionResponseError } from './automationCorrectionResponse';
@@ -1516,28 +1516,21 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
         }
       }
       if(sharedArchitect(job)){
-        const commitEvent=conditions.includes('commit')?pending.events.commit:undefined;
-        const branch=commitEvent?.branch||Object.values(pending.events).find(item=>item?.branch)?.branch;
-        const sha=commitEvent?.sha||Object.values(pending.events).find(item=>item?.sha)?.sha;
-        const feedbackInput=pending.events.feedback?.feedback;
         const tiedHandoff=!!handoffId&&ready.some(other=>other!==candidate&&other.pending.repositoryId===pending.repositoryId&&other.handoffId===handoffId&&other.job.handoffName===job.handoffName);
-        const input:AutomaticInput={jobId:job.id,revision:automationConfigurationRevision([job]),repositoryId:pending.repositoryId,
-          conditions,branch,sha,ciRun:event,feedback:feedbackInput,
+        // Capture the revision and event evidence before awaiting account resolution.
+        const prepared=prepareAutomaticArchitectInput(pending,{
+          jobId:job.id,revision:automationConfigurationRevision([job]),conditions,ciRun:event,
           handoff:handoffId?{name:job.handoffName!,id:handoffId,retained:tiedHandoff}:undefined,
-          account:await architectQueueAccount(job,pending.repositoryId)};
+        });
+        const input:AutomaticInput={...prepared,account:await architectQueueAccount(job,pending.repositoryId)};
         if(pendingConditionEvents.get(candidate.key)!==pending||!stillCurrent(job))continue;
-        const independent=(item:PendingConditions)=>{
-          const queued=item.events.commit,commit=pending.events.commit;
-          const queuedCi=item.events.ciPass?.ciRun||item.events.ciFail?.ciRun;
-          return !!queuedCi&&!!event&&ciRunKey(queuedCi)!==ciRunKey(event)||!!queued?.sha&&automationConditionSets(job)[item.setIndex]?.length===1&&(queued.sha!==commit?.sha||queued.branch!==commit?.branch);
-        };
-        const entries=[...pendingConditionEvents].filter(([,item])=>item.jobId===job.id&&item.repositoryId===pending.repositoryId&&(item===pending||!independent(item)));
-        const key=JSON.stringify([job.id,pending.repositoryId,conditions,event?ciRunKey(event):null,handoffId,branch,sha,feedbackInput?mailKey(feedbackInput):null,
-          event||handoffId||sha||feedbackInput?null:Math.max(...Object.values(pending.events).map(item=>item?.at||0))]);
-        await enqueueAutomaticArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',key,entries);
+        const {key,transferred}=prepareAutomaticArchitectEnqueue(pending,prepared,pendingConditionEvents,{
+          conditionSets:automationConditionSets(job),handoffId,ciRunKey,mailKey,
+        });
+        await enqueueAutomaticArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',key,transferred);
         // Only clear the exact inputs transferred by the transaction. A new
         // event arriving during the durable write retains its own queue row.
-        for(const [pendingKey,item] of entries)if(pendingConditionEvents.get(pendingKey)===item)pendingConditionEvents.delete(pendingKey);
+        for(const [pendingKey,item] of transferred)if(pendingConditionEvents.get(pendingKey)===item)pendingConditionEvents.delete(pendingKey);
         if(event)markCiHandled(job.id,pending.repositoryId,event);
         if(conditions.includes('changeCount')){try{const summary=await api.repositoryChangeSummary(pending.repositoryId);lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`,{head:summary.head,count:summary.changedLines});}catch{/* Next observation rechecks the count. */}}
         continue;
