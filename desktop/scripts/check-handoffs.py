@@ -157,6 +157,7 @@ script = r"""
  const received=[];
  const sample={folder:'INBOX',uid:77,validity:1,messageId:'mail-fixture',recipients:['to@example.test']};
  const mailboxCalls=[];
+ let mailOutcome;
  let newMessage=false;
  try{
    api.repositories=async()=>repoList;
@@ -233,6 +234,9 @@ script = r"""
      const before=observed.length;
      const running=module.runSavedPrompt(manual.id,true,'1');
      await wait(()=>listed);
+     let duplicateRejected=false;
+     try{await module.runSavedPrompt(manual.id,true,'1');}catch(error){duplicateRejected=String(error).includes('already running for this project');}
+     assert(duplicateRejected,'Second manual Inbox batch entered the same project');
      await module.pollFeedback();
      assert(observed.length===before,'A concurrent arrival dispatched while manual snapshot held Inbox');
      releaseList();await running;
@@ -256,6 +260,38 @@ script = r"""
    module.savePrompt({...expense,emailState:'unread',feedbackPath:undefined});
    await module.pollFeedback();
    assert(observed.length===beforeMissingPoll&&missingAck===0,'Missing metadata dispatched or acknowledged automatic mail');
+   // Equal-priority routes run in definition order; receipts follow durable dispatch checkpoints.
+   const receiptTimeline=[];
+   api.writeAutomationLog=async log=>{
+     if(log.feedback&&[guard.id,expense.id].includes(log.automationId))
+       receiptTimeline.push([log.automationId,log.feedback.uid,log.status==='running'?log.executionPhase:log.status]);
+     return originalLog(log);
+   };
+   const tiedMessage={...sample,uid:uid++,read:false,starred:false};
+   const blockedMessage={...sample,uid:uid++,recipients:['other@example.test'],read:false,starred:false};
+   const laterMessage={...blockedMessage,uid:uid++};
+   let listedMessages=[tiedMessage];
+   feedback.request=async(repo,request)=>{
+     if(repo!=='1')return [];
+     if(request.action==='list')return listedMessages;
+     if(request.action==='handled'){receiptTimeline.push([request.subscription,request.message.uid,'handled']);return false;}
+     if(request.action==='ack'){
+       receiptTimeline.push([request.subscription,request.message.uid,'ack']);
+       if(request.message.uid===blockedMessage.uid)throw Error('Fixture receipt failure');
+       return {};
+     }
+     return [];
+   };
+   module.savePrompt({...expense,emailState:'unread',emailPriority:guard.emailPriority});
+   await module.runSavedPrompt(manual.id,true,'1');
+   const expectedTie=[guard.id,expense.id].flatMap(id=>['handled','prepared','dispatching','ack','completed'].map(stage=>[id,tiedMessage.uid,stage]));
+   assert(JSON.stringify(receiptTimeline)===JSON.stringify(expectedTie),'Tied Inbox routes or receipt order changed');
+   listedMessages=[blockedMessage,laterMessage];
+   let paused=false;
+   try{await module.runSavedPrompt(manual.id,true,'1');}catch(error){paused=String(error).includes('paused after a blocked message');}
+   const expectedBlocked=['handled','prepared','dispatching','ack','error'].map(stage=>[guard.id,blockedMessage.uid,stage]);
+   assert(paused&&JSON.stringify(receiptTimeline.slice(expectedTie.length))===JSON.stringify(expectedBlocked),'Blocked Inbox message did not pause before the next message');
+   mailOutcome={declarationReceipts:mailboxCalls,routeOrder:observed,acknowledgements:[...acknowledgements],receiptTimeline};
    module.removePrompt(manual.id);
    module.removePrompt(guard.id);module.removePrompt(expense.id);
  }finally{
@@ -442,7 +478,22 @@ script = r"""
  await module.runSavedPrompt(scopedAgent.id,false,'1',undefined,undefined,'wip','fixture-commit');
  assert(copilotAccount?.repo==='1'&&copilotAccount.provider==='copilot'&&copilotAccount.identity===githubIdentity.id,
    'Explicit automatic project scope dropped its configured Copilot identity');
- window.__handoffCheck={passed:true,claims,finishes,calls:calls.length};
+ // Preparation errors occur after reserving an attempt but before dispatching effects.
+ const prepJob={...base,id:'failed-preparation',title:'Failed preparation',kind:'shell',prompt:'must not execute',
+   trigger:'manual',manualInputs:[{name:'required',type:'text'}]};
+ module.savePrompt(prepJob);
+ let prepEffects=0,prepFinished=0;
+ api.runAutomationShell=async()=>{prepEffects++;throw Error('Unexpected shell dispatch');};
+ api.finishHandoff=async(repo,name,id)=>{assert(repo==='1'&&name==='prep'&&id==='prep-input','Wrong preparation claim finished');prepFinished++;};
+ await module.runSavedPrompt(prepJob.id,true,'1',{id:'prep-input',path:'/virtual/prep',repositoryId:'1',name:'prep'});
+ const prepFailure=module.blockedAutomationRuns(prepJob.id)[0];
+ assert(prepFailure?.status==='error'&&prepFailure.retry?.incoming?.id==='prep-input'&&prepFailure.stderr.includes('required'),
+   'Failed preparation lost its attempt or claimed input');
+ assert(prepEffects===0&&prepFinished===1,
+   'Failed preparation dispatched a shell effect or leaked the claim');
+ assert(!module.currentAutomationRuns().some(run=>run.automationId===prepJob.id)&&module.savedPrompts().find(job=>job.id===prepJob.id).enabled,
+   'Failed preparation leaked its active context or disabled its automation');
+ window.__handoffCheck={passed:true,claims,finishes,calls:calls.length,orderedCalls:calls.map(({repo,script})=>({repo,script})),mailOutcome};
 })().catch(error=>window.__handoffCheck={passed:false,error:String(error)});
 """
 

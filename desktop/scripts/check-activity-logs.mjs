@@ -32,6 +32,13 @@ assert.equal(result.events.at(-1).text,'completed');
 assert.ok(result.events.every(event=>Number.isFinite(event.at)&&event.at>0));
 assert.deepEqual(globalThis.saved.at(-1).events,result.events);
 console.log('Compact timestamp boundaries and persisted incremental log events passed');
+// Updates past the published limit must still record only their new text.
+const streaming={...entry,runId:'streaming'};let activity='';
+await logs.beginAutomationLog(streaming);
+for(let n=0;n<350;n++){activity=(activity+`[${n}]`.padEnd(1000,'.')).slice(-200000);logs.updateAutomationLog(streaming,{activity});}
+const timeline=logs.currentAutomationLogs('job').find(item=>item.runId==='streaming').events.filter(event=>event.stream==='activity');
+assert.equal(timeline.length,350);
+assert.ok(timeline.every((event,n)=>event.text===`[${n}]`.padEnd(1000,'.')),'A long stream repeated its buffer in the event history');
 const large={...entry,status:'completed',runId:'large',stdout:'x'.repeat(2000000)};
 await logs.finishAutomationLog(large);
 assert.equal(logs.currentAutomationLogs().find(item=>item.runId==='large').stdout.length,100000);

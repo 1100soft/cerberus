@@ -1,6 +1,8 @@
-import {useState, type ReactNode} from 'react';
+import {useRef, useState, type ReactNode} from 'react';
 import {Plus, Trash2} from 'lucide-react';
-import {folderPathLabel} from '../lib/feedbackFolders';
+import {handoffOutputsError, normalizeHandoffName} from '../lib/automationDefinition';
+import type {SavedPrompt} from '../lib/automationTypes';
+import {folderKey, folderPathLabel} from '../lib/feedbackFolders';
 import type {Repository} from '../types';
 import {FeedbackTriggerFolders} from './FeedbackTriggerFolders';
 import {HandoffNameInput} from './HandoffNameInput';
@@ -12,7 +14,68 @@ type OutputValue =
   | {kind: 'commit'}
   | {kind: 'mail-move'; destination?: string[]};
 
-export type OutputRow = OutputValue & {id: number};
+type OutputRow = OutputValue & {id: number};
+
+type OutputDefinition = Pick<SavedPrompt, 'kind' | 'emitsHandoffs' | 'declaredOutputs'>;
+
+// Keep the draft mounted with the shared editor across list and graph requests.
+export function useAutomationOutputs(
+  kind: 'prompt' | 'shell' | 'notification' | 'delivery',
+  deliveryMerge: boolean,
+  editingJob: OutputDefinition | null,
+) {
+  const [rows, setRows] = useState<OutputRow[]>([]);
+  const outputId = useRef(0);
+
+  const reset = (job?: OutputDefinition) => {
+    setRows([
+      ...(job?.emitsHandoffs || []).map(name => ({id: ++outputId.current, kind: 'handoff' as const, name})),
+      ...(job?.declaredOutputs || []).map(output => ({...output, id: ++outputId.current})),
+    ]);
+  };
+  const add = () => {
+    const id = ++outputId.current;
+    setRows(current => [...current, {id, kind: ''}]);
+  };
+  const addDeliveryFallback = () => {
+    setRows(current => current.some(row => row.kind === 'handoff' && row.name === '(delivery-fallback)')
+      ? current
+      : [...current, {id: ++outputId.current, kind: 'handoff', name: '(delivery-fallback)'}]);
+  };
+
+  const draftOutputs = rows.flatMap(row => row.kind === 'handoff' ? [row.name] : []);
+  const commitCount = rows.filter(row => row.kind === 'commit').length;
+  const mayCommit = commitCount > 0 || kind === 'delivery' && deliveryMerge;
+  const mailMoves = rows.flatMap(row => row.kind === 'mail-move' && row.destination ? [row.destination] : []);
+  const incompleteOutput = rows.some(row => row.kind === '' || row.kind === 'handoff' && !row.name.trim() ||
+    row.kind === 'mail-move' && !row.destination);
+  const savedOutputs = editingJob?.emitsHandoffs || [];
+  const outputsUnchanged = !!editingJob && kind === (editingJob.kind || 'prompt') &&
+    JSON.stringify(draftOutputs) === JSON.stringify(savedOutputs);
+  const emitsHandoffs = outputsUnchanged ? savedOutputs : draftOutputs.map(normalizeHandoffName);
+  const outputError = incompleteOutput ? 'Complete or remove the unfinished output.' :
+    commitCount > 1 ? 'May commit can only be declared once.' :
+    new Set(mailMoves.map(folderKey)).size !== mailMoves.length ? 'Each mail destination can only be declared once.' :
+    outputsUnchanged ? '' : handoffOutputsError(kind === 'delivery' ? 'git' : kind, emitsHandoffs);
+
+  const reconcileDeclaredOutputs = (currentJob?: OutputDefinition) => {
+    const original = editingJob?.declaredOutputs || [];
+    const live = currentJob?.declaredOutputs || [];
+    const originalCommit = original.some(output => output.kind === 'commit');
+    const liveMailMoves = live.filter(output => output.kind === 'mail-move');
+    const originalMailMoves = original.flatMap(output => output.kind === 'mail-move' ? [output.destination] : []);
+    const mailChanged = JSON.stringify(mailMoves) !== JSON.stringify(originalMailMoves);
+    if (mailChanged && JSON.stringify(liveMailMoves.map(output => output.destination)) !== JSON.stringify(originalMailMoves)) {
+      return undefined;
+    }
+    return [
+      ...(mayCommit === originalCommit ? live.filter(output => output.kind === 'commit') : mayCommit ? [{kind: 'commit'} as const] : []),
+      ...(mailChanged ? mailMoves.map(destination => ({kind: 'mail-move' as const, destination})) : liveMailMoves),
+    ];
+  };
+
+  return {rows, setRows, reset, add, addDeliveryFallback, emitsHandoffs, mailMoves, outputError, reconcileDeclaredOutputs};
+}
 
 function MailDestination({destination, onChange, repositories}: {
   destination?: string[];

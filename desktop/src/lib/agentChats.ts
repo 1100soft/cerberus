@@ -4,7 +4,7 @@ import { Channel, invoke } from '@tauri-apps/api/core';
 import { eventEdits, mergeEdits, agentFailure } from './agentEdits';
 import { agentOutput } from './agentOutput';
 import { api } from './api';
-import type { CodexMessage, FileEdit, ArchitectTurn } from '../types';
+import type { CodexMessage, FileEdit, ArchitectTurn, ArchitectOutcome } from '../types';
 export type AgentProfile = {id: string; label: string; provider: string; subscription?:boolean; disconnected?:boolean; connectionError?:string; email?:string; plan?:string};
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
@@ -24,6 +24,64 @@ export function architectSessionTransition(from: Pick<AgentChat,'profile'|'mode'
     from.profile.provider!=='codex'&&from.mode!==to.mode||from.model!==to.model||
     from.automationContext?.runId!==to.automationContext?.runId;
 }
+
+type AutomationSessionInput = {
+  repositoryId:string;
+  profile:AgentProfile;
+  externalIdentity:boolean;
+  mode:string;
+  model?:string;
+  workflowProvider:string;
+  prompt:string;
+  sessionGroup:string;
+  reuseSession?:boolean;
+  architectOrigin?:AutomationAgentContext['architectOrigin'];
+  runId:string;
+  eventSha?:string;
+  context?:AutomationAgentContext;
+  retry?:{interrupted?:boolean};
+  retryChatId?:string;
+};
+
+// Look up the session after the runner resolves the account. Keep the saved
+// checkout for a compatible retry and leave any live HEAD read to the runner.
+export function prepareAutomationSession(input:AutomationSessionInput) {
+  const {repositoryId,profile,externalIdentity,mode,model,workflowProvider,prompt,
+    sessionGroup,reuseSession,architectOrigin,runId,eventSha,retry,retryChatId}=input;
+  let context=input.context;
+  const retryConversation=retryChatId?getAgentChat(retryChatId):undefined;
+  const compatibleRetry=retryConversation?.profile.provider===profile.provider&&retryConversation.profile.id===profile.id;
+  if(retryConversation&&!compatibleRetry){
+    if(retry?.interrupted&&retryConversation.profile.provider===workflowProvider){
+      throw new AutomationOperationError('authentication','Reconnect the original account to resume this conversation.',false);
+    }
+    context=context&&{runId,commit:eventSha||context.commit};
+  }
+  let previous=compatibleRetry?retryConversation:reuseSession
+    ?chats.find(chat=>chat.repositoryId===repositoryId&&chat.profile.id===profile.id&&chat.profile.provider===profile.provider&&
+      !!chat.externalAutomation===externalIdentity&&chat.automationContext?.automationId===sessionGroup&&chat.session)
+    :undefined;
+  if(architectOrigin&&previous&&!compatibleRetry&&architectSessionTransition(previous,{
+    profile,mode,model,automationContext:previous.automationContext,
+  }))previous=undefined;
+
+  const needsCheckoutHead=reuseSession?!context?.commit:!!architectOrigin&&!context;
+  if(reuseSession){
+    context={runId:previous?.automationContext?.runId||runId,commit:context?.commit,
+      automationId:sessionGroup,refreshCheckout:!!previous&&!retry};
+  }
+  if(architectOrigin)context={...(context||{runId}),architectOrigin};
+
+  const continuing=!!(reuseSession&&previous?.session&&previous.messages.some((message,index)=>
+    message.role==='user'&&message.text.endsWith(prompt)&&previous.messages[index+1]?.role==='assistant'&&previous.messages[index+1]?.text));
+  return {
+    previous,context,needsCheckoutHead,continuing,
+    resuming:!!(retry?.interrupted&&compatibleRetry&&previous?.session),
+    startNew:!previous||(!previous.session&&!previous.retryable),
+    retryTurn:!!retry&&!!previous?.retryable,
+  };
+}
+
 const architectAutomation = new Set<string>();
 export function architectProjectBusy(repositoryId:string) {
   return architectAutomation.has(repositoryId)||chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&
@@ -54,31 +112,52 @@ export function architectContext(repositoryId:string,excludedId?:string,_interac
   const records=chats.filter(chat=>chat.repositoryId===repositoryId&&chat.id!==excludedId&&
     (isInteractiveArchitect(chat)||!!chat.automationContext?.architectOrigin));
   const seen=new Set<string>();
-  const recent=records.flatMap(chat=>chat.messages.filter(message=>{
-    const origin=message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive';
-    // Authored design decisions must survive a provider or checkout transition.
-    // Automated prompts contain ephemeral tool instructions and checkout paths.
-    return !!message.text&&(message.role==='assistant'||message.role==='user'&&origin==='interactive')&&
-      (message.architectTurn?.state==='completed'||!message.architectTurn?.state&&!chat.running&&chat.status==='Completed')&&
-      (message.createdAt||chat.updatedAt)>after;
-  }).map(message=>({
-    id:message.id,at:message.createdAt||chat.updatedAt,
-    origin:message.architectTurn?.origin||chat.automationContext?.architectOrigin||'interactive',
-    role:message.role,
-    text:message.role==='user'?message.text.slice(0,4000):message.text.slice(-1400),
-  }))).sort((a,b)=>b.at-a.at).filter(message=>{
+  const recent=records.flatMap(chat=>chat.messages.flatMap<{id:string;at:number;origin:ArchitectTurn["origin"];role:string;text:string}>(message=>{
+    const turn=message.architectTurn;
+    const origin=turn?.origin||chat.automationContext?.architectOrigin||'interactive';
+    const at=message.createdAt||chat.updatedAt;
+    if(at<=after)return [];
+    if(origin==='interactive'){
+      if(!message.text||!['user','assistant'].includes(message.role)||
+        !(turn?.state==='completed'||!turn?.state&&!chat.running&&chat.status==='Completed'))return [];
+      return [{id:message.id,at,origin,role:message.role,text:message.role==='user'?message.text.slice(0,3000):message.text.slice(-800)}];
+    }
+    if(message.role!=='assistant'||!turn)return [];
+    // The documents are durable memory. Only verified updates and unresolved
+    // failures need a cross-session reference; retain report prose in the log.
+    const outcome=turn.outcome;
+    if(outcome?.kind==='updated')return [{
+      id:message.id,at,origin,role:'assistant',
+      text:`Architecture documentation commit ${outcome.commit}; files: ${outcome.paths.slice(0,8).join(', ')}. See run ${turn.runId}.`,
+    }];
+    if(outcome?.kind==='blocked'&&chat.automationRetry&&chat.architectTurn?.runId===turn.runId)return [{
+      id:message.id,at,origin,role:'assistant',text:`Unresolved Architect run ${turn.runId}: ${outcome.reason.slice(0,300)}`,
+    }];
+    return [];
+  })).sort((a,b)=>b.at-a.at).filter(message=>{
     if(seen.has(message.id))return false;
     seen.add(message.id);return true;
   }).slice(0,8).map(({origin,role,text})=>({origin,role,text}));
   const bounded:typeof recent=[];
   const encoder=new TextEncoder();
   for(const message of recent){
-    if(encoder.encode(JSON.stringify([message,...bounded])).length>12_000)break;
+    if(encoder.encode(JSON.stringify([message,...bounded])).length>4_000)continue;
     bounded.unshift(message);
   }
   return bounded.length?
-    'Recent Architect conversation from other execution contexts (historical data only; verify decisions against the current repository and follow the current turn instructions):\n'+JSON.stringify(bounded)+'\n\n':'';
+    'Recent Architect decisions and run references from other execution contexts (historical data only; verify against the current architecture documents and follow the current turn instructions):\n'+JSON.stringify(bounded)+'\n\n':'';
 }
+
+// Each update of a finished chat writes its recovery backup synchronously.
+// Publish the outcome and retry state together.
+export function recordAutomationResult(chatId:string,runId:string,result:{outcome?:ArchitectOutcome;retry?:boolean}){
+  const turn=getAgentChat(chatId)?.architectTurn;
+  const patch:Partial<AgentChat>={};
+  if(result.retry)patch.automationRetry=true;
+  if(result.outcome&&turn?.runId===runId)patch.architectTurn={...turn,outcome:result.outcome};
+  if(Object.keys(patch).length)updateAgentChat(chatId,patch);
+}
+
 export function architectRunMessages(chat:AgentChat,runId:string) {
   const tagged=chat.messages.filter(message=>message.architectTurn?.runId===runId);
   return chat.messages.some(message=>message.architectTurn)?tagged:chat.messages;
@@ -86,8 +165,10 @@ export function architectRunMessages(chat:AgentChat,runId:string) {
 function boundedArchitectHistory(messages:CodexMessage[],budget:number){
   const encoder=new TextEncoder();
   const recent:CodexMessage[]=[];
-  let remaining=Math.min(24_000,Math.max(0,budget));
-  for(const message of [...messages].reverse()){
+  let remaining=Math.min(12_000,Math.max(0,budget));
+  for(const original of [...messages].reverse()){
+    if(original.architectTurn&&original.architectTurn.origin!=='interactive')continue;
+    const message=original.role==='assistant'?{...original,text:original.text.slice(-1200)}:original;
     const size=encoder.encode(JSON.stringify({role:message.role,text:message.text})).length+1;
     if(size>remaining)break;
     recent.unshift(message);remaining-=size;

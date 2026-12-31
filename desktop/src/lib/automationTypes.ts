@@ -1,5 +1,5 @@
 import type { AgentProfile } from './agentChats';
-import type { GithubCiRun } from './api';
+import type { AutomationLog, GithubCiRun } from './api';
 import type { DeclaredOutput } from './automationDefinition';
 import type { AutomationInput, AutomationInputValues } from './automationInputs';
 import type { Approval } from './cerberusAgent';
@@ -16,3 +16,9 @@ export type ScreenedMailRoute={destination:string;recipient:string;priority?:num
 export type AutomationRetry={screenedRoutes?:ScreenedMailRoute[];screenedRouteAttempt?:boolean;recoveryInput?:string;previousRunId?:string;recovery?:import('./automationRecovery').RecoveryState;cerberusCorrection?:boolean;interrupted?:boolean;autoResumeAttempted?:boolean;feedback?:MailRef;inputValues?:AutomationInputValues;job:SavedPrompt;manual?:boolean;incoming?:HandoffClaim;ciRun?:GithubCiRun;eventBranch?:string;eventSha?:string;matchedConditions?:Trigger[];chatId?:string;reviewChunk?:number;reviewTurnOpen?:boolean};
 export type HandoffClaim={id:string;path:string;name:string;repositoryId:string;retained?:boolean};
 export type AutomationRunContext={feedback?:MailRef;id:string;automationId:string;repositoryId:string;branch?:string;commitSha?:string;handoffName?:string;handoffId?:string;startedAt:number;status:'preparing'|'running'};
+
+export type AppFailureContext = {
+  failure: AutomationLog;
+  performAgent?: () => Promise<string>;
+  response?: string;
+};

@@ -1,7 +1,7 @@
 import { ChevronLeft, ChevronRight, ClipboardPaste, Plus, RefreshCw, Trash2, X } from 'lucide-react';
 import { dialogDismissal } from './dialogDismissal';
 import { AutomationInputEditor } from './AutomationInputs';
-import { AutomationOutputs } from './AutomationOutputs';
+import { AutomationOutputs, useAutomationOutputs } from './AutomationOutputs';
 import { FeedbackTriggerFolders } from './FeedbackTriggerFolders';
 import { HandoffNameInput, SuggestedTextInput } from './HandoffNameInput';
 import { InfoPopover } from './InfoPopover';
@@ -17,9 +17,8 @@ import { useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalS
 import { api, inTauri } from '../lib/api';
 import { resolveCerberusAutomationAccount, useCerberusAgent, type CerberusAccount } from '../lib/cerberusAgent';
 import type { GraphEditorTarget } from '../lib/focusedAutomationGraph';
-import type { OutputRow } from './AutomationOutputs';
-import { automationConditions, automationConditionSets, conditionsCompatible, matchingConditionSets, handoffOutputsError, nativeDeliveryDefinitionError, localAutomationProjects, normalizeHandoffName, validConditionSets, validHandoffFlag, validHandoffName, validCommitBranchPatterns, emailRoles, emailRoleDefinitionError, nativeMailMoveDefinitionError } from '../lib/automationDefinition';
-import { folderKey, folderPathLabel, mailboxFolderScope } from '../lib/feedbackFolders';
+import { automationConditions, automationConditionSets, conditionsCompatible, matchingConditionSets, nativeDeliveryDefinitionError, localAutomationProjects, normalizeHandoffName, validConditionSets, validHandoffFlag, validHandoffName, validCommitBranchPatterns, emailRoles, emailRoleDefinitionError, nativeMailMoveDefinitionError } from '../lib/automationDefinition';
+import { folderPathLabel, mailboxFolderScope } from '../lib/feedbackFolders';
 import { runtimeError, detectScriptRuntime, type ScriptRuntime } from '../lib/scriptRuntime';
 import { inputDefinitionsError, unifyInput, type AutomationInput } from '../lib/automationInputs';
 import { knownHandoffNames } from '../lib/handoffNames';
@@ -114,8 +113,6 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
   const [handoffVariablesText,setHandoffVariablesText]=useState('');
   const handoffVariables=[...new Set(handoffVariablesText.split(',').map(value=>value.trim()).filter(Boolean))];
   const validHandoffVariables=handoffVariables.every(validHandoffFlag);
-  const [outputRows,setOutputRows]=useState<OutputRow[]>([]);
-  const outputId=useRef(0);
   const [manualInputs,setManualInputs]=useState<AutomationInput[]>([]);
   const [notice,setNotice]=useState('');
   const [name,setName]=useState('');
@@ -202,20 +199,8 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
   const jobs=useMemo(()=>allJobs.filter(job=>(job.scope||'project')===scope),[allJobs,scope]);
   const knownNames=useMemo(()=>knownHandoffNames(jobs),[jobs]);
   const branchSets=useMemo(()=>knownBranchSets(jobs,editingJob?.id),[jobs,editingJob?.id]);
-  const draftOutputs=outputRows.flatMap(row=>row.kind==='handoff'?[row.name]:[]);
-  const commitCount=outputRows.filter(row=>row.kind==='commit').length;
-  const mayCommit=commitCount>0||kind==='delivery'&&deliveryMerge;
-  const mailMoves=outputRows.flatMap(row=>row.kind==='mail-move'&&row.destination?[row.destination]:[]);
-  const incompleteOutput=outputRows.some(row=>row.kind==='' || row.kind==='handoff'&&!row.name.trim() ||
-    row.kind==='mail-move'&&!row.destination);
-  const savedOutputs=editingJob?.emitsHandoffs||[];
-  const outputsUnchanged=!!editingJob&&kind===(editingJob.kind||'prompt')&&
-    JSON.stringify(draftOutputs)===JSON.stringify(savedOutputs);
-  const emitsHandoffs=outputsUnchanged?savedOutputs:draftOutputs.map(normalizeHandoffName);
-  const outputError=incompleteOutput?'Complete or remove the unfinished output.':
-    commitCount>1?'May commit can only be declared once.':
-    new Set(mailMoves.map(folderKey)).size!==mailMoves.length?'Each mail destination can only be declared once.':
-    outputsUnchanged?'':handoffOutputsError(kind==='delivery'?'git':kind,emitsHandoffs);
+  const outputs=useAutomationOutputs(kind,deliveryMerge,editingJob);
+  const {emitsHandoffs,mailMoves,outputError}=outputs;
   const incomingName=handoffName.trim()===editingJob?.handoffName?editingJob.handoffName:normalizeHandoffName(handoffName);
   const selectedAll=localRepositories.length>0&&targets.length===localRepositories.length;
   const emailDraftId=editingJob?.id||newEmailId;
@@ -252,20 +237,11 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
     if(kind==='shell'&&runtimeError(scriptRuntime)){setNotice(runtimeError(scriptRuntime));return;}
     const duration=Math.max(1,Math.min(10080,Math.floor(minutes)||60));
     const currentEditingJob=editingJob?jobs.find(item=>item.id===editingJob.id)||editingJob:undefined;
-    const original=editingJob?.declaredOutputs||[];
-    const live=currentEditingJob?.declaredOutputs||[];
-    const originalCommit=original.some(output=>output.kind==='commit');
-    const liveMailMoves=live.filter(output=>output.kind==='mail-move');
-    const originalMailMoves=original.flatMap(output=>output.kind==='mail-move'?[output.destination]:[]);
-    const mailChanged=JSON.stringify(mailMoves)!==JSON.stringify(originalMailMoves);
-    if(mailChanged&&JSON.stringify(liveMailMoves.map(output=>output.destination))!==JSON.stringify(originalMailMoves)){
+    const declaredOutputs=outputs.reconcileDeclaredOutputs(currentEditingJob);
+    if(!declaredOutputs){
       setNotice('Mail destinations changed while this editor was open. Reopen the automation to edit them.');
       return;
     }
-    const declaredOutputs=[
-      ...(mayCommit===originalCommit?live.filter(output=>output.kind==='commit'):mayCommit?[{kind:'commit'} as const]:[]),
-      ...(mailChanged?mailMoves.map(destination=>({kind:'mail-move' as const,destination})):liveMailMoves),
-    ];
     if(app&&kind==='prompt'&&approval==='unattended'&&editingJob?.approval==='unattended'&&currentEditingJob?.approval!=='unattended'){
       setConfirmedApproval(false);
       setNotice('Approval settings changed while this editor was open. Confirm unattended mode again.');
@@ -353,10 +329,8 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
     setMinutes(job.minutes);
     setDebounceSeconds(job.debounceSeconds||300);
     setFeedbackFolder(job.feedbackFolder||'');setFeedbackPath(job.feedbackPath??(job.feedbackFolder?undefined:automationConditions(job).includes('feedback')?[]:[mailboxFolderScope,'INBOX']));setChangeThreshold(job.changeThreshold||10);setCommitContent(job.commitContent);setCommitBranch(job.commitBranch||'*');setCommitAllExcept(!!job.commitAllExcept);setModel(job.model||'');setReasoningEffort(job.reasoningEffort||'');
-    setHandoffName(job.handoffName||'');setHandoffVariablesText((job.handoffVariables||[]).join(', '));setOutputRows([
-      ...(job.emitsHandoffs||[]).map(name=>({id:++outputId.current,kind:'handoff' as const,name})),
-      ...(job.declaredOutputs||[]).map(output=>({...output,id:++outputId.current})),
-    ]);
+    setHandoffName(job.handoffName||'');setHandoffVariablesText((job.handoffVariables||[]).join(', '));
+    outputs.reset(job);
     resetActionTexts(job.kind==='git'?legacyGitScript(job):job.prompt,job.kind==='notification'?'notification':job.kind==='shell'||job.kind==='git'?'shell':'prompt');
     setNotice(job.gitAction==='deliver'&&!job.emitsHandoffs?.includes('(delivery-fallback)')?'Add the conditional delivery-fallback output to repair this definition.':job.gitAction==='deliver'?'':job.kind==='git'?'This older Git action will be saved as a Script automation.':job.trigger==='afterIdle'?'This older trigger no longer runs automatically. Choose an interval or save it as manual.':job.target!=='new'&&job.kind!=='shell'&&job.kind!=='notification'?'This older conversation target will be saved as a new in-app conversation.':'');
   };
@@ -406,7 +380,7 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
       setCommitAllExcept(false);
       setHandoffName('');
       setHandoffVariablesText('');
-      setOutputRows([]);
+      outputs.reset();
       setIncludeFuture(true);
       setRequiresMailbox(false);
       setNotice('');
@@ -418,7 +392,7 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
   if(!dialogOpen)return null;
   const dismissal=dialogDismissal(()=>onClose(notice));
   return <div className="automation-dialog-backdrop automation-editor-backdrop" onMouseDown={dismissal.onBackdropMouseDown}><section className="automation-dialog automation-edit-dialog" role="dialog" aria-modal={editingCondition?undefined:true} aria-label={editingJob?'Edit automation':'New automation'} ref={node=>{editorRoot.current=node;if(node)node.inert=!!editingCondition;}} onKeyDown={event=>{if(event.altKey&&(event.key==='ArrowLeft'||event.key==='ArrowRight')){event.preventDefault();navigateEdit(event.key==='ArrowLeft'?-1:1);}dismissal.onEscape(event);}}><header>{editingJob&&<><button type="button" aria-label="Previous automation" title="Previous automation (Alt+Left); saves changes" disabled={!adjacentJob(-1)} onClick={()=>navigateEdit(-1)}><ChevronLeft size={17}/></button><button type="button" aria-label="Next automation" title="Next automation (Alt+Right); saves changes" disabled={!adjacentJob(1)} onClick={()=>navigateEdit(1)}><ChevronRight size={17}/></button></>}<h2>{editingJob?'Edit automation':'New automation'}</h2><input className="automation-header-name" aria-label="Automation name" value={name} onChange={event=>setName(event.target.value)} placeholder="Name this automation" maxLength={120}/><button type="button" aria-label={editingJob?'Close edit automation':'Close new automation'} onClick={()=>onClose(notice)}><X size={17}/></button></header><div className="automation-dialog-content"><div className="saved-prompt-form">
-      <div className="automation-type" role="group" aria-label="Automation type"><button type="button" className={kind==='prompt'?'active':''} aria-pressed={kind==='prompt'} onClick={()=>{setKind('prompt');}}>Agent</button><button type="button" className={kind==='shell'?'active':''} aria-pressed={kind==='shell'} onClick={()=>{setKind('shell');}}>Script</button><button type="button" className={kind==='notification'?'active':''} aria-pressed={kind==='notification'} onClick={()=>{setKind('notification');}}>Notification</button>{!app&&<button type="button" className={kind==='delivery'?'active':''} aria-pressed={kind==='delivery'} onClick={()=>{setKind('delivery');setOutputRows(rows=>rows.some(row=>row.kind==='handoff'&&row.name==='(delivery-fallback)')?rows:[...rows,{id:++outputId.current,kind:'handoff',name:'(delivery-fallback)'}]);}}>Delivery</button>}</div>
+      <div className="automation-type" role="group" aria-label="Automation type"><button type="button" className={kind==='prompt'?'active':''} aria-pressed={kind==='prompt'} onClick={()=>{setKind('prompt');}}>Agent</button><button type="button" className={kind==='shell'?'active':''} aria-pressed={kind==='shell'} onClick={()=>{setKind('shell');}}>Script</button><button type="button" className={kind==='notification'?'active':''} aria-pressed={kind==='notification'} onClick={()=>{setKind('notification');}}>Notification</button>{!app&&<button type="button" className={kind==='delivery'?'active':''} aria-pressed={kind==='delivery'} onClick={()=>{setKind('delivery');outputs.addDeliveryFallback();}}>Delivery</button>}</div>
       <div className="automation-conditions" data-editor-set="0" aria-label="Conditions"><strong>Conditions{otherSets.length?' · Set 1':''}</strong><div className="automation-condition-list">{conditions.map((condition,conditionIndex)=><span className={`automation-condition-chip ${editingCondition===condition?'active':''}`} data-condition={condition} key={condition}>{conditionIndex>0&&<small>AND</small>}<button type="button" className="automation-condition-edit" aria-label={`Edit ${conditionLabel(condition)}`} title={parameterConditions.includes(condition)?'Edit condition settings':'No additional settings'} onClick={()=>{if(parameterConditions.includes(condition))setEditingCondition(current=>current===condition?null:condition);}}>{conditionLabel(condition)}</button><button type="button" className="automation-condition-remove" aria-label={`Remove ${conditionLabel(condition)}`} onClick={()=>removeCondition(condition)}><X size={13}/></button></span>)}<Select label="Add condition" value="" onChange={value=>addCondition(value as Trigger)} triggerContent={<Plus size={16}/>} options={conditionChoices.filter(option=>(!app||conditionEmpty)&&(option.value!=='manual'||!otherSets.length)&&(conditionEmpty||conditionsCompatible(conditions,option.value)))} className="automation-condition-add" title="Add condition"/><button type="button" className="automation-add-set" disabled={app||allConditions.includes('manual')} onClick={()=>setOtherSets(current=>[...current,[]])}><Plus size={14}/> Add condition set (OR)</button></div></div>
       {otherSets.map((set,index)=><div className="automation-conditions automation-alternative-set" data-editor-set={index+1} style={{borderColor:`hsl(${(index+1)*67+200} 55% 55%)`,background:`hsl(${(index+1)*67+200} 55% 55% / .08)`}} key={index}><strong>OR · Set {index+2}</strong><div className="automation-condition-list">{set.map((condition,conditionIndex)=><span className="automation-condition-chip" data-condition={condition} key={condition}>{conditionIndex>0&&<small>AND</small>}<button type="button" className="automation-condition-edit" onClick={()=>{selectConditionSet(index+1);if(parameterConditions.includes(condition))setEditingCondition(condition);}}>{conditionLabel(condition)}</button><button type="button" aria-label={`Remove ${condition} from set ${index+2}`} onClick={()=>setOtherSets(current=>current.map((item,itemIndex)=>itemIndex===index?item.filter(value=>value!==condition):item))}><X size={13}/></button></span>)}<Select label={`Add condition to set ${index+2}`} value="" onChange={value=>setOtherSets(current=>current.map((item,itemIndex)=>itemIndex===index?[...item,value as Trigger]:item))} triggerContent={<Plus size={16}/>} options={conditionChoices.filter(option=>option.value!=='manual'&&(!set.length||conditionsCompatible(set,option.value)))} className="automation-condition-add"/></div><button type="button" aria-label={`Remove condition set ${index+2}`} onClick={()=>setOtherSets(current=>current.filter((_,itemIndex)=>itemIndex!==index))}><Trash2 size={14}/></button></div>)}
       {otherSets.length>0&&<p className="automation-sets-help">All conditions in a row must match (AND). Any row can trigger the automation (OR). Settings for the same condition are shared across rows.</p>}
@@ -428,8 +402,7 @@ export function AutomationEditDialog({scope,request,repositories,profiles,chatgp
       {notice&&<p role="status" className="panel-copy">{notice}</p>}
       <div className="automation-io">
         <AutomationInputEditor inputs={manualInputs} onChange={setManualInputs}/>
-        <AutomationOutputs rows={outputRows} onChange={setOutputRows} names={knownNames}
-          add={()=>{const id=++outputId.current;setOutputRows(rows=>[...rows,{id,kind:''}]);}}
+        <AutomationOutputs rows={outputs.rows} onChange={outputs.setRows} names={knownNames} add={outputs.add}
           repositories={manualOnly?localRepositories:localRepositories.filter(repo=>targets.includes(repo.id))}
           generated={editorTarget?.side==='output'&&editorTarget.edge.output.kind==='handoff'&&editorTarget.edge.output.generated&&
           <small data-editor-output="generated" tabIndex={-1}>Generated {editorTarget.edge.output.name} · {editorTarget.edge.output.generated==='reviewed'?

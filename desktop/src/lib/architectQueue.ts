@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { api, type GithubCiRun } from './api';
 import { architectProjectBusy, currentAgentChats, isInteractiveArchitect, initializeAgentChats, sendAgentMessage, subscribeAgentChats } from './agentChats';
 import type { AutomationInputValues } from './automationInputs';
-import type { Trigger, HandoffClaim } from './automationTypes';
+import type { Trigger } from './automationTypes';
 import type { ReviewedCommitChange } from './architectureWorkflow';
 import type { MailRef } from './feedback';
 
@@ -16,6 +16,43 @@ export type AutomaticInput = {
   handoff?:{name:string;id:string;retained?:boolean};manual?:boolean;inputValues?:AutomationInputValues;
   account?:{id:string;label?:string;provider:string;route:'profile'|'identity'};
 };
+export function prepareAutomaticArchitectInput(
+  pending: PendingConditions,
+  { jobId, revision, conditions, ciRun, handoff }: Pick<AutomaticInput, 'jobId' | 'revision' | 'conditions' | 'ciRun' | 'handoff'>,
+): Omit<AutomaticInput, 'account'> {
+  const events = Object.values(pending.events);
+  const commit = conditions.includes('commit') ? pending.events.commit : undefined;
+  return {
+    jobId, revision, repositoryId: pending.repositoryId, conditions,
+    branch: commit?.branch || events.find(event => event?.branch)?.branch,
+    sha: commit?.sha || events.find(event => event?.sha)?.sha,
+    ciRun, feedback: pending.events.feedback?.feedback, handoff,
+  };
+}
+
+type ConditionIdentity = { conditionSets: Trigger[][]; ciRunKey: (run: GithubCiRun) => string };
+
+// Rows consumed by one dispatch: the selected row and the partial alternatives for its
+// job and project. Independent CI attempts and complete commit events keep their own turn.
+export function consumedConditionRows(
+  pending: PendingConditions,
+  ciRun: GithubCiRun | undefined,
+  pendingRows: ReadonlyMap<string, PendingConditions>,
+  { conditionSets, ciRunKey }: ConditionIdentity,
+) {
+  const commit = pending.events.commit;
+  return [...pendingRows].filter(([, item]) => {
+    if (item.jobId !== pending.jobId || item.repositoryId !== pending.repositoryId) return false;
+    if (item === pending) return true;
+    const queuedCi = item.events.ciPass?.ciRun || item.events.ciFail?.ciRun;
+    const queuedCommit = item.events.commit;
+    const independentCi = queuedCi && ciRun && ciRunKey(queuedCi) !== ciRunKey(ciRun);
+    const independentCommit = queuedCommit?.sha && conditionSets[item.setIndex]?.length === 1 &&
+      (queuedCommit.sha !== commit?.sha || queuedCommit.branch !== commit?.branch);
+    return !independentCi && !independentCommit;
+  });
+}
+
 type TurnBase = {schema:2;id:string;repositoryId:string;state:'queued'|'dispatching'|'blocked';error?:string;createdAt:number;notBefore?:number};
 type InteractiveTurn = TurnBase & {origin:'interactive';input:InteractiveInput;resumeInterrupted?:boolean};
 export type AutomaticTurn = TurnBase & {origin:'maintenance'|'repair';input:AutomaticInput;key:string};
@@ -124,6 +161,34 @@ export async function enqueueAutomaticArchitectTurn(input:AutomaticInput,origin:
   });
   void pump();
 }
+
+export async function enqueueScheduledArchitectTurn(
+  input: AutomaticInput,
+  origin: AutomaticTurn['origin'],
+  pending: PendingConditions,
+  pendingRows: ReadonlyMap<string, PendingConditions>,
+  { conditionSets, handoffId, ciRunKey, mailKey, deleteTransferredRow, acknowledgeCi, updateChangeCount }: ConditionIdentity & {
+    handoffId?: string;
+    mailKey: (mail: MailRef) => string;
+    deleteTransferredRow: (key: string, expected: PendingConditions) => void;
+    acknowledgeCi: (run: GithubCiRun) => void;
+    updateChangeCount: () => Promise<void>;
+  },
+) {
+  const { jobId, repositoryId, conditions, ciRun, branch, sha, feedback } = input;
+  const transferred = consumedConditionRows(pending, ciRun, pendingRows, { conditionSets, ciRunKey });
+  const key = JSON.stringify([
+    jobId, repositoryId, conditions, ciRun ? ciRunKey(ciRun) : null, handoffId, branch, sha, feedback ? mailKey(feedback) : null,
+    ciRun || handoffId || sha || feedback ? null : Math.max(...Object.values(pending.events).map(item => item?.at || 0)),
+  ]);
+
+  // A duplicate turn still commits the condition transfer before scheduler cleanup.
+  await enqueueAutomaticArchitectTurn(input, origin, key, transferred);
+  for (const [pendingKey, expected] of transferred) deleteTransferredRow(pendingKey, expected);
+  if (ciRun) acknowledgeCi(ciRun);
+  if (conditions.includes('changeCount')) await updateChangeCount();
+}
+
 async function patch(id:string,changes:Partial<Pick<TurnBase,'state'|'error'|'notBefore'>>){
   await mutate(current=>({...current,turns:current.turns.map(turn=>turn.id===id?{...turn,...changes}:turn)}));
 }

@@ -1,7 +1,7 @@
 import { ConversationTranscript } from './ConversationLayout';
 import { createPortal } from 'react-dom';
 import {CopilotConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
-import {atConversationEnd,conversationScrollKey,restoreConversationScroll,saveConversationScroll,savedConversationScroll} from '../lib/conversationScroll';
+import {alignConversationItem,atConversationEnd,conversationScrollKey,findConversationMessage,restoreConversationScroll,saveConversationScroll,savedConversationScroll,scrollToConversationEnd} from '../lib/conversationScroll';
 import {ArchitectComposer,ArchitectSettings,useArchitectConversation} from './ArchitectConversation';
 import {AgentComposer} from './AgentComposer';
 import {Select} from './Select';
@@ -223,7 +223,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     const generation=selectionGeneration.current;
     cancelAnimationFrame(sentFrame.current||0);
     sentFrame.current=requestAnimationFrame(()=>{
-      if(generation===selectionGeneration.current&&followLatest.current&&messagePane.current)messagePane.current.scrollTop=messagePane.current.scrollHeight;
+      if(generation===selectionGeneration.current&&followLatest.current&&messagePane.current)scrollToConversationEnd(messagePane.current);
     });
   };
   const [loadedMessagesKey,setLoadedMessagesKey]=useState<string>();
@@ -251,7 +251,12 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     // Sending is an explicit request to show the new turn, even when the same
     // conversation remains selected and React otherwise reuses its scroll state.
     const generation=selectionGeneration.current;
-    cancelAnimationFrame(sentFrame.current||0);sentFrame.current=requestAnimationFrame(()=>{const pane=messagePane.current;if(!pane||generation!==selectionGeneration.current||!followLatest.current)return;pane.scrollTop=pane.scrollHeight;if(scrollIntent.current?.kind==='latest')scrollIntent.current=undefined;});
+    cancelAnimationFrame(sentFrame.current||0);sentFrame.current=requestAnimationFrame(()=>{
+      const pane=messagePane.current;
+      if(!pane||generation!==selectionGeneration.current||!followLatest.current)return;
+      scrollToConversationEnd(pane);
+      if(scrollIntent.current?.kind==='latest')scrollIntent.current=undefined;
+    });
   };
   const [matchIndex,setMatchIndex] = useState(0);
   const [reviewEdits,setReviewEdits] = useState<FileEdit[]>();
@@ -273,12 +278,12 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   const jumpToMessage = (id:string, occurrence?:number) => {
     const pane=messagePane.current; if(!pane)return;
     followLatest.current=false;if(!architectOpen)setSelectionExplicit(true);searchView.current.initialized=true;
-    const article=[...pane.querySelectorAll<HTMLElement>('[data-message-id]')].find(node=>node.dataset.messageId===id);
+    const article=findConversationMessage(pane,id);
     for(let node:HTMLElement|null|undefined=article;node;node=node.parentElement)if(node instanceof HTMLDetailsElement)node.open=true;
     const node=occurrence===undefined ? article : article?.querySelectorAll<HTMLElement>('mark')[occurrence] || article;
     pane.querySelectorAll('.current-search-match').forEach(node=>node.classList.remove('current-search-match'));
     if(occurrence!==undefined)node?.classList.add('current-search-match');
-    if(node) { const scale=pane.getBoundingClientRect().height/pane.offsetHeight || 1; pane.scrollTop+=(node.getBoundingClientRect().top-pane.getBoundingClientRect().top)/scale; }
+    if(node) alignConversationItem(pane,node);
   };
   const searchJump = (delta:number) => { if(!matchedMessages.length)return; const next=(matchIndex+delta+matchedMessages.length)%matchedMessages.length;setMatchIndex(next);pendingMatch.current=undefined;jumpToMessage(matchedMessages[next].id,matchedMessages[next].occurrence); };
   useEffect(()=>{
@@ -308,7 +313,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
       if(selectedThread && messageCursor) { setNavigationBusy(true);try { await completeMessages(repository.id,selectedThread,()=>!valid()); } catch(error){if(valid())setReadError(String(error));}finally{if(valid())setNavigationBusy(false);} }
       requestAnimationFrame(()=>{if(valid())pane.scrollTop=0;});return;
     }
-    if(command==='message.last'){followLatest.current=true;userScroll.current={until:0,pointer:false};pane.scrollTop=pane.scrollHeight;return;}
+    if(command==='message.last'){followLatest.current=true;userScroll.current={until:0,pointer:false};scrollToConversationEnd(pane);return;}
     const nodes=[...pane.querySelectorAll<HTMLElement>('[data-message-id]')];
     const top=pane.getBoundingClientRect().top;
     const node=command==='message.previous' ? nodes.reverse().find(node=>node.getBoundingClientRect().top<top-3) : nodes.find(node=>node.getBoundingClientRect().top>top+3);
@@ -464,7 +469,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     if(!intent&&!followLatest.current)return;
     if (!architectOpen && reading && !renderedMessages.length) return;
     followLatest.current=true;
-    const align = () => {if(followLatest.current)pane.scrollTop=pane.scrollHeight;};
+    const align = () => {if(followLatest.current)scrollToConversationEnd(pane);};
     align();
     const frame = requestAnimationFrame(align);
     scrollIntent.current = undefined;
@@ -472,7 +477,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
   }, [messages,appChat?.messages,reading,selectedKey,selected,active,conversationRunning,loadedMessagesKey,scrollKey,messageCursor,readError,architectOpen]);
   useEffect(()=>{
     const pane=messagePane.current;if(!pane||!active)return;
-    const observer=new ResizeObserver(()=>{if(restoredScrollKey.current===scrollKey&&followLatest.current&&!scrollIntent.current)pane.scrollTop=pane.scrollHeight;});
+    const observer=new ResizeObserver(()=>{if(restoredScrollKey.current===scrollKey&&followLatest.current&&!scrollIntent.current)scrollToConversationEnd(pane);});
     const release=()=>{userScroll.current.pointer=false;};
     observer.observe(pane);if(contentPane.current)observer.observe(contentPane.current);
     window.addEventListener('pointerup',release);window.addEventListener('pointercancel',release);

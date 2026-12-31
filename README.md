@@ -10,13 +10,26 @@ GitCerberus is a Tauri desktop workspace for projects, GitHub and Azure DevOps i
 | `desktop/src-tauri/` | Rust commands, Git/SQLite services, identity storage, provider adapters |
 | `desktop/scripts/` | Frontend logic and WebKitGTK regression checks |
 | `desktop/docs/` | Current desktop architecture and operations |
-| `website/` | Static product site |
-| `legacy/` | Earlier shell implementation, retained as reference |
+| `desktop/docs/refactoring/` | Baseline and staged refactoring programme briefs |
+| [`website/index.html`](website/index.html) | Static product site entry point |
+| [`legacy/README.md`](legacy/README.md) | Shell implementation and retained entry points |
 | `docs/archive/` | Superseded project notes |
 
 Start with [the documentation index](docs/README.md) for current behavior. [HANDOFF.md](HANDOFF.md) records the present working tree, verification, and unresolved integration limits.
 
+The [Cerberus refactoring programme](desktop/docs/refactoring/README.md) links the baseline, code map, and independently reviewable implementation sequence.
+
 Icon sources and regeneration are documented in [Application icon](desktop/docs/branding.md).
+
+## Static site
+
+Open [`website/index.html`](website/index.html) in a browser to preview the
+site. It loads [`styles.css`](website/styles.css) for layout and theme and
+[`script.js`](website/script.js) for Home and Contact navigation and local
+form feedback. The Contact form confirms input in the browser and has no
+mailbox integration. [`assets/logo.svg`](website/assets/logo.svg) is used by
+both the favicon and the header and is copied from the shared icon source by
+the [icon generator](desktop/scripts/generate-icons.mjs).
 
 ## Development
 

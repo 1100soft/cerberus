@@ -28,9 +28,23 @@ export function distanceFromConversationEnd(pane: HTMLElement) {
 }
 export const atConversationEnd = (pane: HTMLElement) => distanceFromConversationEnd(pane) <= 4;
 
+export function scrollToConversationEnd(pane: HTMLElement) {
+  pane.scrollTop = pane.scrollHeight;
+}
+
 function scrollGeometry(pane: HTMLElement) {
   const bounds = pane.getBoundingClientRect();
   return {top: bounds.top, scale: bounds.height / pane.offsetHeight || 1};
+}
+
+export function alignConversationItem(pane: HTMLElement, item: HTMLElement, offset = 0) {
+  const {top, scale} = scrollGeometry(pane);
+  pane.scrollTop += (item.getBoundingClientRect().top - top) / scale - offset;
+}
+
+export function findConversationMessage(pane: HTMLElement, id: string) {
+  return [...pane.querySelectorAll<HTMLElement>('[data-message-id]')]
+    .find(node => node.dataset.messageId === id);
 }
 
 export function saveConversationScroll(key: string, pane: HTMLElement, latest: boolean) {
@@ -55,14 +69,12 @@ export function saveConversationScroll(key: string, pane: HTMLElement, latest: b
 
 export function restoreConversationScroll(pane: HTMLElement, position?: Position) {
   if (!position || position.latest) {
-    pane.scrollTop = pane.scrollHeight;
+    scrollToConversationEnd(pane);
     return true;
   }
-  const anchor = position.anchor && [...pane.querySelectorAll<HTMLElement>('[data-message-id]')]
-    .find(node => node.dataset.messageId === position.anchor);
+  const anchor = position.anchor && findConversationMessage(pane, position.anchor);
   if (anchor) {
-    const {top, scale} = scrollGeometry(pane);
-    pane.scrollTop += (anchor.getBoundingClientRect().top - top) / scale - (position.offset || 0);
+    alignConversationItem(pane, anchor, position.offset || 0);
   } else {
     pane.scrollTop = position.top;
   }
@@ -80,11 +92,11 @@ export function useConversationScroll(key: string, ready: boolean, content: unkn
     if (!ready || !node?.clientHeight) { restored.current = undefined; return; }
     if (lastRequest.current !== latestRequest) {
       follow.current = true;
-      node.scrollTop = node.scrollHeight;
+      scrollToConversationEnd(node);
       lastRequest.current = latestRequest;
     } else if (restored.current !== key) {
       follow.current = restoreConversationScroll(node, savedConversationScroll(key));
-    } else if (follow.current) node.scrollTop = node.scrollHeight;
+    } else if (follow.current) scrollToConversationEnd(node);
     restored.current = key;
   }, [key, ready, content, latestRequest]);
   const onScroll = (event: React.UIEvent<HTMLDivElement>) => {

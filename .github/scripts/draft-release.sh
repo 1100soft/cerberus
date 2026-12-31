@@ -4,13 +4,16 @@ set -euo pipefail
 : "${RELEASE_SHA:?}"
 [[ "$RELEASE_TAG" =~ ^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$ ]]
 [[ "$RELEASE_SHA" =~ ^[0-9a-f]{40}$ ]]
+
+read_tag_object() {
+  gh api "repos/${GITHUB_REPOSITORY}/$1" --jq '.object | [.type,.sha] | @tsv'
+}
+
 # Verify the live tag still identifies the source commit, including annotated tags.
-tag_object=$(gh api "repos/${GITHUB_REPOSITORY}/git/ref/tags/${RELEASE_TAG}" \
-  --jq '.object | [.type,.sha] | @tsv')
+tag_object=$(read_tag_object "git/ref/tags/${RELEASE_TAG}")
 IFS=$'\t' read -r object_type object_sha <<<"$tag_object"
 while [ "$object_type" = tag ]; do
-  tag_object=$(gh api "repos/${GITHUB_REPOSITORY}/git/tags/${object_sha}" \
-    --jq '.object | [.type,.sha] | @tsv')
+  tag_object=$(read_tag_object "git/tags/${object_sha}")
   IFS=$'\t' read -r object_type object_sha <<<"$tag_object"
 done
 test "$object_type" = commit && test "$object_sha" = "$RELEASE_SHA" || {

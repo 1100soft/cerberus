@@ -167,10 +167,13 @@ history entry opens that entry in the same reader.
 In **Talk to architect**, choose a connected Codex, Cursor or Claude account
 between turns. Cursor and Claude use the project’s assigned CLI identities.
 Accounts that expose a model list also let you choose another model. The next
-message starts a fresh provider session within the same Architect conversation. Cerberus passes the visible transcript
-and Architect instructions to the new model. The old session’s internal
-reasoning stays private. If the transcript exceeds the Cerberus prompt limit,
-Cerberus leaves the original conversation intact and reports the limit.
+message starts a fresh provider session within the same Architect conversation.
+Cerberus passes bounded recent interactive history (up to 12 KB) and the
+Architect instructions to the new model. The old session’s internal reasoning
+stays private. Cross-session context (up to 4 KB) retains authored decisions,
+verified architecture update references and unresolved failure references.
+Routine automated reports, including no-change outcomes, stay in the
+transcript and run logs. Architecture documents remain the durable context.
 
 Architect Review gets the exact parent-to-commit diff as read-only evidence.
 If that diff does not fit in one prompt, Cerberus sends it in successive

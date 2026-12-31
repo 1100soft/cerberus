@@ -1,9 +1,7 @@
 //! Conservative, worktree-aware fast-forwarding to a configured upstream.
+use crate::branch_listing::checkout_for_branch;
 use serde::Serialize;
-use std::{
-    path::{Path, PathBuf},
-    process::Command,
-};
+use std::{path::Path, process::Command};
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Status {
@@ -25,36 +23,6 @@ fn git(repo: &Path, args: &[&str]) -> Result<String, String> {
         return Err(String::from_utf8_lossy(&output.stderr).trim().into());
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().into())
-}
-fn checkout(repo: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
-    let output = Command::new("git")
-        .arg("-C")
-        .arg(repo)
-        .args(["worktree", "list", "--porcelain", "-z"])
-        .output()
-        .map_err(|e| e.to_string())?;
-    if !output.status.success() {
-        return Err(String::from_utf8_lossy(&output.stderr).into());
-    }
-    let mut current = None;
-    let reference = format!("refs/heads/{branch}");
-    for field in output.stdout.split(|b| *b == 0) {
-        if let Some(value) = field.strip_prefix(b"worktree ") {
-            #[cfg(unix)]
-            {
-                use std::os::unix::ffi::OsStrExt;
-                current = Some(PathBuf::from(std::ffi::OsStr::from_bytes(value)));
-            }
-            #[cfg(not(unix))]
-            {
-                current = Some(PathBuf::from(String::from_utf8_lossy(value).as_ref()));
-            }
-        }
-        if field.strip_prefix(b"branch ") == Some(reference.as_bytes()) {
-            return Ok(current);
-        }
-    }
-    Ok(None)
 }
 pub fn status(repo: &Path, branch: &str) -> Result<Status, String> {
     git(repo, &["check-ref-format", "--branch", branch])?;
@@ -103,7 +71,7 @@ pub fn status(repo: &Path, branch: &str) -> Result<Status, String> {
         result.reason = "Branch has diverged from upstream; fast-forward is unavailable.".into();
         return Ok(result);
     }
-    if let Some(path) = checkout(repo, branch)? {
+    if let Some(path) = checkout_for_branch(repo, branch)? {
         if !git(&path, &["status", "--porcelain", "--untracked-files=all"])?.is_empty() {
             result.reason = format!(
                 "Local changes in worktree {}. Commit or stash them first.",
@@ -157,7 +125,8 @@ fn advance_inner(repo: &Path, branch: &str, fetch: bool) -> Result<Status, Strin
         return Err(plan.reason);
     }
     let upstream = plan.upstream.as_deref().ok_or("No upstream configured")?;
-    if let Some(path) = checkout(repo, branch)? {
+    // Resolve again before mutating, then confirm this checkout still holds the branch.
+    if let Some(path) = checkout_for_branch(repo, branch)? {
         if git(&path, &["symbolic-ref", "--quiet", "HEAD"])? != format!("refs/heads/{branch}") {
             return Err("Worktree checkout changed; refresh and retry.".into());
         }

@@ -8,7 +8,7 @@ const load=async name=>{
   return import(`data:text/javascript;base64,${Buffer.from(code).toString('base64')}`);
 };
 const {AutomationOperationError,recoveryFor,shouldDiagnose,nativeAgentFailure,structuredProviderFailure,
-  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,decodeOperationFailure,canResumeProviderFailure}=await load('automationRecovery');
+  ciIdentity,supersededCiFailure,diagnosisGroup,recoveryInputKey,accountRetryTimes,recoveryAccount,eligibleDeferredRetry,eligibleDeferredAccount,eligibleDeliveryReconciliation,decodeOperationFailure,canResumeProviderFailure,eligibleInterruptedResume,canResumeInterruptedAutomation,interruptedMessage}=await load('automationRecovery');
 const {parseCorrectionResponse}=await load('automationCorrectionResponse');
 const now=1000, fixed=()=>0.5;
 const busy=recoveryFor(new AutomationOperationError('busy','Busy',true),undefined,now,fixed);
@@ -66,3 +66,89 @@ assert(!decodeOperationFailure({version:1,category:'futureCode',diagnostic:'quot
 const cancelled=decodeOperationFailure({version:1,category:'interruption',diagnostic:'Stopped',phase:'accepted',sessionId:'saved',cancelled:true});
 assert(!canResumeProviderFailure(cancelled.envelope,'saved',{mode:'analyze'}));
 console.log('Provider refusal versus accepted turn, reset delay, exact session and cancellation checks passed');
+
+const resumeJob={enabled:true,mode:'analyze'};
+const session={sessionId:'original'};
+const interrupted={createdAt:now,stderr:'',retry:{job:resumeJob,chatId:'original-chat',interrupted:true},conversation:{session}};
+const eligible=(log=interrupted,job=resumeJob,chat=undefined)=>eligibleInterruptedResume(log,job,chat,1,now);
+assert(eligible());
+assert(eligible({...interrupted,createdAt:now-3_600_000}));
+assert(!eligible({...interrupted,createdAt:now-3_600_001}));
+assert(!eligible({...interrupted,dismissed:true}));
+assert(!eligible(interrupted,{...resumeJob,enabled:false}));
+assert(!eligible(interrupted,{...resumeJob,resumeInterrupted:false}));
+assert(!eligible(interrupted,{...resumeJob,mode:'edit'}));
+const editRetry={...interrupted,retry:{...interrupted.retry,job:{mode:'edit'}}};
+assert(!eligible(editRetry));
+assert(eligible(editRetry,{...resumeJob,mode:'edit',resumeInterrupted:true}));
+assert(!eligible({...interrupted,recovery:{category:'unknown'}}));
+assert(!eligible({...interrupted,retry:{...interrupted.retry,feedback:{uid:1}}}));
+assert(!eligible({...interrupted,emittedHandoffs:['output']}));
+assert(!eligible({...interrupted,conversation:{session,stopRequested:true}}));
+assert(!eligible({...interrupted,operationFailure:{cancelled:true}}));
+assert(!eligible(interrupted,resumeJob,{session,stopRequested:true}));
+const chatOnly={...interrupted,conversation:undefined};
+assert(!eligible(chatOnly));
+assert(eligible(chatOnly,resumeJob,{session}));
+const legacy={...interrupted,retry:{...interrupted.retry,interrupted:false},stderr:interruptedMessage};
+assert(eligible(legacy));
+const timeout={...legacy,stderr:'Copilot timed out after 15 minutes of active execution. The conversation is preserved.'};
+assert(canResumeInterruptedAutomation(timeout));
+assert(!eligible(timeout));
+assert(eligible({...interrupted,retry:{...interrupted.retry,autoResumeAttempted:true}}));
+console.log('Interrupted resume eligibility: session evidence, retention, current and saved modes, cancellation, legacy markers and attempt ordering boundary passed.');
+
+const deferredJob={enabled:true,profile};
+const due=now+30_000;
+const deferred={...run,createdAt:due,recovery:{...limited,nextEligibleAt:due},retry:{job:deferredJob,eventSha:'original-sha'}};
+const eligibleDeferred=(log=deferred,job=deferredJob,expired=false,at=due)=>eligibleDeferredRetry(log,job,expired,1,at);
+assert(eligibleDeferred());
+assert(!eligibleDeferred(deferred,deferredJob,false,due-1));
+assert(!eligibleDeferred({...deferred,recovery:{...deferred.recovery,nextEligibleAt:undefined}}));
+assert(!eligibleDeferred({...deferred,recovery:{...deferred.recovery,disposition:'blocked'}}));
+assert(!eligibleDeferred({...deferred,retry:undefined}));
+assert(!eligibleDeferred({...deferred,retry:{job:deferredJob,eventBranch:'main'}}));
+for(const input of [{incoming:{id:'handoff'}},{ciRun:ci},{feedback:{uid:1}}]){
+  assert(eligibleDeferred({...deferred,retry:{job:deferredJob,...input}}));
+}
+assert(!eligibleDeferred(deferred,{...deferredJob,enabled:false}));
+assert(!eligibleDeferred({...deferred,dismissed:true}));
+assert(!eligibleDeferred({...deferred,emittedHandoffs:['output']}));
+assert(!eligibleDeferred(deferred,deferredJob,true));
+assert(eligibleDeferred({...deferred,createdAt:due-3_600_000}));
+assert(!eligibleDeferred({...deferred,createdAt:due-3_600_001}));
+const accountKey=recoveryAccount(deferred);
+const otherAccountKey=recoveryAccount({...deferred,retry:{...deferred.retry,job:{profile:{...profile,id:'other'}}}});
+const future={...deferred,automationId:'another-job',recovery:{...limited,nextEligibleAt:due+1000}};
+const accountTimes=accountRetryTimes([deferred,future,{...future,dismissed:true,recovery:{...limited,nextEligibleAt:due+2000}},{...future,recovery:{...busy,nextEligibleAt:due+3000}}]);
+assert.equal(accountTimes.get(accountKey),due+1000);
+const attempted=new Set();
+assert(!eligibleDeferredAccount(accountKey,attempted,accountTimes,due));
+assert(eligibleDeferredAccount(accountKey,attempted,accountTimes,due+1000));
+attempted.add(accountKey);
+assert(!eligibleDeferredAccount(accountKey,attempted,accountTimes,due+1000));
+assert(eligibleDeferredAccount(otherAccountKey,attempted,accountTimes,due));
+assert(eligibleDeferredAccount(undefined,attempted,accountTimes,due));
+assert.equal(attempted.size,1);
+console.log('Deferred eligibility: original inputs, persisted due time, retention, live enablement, account grouping and per-pass attempt checks passed.');
+
+const deliveryJob={enabled:true,gitAction:'deliver'};
+const uncertainDelivery={createdAt:now,retry:{job:deliveryJob},
+  recovery:recoveryFor(new AutomationOperationError('uncertainEffect','Reconcile original delivery'),undefined,now,fixed)};
+const eligibleDelivery=(log=uncertainDelivery,job=deliveryJob)=>eligibleDeliveryReconciliation(log,job,1,now);
+assert(eligibleDelivery());
+assert(eligibleDelivery({...uncertainDelivery,recovery:undefined,retry:{job:deliveryJob,interrupted:true}}));
+assert(eligibleDelivery({...uncertainDelivery,createdAt:now-3_600_000}));
+assert(!eligibleDelivery({...uncertainDelivery,createdAt:now-3_600_001}));
+assert(!eligibleDelivery({...uncertainDelivery,recovery:undefined}));
+assert(!eligibleDelivery({...uncertainDelivery,recovery:{category:'network'}}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:undefined}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:{job:{gitAction:'push'},interrupted:true}}));
+assert(!eligibleDelivery({...uncertainDelivery,retry:{job:deliveryJob,autoResumeAttempted:true}}));
+assert(!eligibleDelivery({...uncertainDelivery,dismissed:true}));
+assert(!eligibleDelivery(uncertainDelivery,{...deliveryJob,enabled:false}));
+assert(!eligibleDeliveryReconciliation(uncertainDelivery,undefined,1,now));
+// Eligibility uses the saved action and the live enabled state. The retry
+// operation still validates and dispatches that exact saved input.
+assert(eligibleDelivery(uncertainDelivery,{enabled:true,gitAction:'commit'}));
+console.log('Delivery reconciliation eligibility: uncertain and interrupted evidence, saved action, live enablement, retention and prior attempts passed.');

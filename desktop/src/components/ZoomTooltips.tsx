@@ -1,5 +1,12 @@
 import { useEffect } from 'react';
 
+/** UI zoom is stored on the root element's inline style. Each overlay owns its observer lifetime. */
+export function observeDocumentStyle(onChange: () => void) {
+  const observer = new MutationObserver(onChange);
+  observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
+  return () => observer.disconnect();
+}
+
 /** Browser chrome tooltips ignore the application's CSS zoom. */
 export function useZoomTooltips(){
   useEffect(()=>{
@@ -41,12 +48,11 @@ export function useZoomTooltips(){
     const move=(event:MouseEvent)=>show(event.target,event);
     const focus=(event:FocusEvent)=>show(event.target);
     const viewportChanged=()=>{bounds=undefined;schedulePosition();};
-    const zoomObserver=new MutationObserver(viewportChanged);
-    zoomObserver.observe(document.documentElement,{attributes:true,attributeFilter:['style']});
+    const stopObservingZoom=observeDocumentStyle(viewportChanged);
     document.addEventListener('mousemove',move,true);document.addEventListener('focusin',focus,true);
     document.addEventListener('pointerdown',hide,true);document.addEventListener('scroll',hide,true);
     window.addEventListener('resize',viewportChanged);
-    return()=>{hide();zoomObserver.disconnect();popup.remove();window.removeEventListener('resize',viewportChanged);document.removeEventListener('mousemove',move,true);document.removeEventListener('focusin',focus,true);document.removeEventListener('pointerdown',hide,true);document.removeEventListener('scroll',hide,true);};
+    return()=>{hide();stopObservingZoom();popup.remove();window.removeEventListener('resize',viewportChanged);document.removeEventListener('mousemove',move,true);document.removeEventListener('focusin',focus,true);document.removeEventListener('pointerdown',hide,true);document.removeEventListener('scroll',hide,true);};
   },[]);
   return null;
 }

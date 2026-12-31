@@ -1,4 +1,6 @@
 import type { AutomationLog, GithubCiRun } from './api';
+import type { AgentChat } from './agentChats';
+import type { SavedPrompt } from './automationTypes';
 
 export type FailureCategory = 'interruption' | 'busy' | 'network' | 'credentialStore' |
   'authentication' | 'usageLimit' | 'providerOutage' | 'invalidResponse' |
@@ -146,6 +148,31 @@ export function accountRetryTimes(logs:AutomationLog[]):Map<string,number>{
   return times;
 }
 
+/** A deferred run must retain its original input and be due independently
+ * of the shared account backoff. */
+export function eligibleDeferredRetry(log:AutomationLog,job:SavedPrompt|undefined,expired:boolean,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  return !!(log.recovery?.disposition==='deferred'&&retry&&!log.emittedHandoffs?.length&&
+    (retry.eventSha||retry.incoming||retry.ciRun||retry.feedback)&&job?.enabled&&
+    now-log.createdAt<=retentionHours*3_600_000&&!log.dismissed&&!expired&&
+    now>=(log.recovery.nextEligibleAt??Infinity));
+}
+
+/** Account-wide delays and the scheduler's attempts for this pass gate a due
+ * run. Unbound runs have no shared account restriction. */
+export function eligibleDeferredAccount(accountKey:string|undefined,accountAttempts:ReadonlySet<string>,accountTimes:ReadonlyMap<string,number>,now:number):boolean{
+  return !accountKey||(!accountAttempts.has(accountKey)&&now>=(accountTimes.get(accountKey)||0));
+}
+
+/** Native delivery can reconcile interrupted or uncertain effects using the
+ * original approval and receipt. The retry operation verifies that context. */
+export function eligibleDeliveryReconciliation(log:AutomationLog,job:SavedPrompt|undefined,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  return !!(retry?.job.gitAction==='deliver'&&job?.enabled&&
+    (retry.interrupted||log.recovery?.category==='uncertainEffect')&&
+    !retry.autoResumeAttempted&&!log.dismissed&&now-log.createdAt<=retentionHours*3_600_000);
+}
+
 /** Immutable inputs are logged separately from the outputs (which may change
  * the observed branch or SHA). A retry successor inherits this identity. */
 export function recoveryInputKey(log:Pick<AutomationLog,'branch'|'commitSha'|'handoffName'|'handoffId'|'feedback'|'inputValues'>,ciRun?:GithubCiRun):string {
@@ -182,4 +209,32 @@ export function canResumeProviderFailure(failure:OperationFailureEnvelope|undefi
     ['network','usageLimit','providerOutage','authentication','interruption'].includes(failure.category)&&
     !!sessionId&&failure.sessionId===sessionId&&!options.stopped&&!options.mail&&!options.emitted&&
     options.resumeInterrupted!==false&&(options.mode==='analyze'||options.resumeInterrupted===true);
+}
+
+export const interruptedMessage='Interrupted before completion was recorded. Retry this run to resume its saved conversation and input.';
+
+export function isInterruptedAutomation(log: Pick<AutomationLog,'retry'|'stderr'>){
+  return !!log.retry?.interrupted||log.stderr===interruptedMessage;
+}
+
+type RetryChatEvidence=Pick<AgentChat,'session'|'stopRequested'>;
+
+export function canResumeInterruptedAutomation(log:Pick<AutomationLog,'retry'|'stderr'|'conversation'>,chat?:RetryChatEvidence){
+  const timedOut=/^Copilot timed out after 15 minutes of active execution\. The conversation is preserved\.$/m.test(log.stderr);
+  return (isInterruptedAutomation(log)||timedOut)&&!!(log.conversation?.session||log.retry?.chatId&&chat?.session);
+}
+
+/** Automatic restart requires interruption evidence and a saved session.
+ * The retry operation verifies the original session before dispatch. */
+export function eligibleInterruptedResume(log:AutomationLog,job:SavedPrompt|undefined,chat:RetryChatEvidence|undefined,retentionHours:number,now:number):boolean{
+  const retry=log.retry;
+  if(!retry||!job?.enabled||job.resumeInterrupted===false||
+    (log.recovery&&log.recovery.category!=='interruption')||
+    now-log.createdAt>retentionHours*3_600_000||log.dismissed||
+    retry.feedback||log.emittedHandoffs?.length||
+    !isInterruptedAutomation(log)||!canResumeInterruptedAutomation(log,chat))return false;
+  if(job.mode!=='analyze'&&job.resumeInterrupted!==true)return false;
+  if(retry.job.mode!=='analyze'&&job.resumeInterrupted!==true)return false;
+  if(retry.chatId&&chat?.stopRequested||log.conversation?.stopRequested||log.operationFailure?.cancelled)return false;
+  return true;
 }

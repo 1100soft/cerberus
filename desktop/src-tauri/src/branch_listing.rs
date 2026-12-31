@@ -38,7 +38,7 @@ fn kind(name: &str, checkout: Option<&Path>, managed: &Path, active: bool) -> &'
         "retained"
     }
 }
-pub fn list(root: &Path, repo: &Path, id: &str, names: Vec<String>) -> Result<Vec<Branch>, String> {
+fn worktree_listing(repo: &Path) -> Result<Vec<u8>, String> {
     let output = Command::new("git")
         .arg("-C")
         .arg(repo)
@@ -48,9 +48,13 @@ pub fn list(root: &Path, repo: &Path, id: &str, names: Vec<String>) -> Result<Ve
     if !output.status.success() {
         return Err(String::from_utf8_lossy(&output.stderr).into());
     }
-    let mut worktrees = HashMap::new();
+    Ok(output.stdout)
+}
+
+// Keep checkout paths lossless on Unix and branch names as bytes for exact ref lookup.
+fn branch_checkouts(listing: &[u8]) -> impl Iterator<Item = (&[u8], PathBuf)> {
     let mut current = None;
-    for field in output.stdout.split(|b| *b == 0) {
+    listing.split(|b| *b == 0).filter_map(move |field| {
         if let Some(value) = field.strip_prefix(b"worktree ") {
             #[cfg(unix)]
             {
@@ -61,17 +65,30 @@ pub fn list(root: &Path, repo: &Path, id: &str, names: Vec<String>) -> Result<Ve
             {
                 current = Some(PathBuf::from(String::from_utf8_lossy(value).as_ref()));
             }
-        } else if let Some(value) = field.strip_prefix(b"branch refs/heads/") {
-            if let Some(path) = &current {
-                worktrees.insert(String::from_utf8_lossy(value).into_owned(), path.clone());
-            }
         }
-    }
+        let branch = field.strip_prefix(b"branch refs/heads/")?;
+        Some((branch, current.as_ref()?.clone()))
+    })
+}
+
+pub(crate) fn checkout_for_branch(repo: &Path, branch: &str) -> Result<Option<PathBuf>, String> {
+    let listing = worktree_listing(repo)?;
+    let checkout = branch_checkouts(&listing)
+        .find(|(name, _)| *name == branch.as_bytes())
+        .map(|(_, path)| path);
+    Ok(checkout)
+}
+
+pub fn list(root: &Path, repo: &Path, id: &str, names: Vec<String>) -> Result<Vec<Branch>, String> {
+    let listing = worktree_listing(repo)?;
+    let worktrees: HashMap<_, _> = branch_checkouts(&listing)
+        .map(|(name, path)| (String::from_utf8_lossy(name), path))
+        .collect();
     let managed = root.join("automation-worktrees").join(id);
     Ok(names
         .into_iter()
         .map(|name| {
-            let worktree = worktrees.get(&name).cloned();
+            let worktree = worktrees.get(name.as_str()).cloned();
             let active = worktree
                 .as_ref()
                 .and_then(|path| path.strip_prefix(&managed).ok())
@@ -100,7 +117,10 @@ mod tests {
         let root = tempfile::tempdir().unwrap();
         let repo = root.path().join("repo");
         std::fs::create_dir(&repo).unwrap();
-        let run = "branch-list-fixture";
+        #[cfg(unix)]
+        let run = "branch list fixture\nrun";
+        #[cfg(not(unix))]
+        let run = "branch list fixture";
         let checkout = root
             .path()
             .join("automation-worktrees/repository")
@@ -135,10 +155,15 @@ mod tests {
             .unwrap()
             .status
             .success());
-        let names = vec!["private/automation-branch-list-fixture".into()];
+        let branch = "private/automation-branch-list-fixture";
+        let names = vec![branch.into()];
+        let branches = list(root.path(), &repo, "repository", names.clone()).unwrap();
+        assert_eq!(branches[0].kind, "retained");
+        assert_eq!(branches[0].worktree.as_deref(), Some(checkout.as_path()));
+        assert_eq!(checkout_for_branch(&repo, branch).unwrap(), Some(checkout));
         assert_eq!(
-            list(root.path(), &repo, "repository", names.clone()).unwrap()[0].kind,
-            "retained"
+            checkout_for_branch(&repo, "private/automation").unwrap(),
+            None
         );
         assert!(
             list(root.path(), &repo, "repository", names.clone()).unwrap()[0]

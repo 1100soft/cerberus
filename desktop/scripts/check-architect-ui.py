@@ -20,10 +20,12 @@ script = r"""
    }
    throw Error('Architect selector did not open at '+stage);
  };
- const source=await(await fetch('/src/lib/conversationCache.ts')).text();
- const apiPath=source.match(/from "([^"]*\/api\.ts[^"]*)"/)[1];
- const {restoreAgentConversation,updateAgentChat}=await import(apiPath.replace('/lib/api.ts','/lib/agentChats.ts'));
- const {selectArchitectSession}=await import(apiPath.replace('/lib/api.ts','/lib/architectQueue.ts'));
+ // After an edit Vite serves imports with a version query. Use the application's own
+ // module URLs so fixture state reaches the mounted instances.
+ const source=await(await fetch('/src/lib/savedPrompts.ts')).text();
+ const modulePath=name=>source.match(new RegExp(`from "([^"]*/${name}\\.ts[^"]*)"`))[1];
+ const {restoreAgentConversation,updateAgentChat}=await import(modulePath('agentChats'));
+ const {selectArchitectSession}=await import(modulePath('architectQueue'));
  const row=await wait(()=>document.querySelector('.repo-row.repo-local'));
  row.click();await pause();
  const repositoryId=row.dataset.repositoryId;

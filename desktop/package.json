@@ -5,11 +5,12 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
-    "build": "npm run check:dropdowns && npm run check:styles && tsc && vite build",
+    "build": "npm run check:dropdowns && npm run check:styles && npm run check:native-commands && tsc && vite build",
     "preview": "vite preview",
     "tauri": "tauri",
     "check:dropdowns": "node scripts/check-dropdowns.mjs",
     "check:styles": "node scripts/check-styles.mjs",
+    "check:native-commands": "node scripts/check-native-commands.mjs",
     "icons": "node scripts/generate-icons.mjs",
     "diagnose:native": "python3 scripts/diagnose-native-crash.py"
   },
