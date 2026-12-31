@@ -52,4 +52,5 @@ brief and the recorded Grok verdict.
 Next, extract automatic Architect input preparation before changing account
 resolution, queue persistence or session ownership. Preserve the revision
 and account capture order, stale-row recheck, and exact transfer transaction.
-Keep inherited dispatch races in separate follow-ups.
+Keep inherited dispatch races in separate follow-ups. The
+[A1–A4 review](a1-a4-review-handoff.md) resolved the revision and claim races.

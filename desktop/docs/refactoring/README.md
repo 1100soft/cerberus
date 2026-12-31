@@ -77,6 +77,11 @@ survive refactoring. They do not assign live changes to this programme.
   Preserve required compatibility adapters. Give temporary bridges an owner,
   a reason and a removal condition. Record discovered bugs separately with a
   reproduction and scope any fix as an intentional behavior change.
+- Keep the UI thread responsive in each extraction. List the synchronous
+  storage writes, serialization and whole-buffer work on the moved path, and
+  keep them out of per-event and per-tick code. After an `await`, recheck the
+  queue row, definition or lease that the next effect relies on. See
+  [rule 3](../stability.md#accepted-rules-for-future-edits).
 - Preserve permissions, live project and account boundaries, CLI/file parity,
   data and migration compatibility, scheduling and deduplication, visual and
   keyboard behavior. Run cases against disposable repos, fake providers and

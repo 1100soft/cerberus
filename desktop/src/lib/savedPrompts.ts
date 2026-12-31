@@ -1,4 +1,4 @@
-import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, prepareAutomaticArchitectInput, prepareAutomaticArchitectEnqueue, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
+import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, prepareAutomaticArchitectInput, prepareAutomaticArchitectEnqueue, consumedConditionRows, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
 import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, eligibleDeliveryReconciliation, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
 import { dispatchAutomaticArchitect } from './architectAutomationDispatch';
 import { CorrectionResponseError } from './automationCorrectionResponse';
@@ -10,10 +10,10 @@ import { commitRefs, observeAutomationCommit, seedAutomationCommitHeads, type Co
 import { recoverNotificationAutomations as recoverNotifications, recoverAutomationConversations as recoverConversations, recoverFeedbackRuns as recoverMail, recoverNativeDeliveryRuns, recoverUncertainOperations, recoverPreparedRuns } from './automationCheckpointRecovery';
 import { processHistoryCommands } from './automationHistoryRequests';
 import { applySubmittedWorkflowUpdate } from './automationWorkflowRequests';
-import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, savedPrompts, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
+import { definitionWrite, forgetAutomationExecution, jobs, notifyAutomationSubscribers, publishAutomationDefinitions, subscribeSavedPrompts, updateAutomationExecution, type ExecutionUpdate } from './automationStore';
 export { savedPrompts, subscribeSavedPrompts } from './automationStore';
 import { currentCerberusAccount, legacyFailureAutomation, queueAutomationDiagnosis, type AutomationCorrection } from './cerberusAgent';
-import { completedProducerHandoffs, requiresCompletedHandoffProducer, nativeDeliveryDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, matchesCommitBranch, matchingCiCondition, ciRunMatchesBranchAndTime, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, validDeclaredOutputs, matchesArchitectureProducer, ciInfrastructureDefinitionError, emailRoleDefinitionError, nativeMailMoveDefinitionError } from './automationDefinition';
+import { completedProducerHandoffs, requiresCompletedHandoffProducer, runtimeDefinitionError, automationConditionSets, automationConditions, validHandoffName, emittedHandoff, matchesCommitBranch, matchingCiCondition, ciRunMatchesBranchAndTime, validCommitBranchPatterns, targetsProject, projectTargets, architectureReviewEnabled, hasStagedArchitectureReview, isArchitectureApprovalOutput, explicitProjectIds, usesLiveManualScope, validDeclaredOutputs, matchesArchitectureProducer, ciInfrastructureDefinitionError } from './automationDefinition';
 export { automationConditionSets, automationConditions, conditionsCompatible, validHandoffName, emittedHandoff, validEmittedHandoff, commitBranchPatterns, validCommitBranchPatterns, matchesCommitBranch } from './automationDefinition';
 import {triggerCompetitors,triggerConflict,preemptsSharedTrigger} from './emailPrecedence';
 import {coalescedRefresh} from './coalescedRefresh';
@@ -29,13 +29,12 @@ import { resolveInputValues, resolveRunInputValues, type AutomationInputValues }
 import { conversationFromLog } from './conversationRecovery';
 import { beginAutomationLog, updateAutomationLog, checkpointAutomationLog, finishAutomationLog, currentAutomationLogs, deleteSavedAutomationLog, saveDismissedAutomationLog, notifyAutomationLogViews } from './automationLogs';
 import { api, inTauri, type GithubCiRun, type GithubRepositoryEvent, type AutomationLog } from './api';
-import { invoke } from '@tauri-apps/api/core';
 import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 import { addAutomationNotice } from './automationNotifications';
 import type { Provider } from './conversationCache';
-import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, architectSessionTransition, recordArchitectOutcome } from './agentChats';
-import { automationConfigurationRevision, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
+import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, architectSessionTransition, recordAutomationResult, type AgentChat } from './agentChats';
+import { automationConfigurationRevision, sameAutomationDefinition, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
 import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, reviewApprovalRoute, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { resolveAutomationRunAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
@@ -44,6 +43,7 @@ import { assignedChatgpt, repositoryAccountKey, currentChatgptAccounts, refreshC
 import { assignedExternalIdentity, currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 
 import type { Trigger, SavedPrompt, AutomationRetry, HandoffClaim, AppFailureContext } from './automationTypes';
+import type { ArchitectOutcome } from '../types';
 export type { Trigger, GitAction, AutomationDraft, SavedPrompt, AutomationRetry, HandoffClaim, AutomationRunContext } from './automationTypes';
 const blockedRuns=new Map<string,AutomationLog>();
 const retryingRuns=new Set<string>();
@@ -370,7 +370,7 @@ export function disableAutomation(id:string){
    publishDefinitions(jobs.map(job=>job.id===id?{...job,enabled:false}:job),new Set([id]));
 }
 export function savePrompt(job:SavedPrompt, priorities:Record<string,number>={}){
- const error=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job))||ciInfrastructureDefinitionError(job,automationConditionSets(job));
+ const error=runtimeDefinitionError(job)||ciInfrastructureDefinitionError(job,automationConditionSets(job));
  if(error)throw Error(error);
 
  if(job.scope==='app'){
@@ -664,7 +664,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
     await enqueueAutomaticArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',crypto.randomUUID(),[]);
     return;
   }
-  const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job));
+  const nativeError=runtimeDefinitionError(job);
   if(nativeError){
     if(incoming)await releaseIncomingHandoff(incoming);
     deliveryStatus(job,nativeError,true);
@@ -710,7 +710,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
   }
   if(!retry){
     const current=jobs.find(item=>item.id===id);
-    if(!current||(!manual&&!current.enabled)||automationConfigurationRevision([current])!==automationConfigurationRevision([job])){
+    if(!current||(!manual&&!current.enabled)||!sameAutomationDefinition(current,job)){
       if(incoming)await releaseIncomingHandoff(incoming);
       if(manual)throw Error('The automation changed before the run could start. Try again.');
       return;
@@ -848,7 +848,9 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       };
       let agentChatId:string|undefined;
       const attachConversation=()=>{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(!chat)return;if(log.retry)log.retry={...log.retry,chatId:chat.id};Object.assign(log,{conversation:{id:chat.id,architectTurn:chat.architectTurn,stopRequested:chat.stopRequested,profile:chat.profile,name:chat.name,session:chat.session,operationFailure:chat.operationFailure,automationContext:chat.automationContext,mode:chat.mode,model:chat.model,reasoningEffort:chat.reasoningEffort,prompt:chat.messages.filter(m=>m.role==='user').at(-1)?.text||job.prompt}});};
-      const unsubscribeProgress=subscribeAgentChats(()=>{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat&&chat.updatedAt>=createdAt){attachConversation();activity=chat.activity.slice(-2_000_000);response=architectRunMessages(chat,runId).filter(message=>message.role==='assistant').map(message=>message.text).join('\n\n').slice(-2_000_000);updateAutomationLog(log,{response,activity,retry:log.retry,conversation:(log as AutomationLog).conversation});}});
+      let publishedChat:AgentChat|undefined;
+      // Every chat update notifies every run. Rebuild this log only when its own chat changed.
+      const unsubscribeProgress=subscribeAgentChats(()=>{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat&&chat!==publishedChat&&chat.updatedAt>=createdAt){publishedChat=chat;attachConversation();activity=chat.activity.slice(-2_000_000);response=architectRunMessages(chat,runId).filter(message=>message.role==='assistant').map(message=>message.text).join('\n\n').slice(-2_000_000);updateAutomationLog(log,{response,activity,retry:log.retry,conversation:(log as AutomationLog).conversation});}});
       try{
         for(const {name} of (job.architectureRole==='review'?[]:job.emitsHandoffs||[]).map(emittedHandoff)){
           if(appContext?.performAgent)continue;
@@ -1192,11 +1194,13 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }
         const finalLog:AutomationLog={...log,recovery,kind:job.kind==='shell'?'shell':job.kind==='git'?'git':'agent',status:failure?'error':'completed',command:job.prompt,stdout,stderr:failure?[stderr,failure].filter(Boolean).join('\n'):stderr,response,activity,retry:failure&&!appContext?retryContext:undefined};
         await finishAutomationLog(finalLog);
-        if(failure&&!appContext){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);if(agentChatId)updateAgentChat(agentChatId,{automationRetry:true});}
-        if(agentChatId&&sharedArchitect(job)){
-          if(failure)recordArchitectOutcome(agentChatId,runId,{kind:'blocked',reason:recovery?.reason||'Inspect the saved run log.'});
-          else if(finalLog.architectureNoChange)recordArchitectOutcome(agentChatId,runId,{kind:'noChange'});
-          else if(architectureUpdate)recordArchitectOutcome(agentChatId,runId,{kind:'updated',...architectureUpdate});
+        if(failure&&!appContext){blockedGeneration++;blockedRuns.set(retryKey(finalLog),finalLog);}
+        if(agentChatId){
+          const outcome:ArchitectOutcome|undefined=!sharedArchitect(job)?undefined:
+            failure?{kind:'blocked',reason:recovery?.reason||'Inspect the saved run log.'}:
+            finalLog.architectureNoChange?{kind:'noChange'}:
+            architectureUpdate&&{kind:'updated',...architectureUpdate};
+          recordAutomationResult(agentChatId,runId,{outcome,retry:!!failure&&!appContext});
         }
         if(!failure)for(const name of finalLog.emittedHandoffs||[])if(completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
         if(failure)correctionCandidates.push(finalLog);
@@ -1363,7 +1367,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
   const selections=new Map<string,ReturnType<typeof api.listMatchingHandoffs>>();
   const scopeFor=(job:SavedPrompt)=>job.includeFutureRepositories?projectCatalog().then(repositories=>projectTargets(job,repositories)):explicitProjectIds(job);
   const handoffKey=(job:SavedPrompt,repositoryId:string)=>JSON.stringify([repositoryId,job.handoffName,[...(job.handoffVariables||[])].sort()]);
-  const stillCurrent=(job:SavedPrompt)=>jobs.some(current=>current.id===job.id&&current.enabled&&automationConfigurationRevision([current])===automationConfigurationRevision([job]));
+  const stillCurrent=(job:SavedPrompt)=>jobs.some(current=>current.id===job.id&&current.enabled&&sameAutomationDefinition(current,job));
   try{
     const fileJobs=jobs.filter(job=>job.enabled&&!composite(job)&&(job.trigger==='fileChange'||job.trigger==='changeCount'));
     for(const job of fileJobs){
@@ -1407,13 +1411,15 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
       if (pendingCi.get(key) !== pending) continue;
       const startup=await recoverCiStartup(job,pending.repositoryId,pending.run,now,stillCurrent);
       if(startup!=='continue'){if(startup==='handled')pendingCi.delete(key);continue;}
+      // Startup recovery awaits native work, so the row can be invalidated again.
+      if (pendingCi.get(key) !== pending) continue;
       try{markCiHandled(job.id,pending.repositoryId,pending.run);}catch(error){console.warn('Could not save handled CI run:',error);break;}
       pendingCi.delete(key);
       void runSavedPrompt(job.id,false,pending.repositoryId,undefined,pending.run);
     }
     const ready: {key:string;job:SavedPrompt;pending:PendingConditions;conditions:Trigger[];handoffId?:string}[]=[];
     for(const job of jobs.filter(item=>item.enabled&&composite(item)&&!triggerConflict(item,jobs))){
-      const nativeError=nativeDeliveryDefinitionError(job,automationConditionSets(job))||emailRoleDefinitionError(job,automationConditionSets(job))||nativeMailMoveDefinitionError(job,automationConditionSets(job));
+      const nativeError=runtimeDefinitionError(job);
       if(nativeError){deliveryStatus(job,nativeError,true);continue;}
       const conditions=automationConditions(job);
       if(conditions.includes('handoff')&&validHandoffName(job.handoffName||'')){
@@ -1552,25 +1558,15 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
           continue;
         }
         if(claimKey&&claim&&!claim.retained)claimed.set(claimKey,claim);
-        const conditionSets=automationConditionSets(job);
-        for(const [pendingKey,item] of pendingConditionEvents){
-          if(item.jobId!==job.id||item.repositoryId!==pending.repositoryId)continue;
-          const commit=pending.events.commit, queued=item.events.commit;
-          const queuedCi=item.events.ciPass?.ciRun||item.events.ciFail?.ciRun;
-          const independentCi=!!queuedCi&&!!event&&ciRunKey(queuedCi)!==ciRunKey(event);
-          const independentCommit=!!queued?.sha&&conditionSets[item.setIndex]?.length===1&&
-            (queued.sha!==commit?.sha||queued.branch!==commit?.branch);
-          // A complete commit event has its own queue entry. Clear partial OR
-          // rows so future events cannot reuse inputs from before this dispatch.
-          if(item===pending||!independentCommit&&!independentCi)discardCondition(pendingKey);
-        }
+        // Clear partial OR rows so future events cannot reuse inputs from before this dispatch.
+        for(const [pendingKey] of consumedConditionRows(pending,event,pendingConditionEvents,{conditionSets:automationConditionSets(job),ciRunKey}))discardCondition(pendingKey);
         if(conditions.includes('changeCount')){try{const summary=await api.repositoryChangeSummary(pending.repositoryId);lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`,{head:summary.head,count:summary.changedLines});}catch{/* Retry from the last known count on the next change. */}}
         if(event)try{markCiHandled(job.id,pending.repositoryId,event);}catch(error){console.warn('Could not save handled CI run:',error);if(claim)await api.releaseHandoff(claim.repositoryId,claim.name,claim.id);continue;}
         const commitEvent=conditions.includes('commit')?pending.events.commit:undefined;
         if(serialSession(job))sessionSlots.add(sessionSlot);
         dispatch.push(()=>{
           const current=jobs.find(item=>item.id===job.id);
-          if(!current||automationConfigurationRevision([current])!==automationConfigurationRevision([job])){
+          if(!current||!sameAutomationDefinition(current,job)){
             if(claim)void releaseIncomingHandoff(claim).catch(error=>console.warn('Could not release stale workflow claim:',error));
             return;
           }
@@ -1821,6 +1817,7 @@ export function startArchitectDispatch(){
       return job&&sharedArchitect(job)?job:undefined;
     },
     producerEligible,
+    releaseClaim: releaseIncomingHandoff,
     run: async (turn,incoming)=>{
       const input=turn.input;
       const outcome={completed:false,runId:turn.id};

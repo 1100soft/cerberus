@@ -1,3 +1,4 @@
+import type { AutomationRetry, SavedPrompt } from './automationTypes';
 export type AutomationInput={name:string;key?:string;label?:string;type:'text'|'number'|'boolean'|'choice';options?:string[];defaultValue?:string;required?:boolean};
 export type AutomationInputValues=Record<string,string|number|boolean>;
 // key/label preserve identifiers in inputs saved before the single-name UI.
@@ -26,6 +27,7 @@ export function resolveInputValues(inputs:AutomationInput[],supplied:AutomationI
 export function inputEnvironment(values:AutomationInputValues){return Object.fromEntries(Object.entries(values).map(([name,value])=>[`CERBERUS_INPUT_${name.toUpperCase()}`,String(value)]));}
 
 // Retries retain the original manual flag and values even after editor changes.
-export function resolveRunInputValues(job: Pick<import('./automationTypes').SavedPrompt, 'manualInputs'>, manual: boolean, retry?: import('./automationTypes').AutomationRetry, supplied?: AutomationInputValues): AutomationInputValues {
+export function resolveRunInputValues(job: Pick<SavedPrompt, 'manualInputs'>, manual: boolean, retry?: AutomationRetry,
+    supplied?: AutomationInputValues): AutomationInputValues {
  return (retry?.manual ?? manual) ? resolveInputValues(job.manualInputs || [], retry?.inputValues || supplied || {}) : {};
 }

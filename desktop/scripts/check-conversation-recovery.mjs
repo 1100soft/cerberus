@@ -181,6 +181,18 @@ const blockedTurn={...turn('unresolved'),state:'failed',outcome:{kind:'blocked',
 chats.restoreAgentConversation({...automatic,id:'architect-blocked',architectTurn:blockedTurn,automationRetry:true,messages:[{id:'blocked-result',role:'assistant',text:'Long private diagnostic',createdAt:23,architectTurn:blockedTurn}]});
 assert.match(chats.architectContext('architect-one',undefined,true),/ownership decision/);
 assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/Long private diagnostic/);
+// A finished run publishes its outcome and retry state in one update.
+const finishedTurn={...turn('finished'),state:'failed'};
+chats.restoreAgentConversation({...automatic,id:'architect-finished',architectTurn:finishedTurn,messages:[{id:'finished-result',role:'assistant',text:'Report',createdAt:23,architectTurn:finishedTurn}]});
+let resultUpdates=0;const stopCounting=chats.subscribeAgentChats(()=>resultUpdates++);
+chats.recordAutomationResult('architect-finished','finished',{outcome:{kind:'blocked',reason:'Combined update.'},retry:true});
+assert.equal(resultUpdates,1);
+assert.equal(chats.getAgentChat('architect-finished').automationRetry,true);
+assert.equal(chats.getAgentChat('architect-finished').messages[0].architectTurn.outcome.reason,'Combined update.');
+chats.recordAutomationResult('architect-finished','another-run',{outcome:{kind:'noChange'}});
+chats.recordAutomationResult('architect-finished','finished',{});
+assert.equal(resultUpdates,1,'An empty or mismatched result rewrote the conversation');
+stopCounting();chats.updateAgentChat('architect-finished',{automationRetry:false});
 chats.updateAgentChat('architect-blocked',{automationRetry:false});
 assert.doesNotMatch(chats.architectContext('architect-one',undefined,true),/ownership decision/);
 chats.restoreAgentConversation({...automatic,id:'architect-legacy',messages:[{id:'legacy',role:'assistant',text:'Legacy verbose report',createdAt:24}]});

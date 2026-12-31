@@ -67,7 +67,6 @@ function appFailureEnvironment(failure?:AutomationLog):Record<string,string>{
  };
 }
 
-
 // Use the final event revision (architecture handoffs can replace the original SHA).
 // App automations expose failure metadata and have no project shell authority.
 export function shellRunEnvironment(id: string, job: SavedPrompt, repositoryId: string, repositoryLabel: string, runId: string,

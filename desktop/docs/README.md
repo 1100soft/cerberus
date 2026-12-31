@@ -15,6 +15,7 @@
 - [A4 Review verdict routing checkpoint](refactoring/a4-verdict-handoff.md)
 - [A4 automatic Architect dispatch checkpoint](refactoring/a4-dispatch-handoff.md)
 - [A4 automatic enqueue input checkpoint](refactoring/a4-enqueue-handoff.md)
+- [A1–A4 review and responsiveness fixes](refactoring/a1-a4-review-handoff.md)
 - [Engineering rules and stability backlog](stability.md)
 - [Local operations and verification](agent-operations.md)
 - [Project creation and GitHub accounts](projects.md)

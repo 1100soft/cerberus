@@ -15,9 +15,15 @@
    the operation's durability boundary. Test upgrades from existing data when
    changing its format.
 3. **Bound work and give it a lifecycle owner.** Move blocking native work to
-   workers, including blocking setup before a call. Keep rendering free of
+   workers, including blocking setup before a call. Tauri runs a synchronous
+   command on the UI thread. `npm run check:native-commands` runs in every
+   build and rejects new ones. Its short exception list is for commands that
+   only touch memory. Keep rendering free of
    synchronous I/O and CPU-intensive non-UI work. Run graph ranking and routing
-   in a Web Worker. For new or changed polling, caches, and queues, define keys,
+   in a Web Worker. Streaming handlers must do work proportional to the new
+   data, and only for the run that changed. Batch the state changes of one
+   transition, since each store update can write browser storage
+   synchronously. For new or changed polling, caches, and queues, define keys,
    bounds, invalidation, and stale-result handling. Coalesce equivalent reads
    and suspend hidden view work. App-owned scheduling and recovery keep their
    existing lifecycle.

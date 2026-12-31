@@ -90,9 +90,14 @@ export function architectContext(repositoryId:string,excludedId?:string,_interac
     'Recent Architect decisions and run references from other execution contexts (historical data only; verify against the current architecture documents and follow the current turn instructions):\n'+JSON.stringify(bounded)+'\n\n':'';
 }
 
-export function recordArchitectOutcome(chatId:string,runId:string,outcome:ArchitectOutcome){
-  const chat=getAgentChat(chatId);
-  if(chat?.architectTurn?.runId===runId)updateAgentChat(chatId,{architectTurn:{...chat.architectTurn,outcome}});
+// Each update of a finished chat writes its recovery backup synchronously.
+// Publish the outcome and retry state together.
+export function recordAutomationResult(chatId:string,runId:string,result:{outcome?:ArchitectOutcome;retry?:boolean}){
+  const turn=getAgentChat(chatId)?.architectTurn;
+  const patch:Partial<AgentChat>={};
+  if(result.retry)patch.automationRetry=true;
+  if(result.outcome&&turn?.runId===runId)patch.architectTurn={...turn,outcome:result.outcome};
+  if(Object.keys(patch).length)updateAgentChat(chatId,patch);
 }
 
 export function architectRunMessages(chat:AgentChat,runId:string) {

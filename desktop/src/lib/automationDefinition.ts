@@ -177,6 +177,13 @@ export function nativeDeliveryDefinitionError(
   return '';
 }
 
+// Rules every start path checks before a saved definition may run.
+export function runtimeDefinitionError(job: SavedPrompt) {
+  const sets = automationConditionSets(job);
+  return nativeDeliveryDefinitionError(job, sets) || emailRoleDefinitionError(job, sets) ||
+    nativeMailMoveDefinitionError(job, sets);
+}
+
 export function nativeReleaseSubscriptionError(job: SavedPrompt, jobs: SavedPrompt[]) {
   if (job.gitAction !== 'deliver' || !job.emitsHandoffs?.includes('(release-ready)')) return '';
   const consumers = jobs.filter(rule => rule.id !== job.id && rule.scope !== 'app' && (!job.enabled || rule.enabled) &&

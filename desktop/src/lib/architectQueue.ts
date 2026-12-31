@@ -2,7 +2,7 @@ import { useSyncExternalStore } from 'react';
 import { api, type GithubCiRun } from './api';
 import { architectProjectBusy, currentAgentChats, isInteractiveArchitect, initializeAgentChats, sendAgentMessage, subscribeAgentChats } from './agentChats';
 import type { AutomationInputValues } from './automationInputs';
-import type { Trigger, HandoffClaim } from './automationTypes';
+import type { Trigger } from './automationTypes';
 import type { ReviewedCommitChange } from './architectureWorkflow';
 import type { MailRef } from './feedback';
 
@@ -30,21 +30,19 @@ export function prepareAutomaticArchitectInput(
   };
 }
 
-export function prepareAutomaticArchitectEnqueue(
+type ConditionIdentity = { conditionSets: Trigger[][]; ciRunKey: (run: GithubCiRun) => string };
+
+// Rows consumed by one dispatch: the selected row and the partial alternatives for its
+// job and project. Independent CI attempts and complete commit events keep their own turn.
+export function consumedConditionRows(
   pending: PendingConditions,
-  prepared: Omit<AutomaticInput, 'account'>,
+  ciRun: GithubCiRun | undefined,
   pendingRows: ReadonlyMap<string, PendingConditions>,
-  { conditionSets, handoffId, ciRunKey, mailKey }: {
-    conditionSets: Trigger[][];
-    handoffId?: string;
-    ciRunKey: (run: GithubCiRun) => string;
-    mailKey: (mail: MailRef) => string;
-  },
+  { conditionSets, ciRunKey }: ConditionIdentity,
 ) {
-  const { jobId, repositoryId, conditions, ciRun, branch, sha, feedback } = prepared;
   const commit = pending.events.commit;
-  const transferred = [...pendingRows].filter(([, item]) => {
-    if (item.jobId !== jobId || item.repositoryId !== repositoryId) return false;
+  return [...pendingRows].filter(([, item]) => {
+    if (item.jobId !== pending.jobId || item.repositoryId !== pending.repositoryId) return false;
     if (item === pending) return true;
     const queuedCi = item.events.ciPass?.ciRun || item.events.ciFail?.ciRun;
     const queuedCommit = item.events.commit;
@@ -53,6 +51,19 @@ export function prepareAutomaticArchitectEnqueue(
       (queuedCommit.sha !== commit?.sha || queuedCommit.branch !== commit?.branch);
     return !independentCi && !independentCommit;
   });
+}
+
+export function prepareAutomaticArchitectEnqueue(
+  pending: PendingConditions,
+  prepared: Omit<AutomaticInput, 'account'>,
+  pendingRows: ReadonlyMap<string, PendingConditions>,
+  { conditionSets, handoffId, ciRunKey, mailKey }: ConditionIdentity & {
+    handoffId?: string;
+    mailKey: (mail: MailRef) => string;
+  },
+) {
+  const { jobId, repositoryId, conditions, ciRun, branch, sha, feedback } = prepared;
+  const transferred = consumedConditionRows(pending, ciRun, pendingRows, { conditionSets, ciRunKey });
   const key = JSON.stringify([
     jobId, repositoryId, conditions, ciRun ? ciRunKey(ciRun) : null, handoffId, branch, sha, feedback ? mailKey(feedback) : null,
     ciRun || handoffId || sha || feedback ? null : Math.max(...Object.values(pending.events).map(item => item?.at || 0)),

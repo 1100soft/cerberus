@@ -210,6 +210,8 @@ script = r"""
  window.__ciStage='pending CI candidate eligibility';
  await wait(()=>automation.currentAutomationRuns().length===0);
  api.repositories=async()=>repos;
+ // Disabled rules still count as trigger competitors and would select the composite queue.
+ for(const job of automation.savedPrompts())automation.removePrompt(job.id);
  const candidateId='ci-pending-candidate',beforeCandidate=calls.length;
  automation.savePrompt({...base,id:candidateId,title:'Pending CI candidate',trigger:'ciPass',commitBranch:'*'});
  const candidateHandled=id=>JSON.parse(localStorage.getItem('gitcerberus.automationCiHandled.v1'))[candidateId+':2']?.includes(JSON.stringify(['Build',id,1,'a'.repeat(40)]));
@@ -239,6 +241,23 @@ script = r"""
  await wait(()=>automation.currentAutomationRuns().length===0);
  assert(candidateHandled(3002),'Invalidated CI input could not be queued under the updated definition');
  automation.savePrompt({...automation.savedPrompts().find(job=>job.id===candidateId),enabled:false});
+ window.__ciStage='CI startup definition recheck';
+ const startupId='ci-startup-recheck',beforeRecheck=calls.length;
+ automation.savePrompt({...base,id:startupId,title:'Startup recheck',trigger:'ciFail',retryCiInfrastructure:true});
+ const startupHandled=()=>JSON.parse(localStorage.getItem('gitcerberus.automationCiHandled.v1'))[startupId+':2']?.length;
+ let releaseStartup,startupProbes=0;
+ api.retryCiStartup=async()=>{startupProbes++;if(startupProbes===1)await new Promise(resolve=>releaseStartup=resolve);return 'notEligible';};
+ const rejectedStartup={...run(3003,'startup_failure'),workflowId:91};
+ await automation.recordAutomationCiRuns('2',[rejectedStartup]);
+ await wait(()=>releaseStartup);
+ automation.savePrompt({...automation.savedPrompts().find(job=>job.id===startupId),title:'Edited during startup recovery'});
+ releaseStartup();
+ await pause(100);await automation.checkSavedPromptSchedule();
+ assert(calls.length===beforeRecheck&&!startupHandled(),'Stale startup failure dispatched or wrote a receipt after a definition edit');
+ await automation.recordAutomationCiRuns('2',[rejectedStartup]);
+ await wait(()=>calls.length===beforeRecheck+1);
+ await wait(()=>automation.currentAutomationRuns().length===0);
+ automation.savePrompt({...automation.savedPrompts().find(job=>job.id===startupId),enabled:false});
  window.__ciStage='list scrolling';
  for(let i=0;i<30;i++)automation.savePrompt({...base,id:'scroll-'+i,title:'Scroll '+i,trigger:'manual',enabled:false});
  await pause();

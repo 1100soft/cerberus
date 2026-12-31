@@ -11,13 +11,17 @@ function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
 }
+// Scheduler passes compare live rules often. An unchanged reference needs no serialization.
+export function sameAutomationDefinition(a:SavedPrompt,b:SavedPrompt):boolean {
+ return a===b||automationConfigurationRevision([a])===automationConfigurationRevision([b]);
+}
 
 export function mergeValidatedAutomationRuntime(next:SavedPrompt[], current:SavedPrompt[]) {
  const byId=new Map(current.map(job=>[job.id,job]));
  return next.map(job=>{
   const live=byId.get(job.id);
   if(!live)return job;
-  if(automationConfigurationRevision([job])===automationConfigurationRevision([live]))return live;
+  if(sameAutomationDefinition(job,live))return live;
   return {...job,nextAt:live.nextAt,lastAt:live.lastAt,lastResult:live.lastResult,
     state:live.state,errorUnread:live.errorUnread,sawWorking:live.sawWorking,
     feedbackSince:live.feedbackSince,ciSince:live.ciSince};

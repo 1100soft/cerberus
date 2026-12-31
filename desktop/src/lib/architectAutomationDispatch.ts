@@ -7,22 +7,27 @@ import type { HandoffClaim, SavedPrompt } from './automationTypes';
 type AutomaticArchitectDispatch = {
   findJob: (id: string) => SavedPrompt | undefined;
   producerEligible: (job: SavedPrompt, repositoryId: string, name: string, id: string) => Promise<boolean>;
+  releaseClaim: (incoming: HandoffClaim) => Promise<void>;
   run: (turn: AutomaticTurn, incoming: HandoffClaim | undefined) => Promise<void>;
 };
 
 export async function dispatchAutomaticArchitect(
   turn: AutomaticTurn,
-  { findJob, producerEligible, run }: AutomaticArchitectDispatch,
+  { findJob, producerEligible, releaseClaim, run }: AutomaticArchitectDispatch,
 ): Promise<boolean> {
   const { input, id: runId } = turn;
   const { repositoryId } = input;
-  const job = findJob(input.jobId);
-  if (!job || automationConfigurationRevision([job]) !== input.revision) {
-    throw Error('The automation definition changed after this Architect turn was queued.');
-  }
-  if (!input.manual && !job.enabled) {
-    throw Error('The Architect automation is disabled.');
-  }
+  const currentJob = () => {
+    const job = findJob(input.jobId);
+    if (!job || automationConfigurationRevision([job]) !== input.revision) {
+      throw Error('The automation definition changed after this Architect turn was queued.');
+    }
+    if (!input.manual && !job.enabled) {
+      throw Error('The Architect automation is disabled.');
+    }
+    return job;
+  };
+  const job = currentJob();
   if (!reserveArchitectAutomation(repositoryId)) return false;
 
   try {
@@ -38,8 +43,15 @@ export async function dispatchAutomaticArchitect(
       if (!await producerEligible(job, repositoryId, name, id)) return false;
       if (job.architectureRole === 'maintain' && name === 'architecture-reviewed' &&
         !await api.architectureDeliveryBase(repositoryId, id).catch(() => null)) return false;
+      currentJob();
       const claim = await api.claimSelectedHandoff(repositoryId, name, id, job.handoffVariables);
       incoming = { ...claim, name, repositoryId, retained: available.retained };
+      // The runner reads the live definition. Return the claim if an edit during the
+      // reads above would pair this queued input with a different rule.
+      try { currentJob(); } catch (error) {
+        await releaseClaim(incoming);
+        throw error;
+      }
     }
 
     await run(turn, incoming);

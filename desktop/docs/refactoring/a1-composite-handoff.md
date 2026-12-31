@@ -70,6 +70,8 @@ Logs and exact ordered comparison:
 
 ## Separate follow-up · CI startup recheck
 
+Resolved in the [A1–A4 review](a1-a4-review-handoff.md).
+
 The inherited standalone CI path checks queue identity after the repository
 busy probe and before awaiting `recoverCiStartup`. If startup recovery
 returns `continue` (including a native `notEligible` response), the receipt
