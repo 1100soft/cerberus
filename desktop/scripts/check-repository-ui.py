@@ -483,9 +483,11 @@ script = r"""
   livePane.dispatchEvent(new WheelEvent('wheel',{deltaY:-100,bubbles:true}));livePane.scrollTop=0;livePane.dispatchEvent(new Event('scroll'));await pause();
   [...document.querySelectorAll('.codex-messages button')].find(node=>node.textContent==='Load older messages').click();
   for(let i=0;!releaseOlder&&i<30;i++)await pause();assert(releaseOlder,'Older-page fixture did not start');
-  historyButton('Review project').click();await pause();await pause();
+  historyButton('Review project').click();await until(()=>document.querySelector('.codex-messages').textContent.includes('Review this project'),'Returning to the first conversation did not show it');await pause();
+  // Each conversation keeps its own reading position; the late page must leave it alone.
+  const returnedTop=livePane.scrollTop;
   releaseOlder();await pause();await pause();assert(!document.querySelector('.codex-messages').textContent.includes('Wrong-conversation paginated result'),'Old page replaced another conversation');
-  assert(livePane.scrollHeight-livePane.clientHeight-livePane.scrollTop<4,'Old page restored another conversation scroll anchor');api.codexMessages=originalRead;
+  assert(Math.abs(livePane.scrollTop-returnedTop)<1,'Old page restored another conversation scroll anchor');api.codexMessages=originalRead;
 
   }
   window.__repositoryProgress='ChatGPT identities '+zoom;
@@ -612,7 +614,8 @@ def loaded(webview, event):
 
 view.connect('load-changed', loaded)
 view.load_uri('http://127.0.0.1:3000')
-GLib.timeout_add_seconds(120, lambda: (Gtk.main_quit(), False)[1])
+# A full pass takes about 100 seconds on a busy machine.
+GLib.timeout_add_seconds(240, lambda: (Gtk.main_quit(), False)[1])
 Gtk.main()
 if exit_code: print("Stopped at: " + str(last_progress), file=sys.stderr)
 sys.exit(exit_code)
