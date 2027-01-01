@@ -67,6 +67,17 @@ stop();assert.equal(globalThis.__activityUnsubscribed,true);
 globalThis.setInterval=realInterval;globalThis.clearInterval=realClearInterval;
 console.log('Native event listener applies start/completion hints immediately, scopes refreshes, respects provider opt-in and unsubscribes');
 
+// An implementer in a linked worktree is visible without holding work that needs the project folder.
+const known=globalThis.__activityApi.codexThreads;
+const listed=(provider,linkedCheckout)=>{globalThis.__activityApi[provider+'Threads']=async()=>({data:[{id:provider,updatedAt:1,working:true,linkedCheckout}],nextCursor:null});return cache.refreshThreadList(provider+linkedCheckout,false,[provider]);};
+for(const [provider,linked,holds] of [['codex',true,false],['codex',false,true],['cursor',true,false],['cursor',false,true],['claude',false,false]]){
+  await listed(provider,linked);
+  assert.equal(cache.repositoryHistoryWorking(provider+linked),true);
+  assert.equal(cache.projectFolderWorking(provider+linked),holds,`${provider} linked:${linked}`);
+}
+globalThis.__activityApi.codexThreads=known;
+console.log('Agents in linked worktrees show as working but do not hold automations that need the project folder');
+
 // Resolve calls out of order so no timing assumptions determine the winners.
 const requests=[];
 const request=(provider,repo,cursor)=>new Promise((resolve,reject)=>requests.push({provider,repo,cursor,resolve,reject}));

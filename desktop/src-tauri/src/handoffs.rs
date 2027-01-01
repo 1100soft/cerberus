@@ -496,6 +496,29 @@ pub fn write_payload(repository:&Path,name:&str,run_id:&str,payload:&str)->Resul
     let mut output=fs::OpenOptions::new().write(true).create_new(true).open(path).map_err(|error|error.to_string())?;
     output.write_all(payload.as_bytes()).map_err(|error|error.to_string())
 }
+/// Write an app-authored payload, replacing one left by an interrupted attempt.
+pub fn replace_payload(repository: &Path, name: &str, id: &str, payload: &str) -> Result<(), String> {
+    match fs::remove_file(output_path(repository, name, id)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => return Err(error.to_string()),
+        _ => write_payload(repository, name, id, payload),
+    }
+}
+/// Whether this emission already left its producer, in any later state.
+pub fn emitted(repository: &Path, name: &str, id: &str) -> Result<bool, String> {
+    for area in ["pending", "claimed", "consumed", "archived"] {
+        if file(repository, area, name, id)?.symlink_metadata().is_ok() {
+            return Ok(true);
+        }
+    }
+    Ok(false)
+}
+/// Retire an emission nobody has claimed. A claimed one keeps running.
+pub fn withdraw(repository: &Path, name: &str, id: &str) -> Result<(), String> {
+    match fs::rename(file(repository, "pending", name, id)?, file(repository, "archived", name, id)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
+}
 fn validate_release_plan(repository: &Path, name: &str, source: &Path) -> Result<(), String> {
     if !matches!(name, "integrate" | "publish" | "release-ready") {
         return Ok(());

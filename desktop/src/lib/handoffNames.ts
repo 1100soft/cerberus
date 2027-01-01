@@ -13,6 +13,10 @@ export type HandoffOutput = {
   generated?: 'reviewed' | 'repair' | 'integrate' | 'check' | 'publish';
 };
 
+/** Checkpoint submissions emit the first name, and coordination.rs sets these flags on the second. */
+const submittedHandoff = 'checkpoint-ready';
+const appFlags: Record<string, string[]> = { 'checkpoint-reviewed': ['accepted', 'revise', 'blocked'] };
+
 export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): HandoffOutput[] {
   if (job.kind !== 'notification' && job.architectureRole === 'review') {
     if (job.kind === 'shell' || job.kind === 'git') return [];
@@ -36,7 +40,7 @@ export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): Hando
       knownTrueFlags:[job.handoffName==='publish'?'nativePublish':'nativeIntegrate'],
       knownFalseFlags:[job.handoffName==='publish'?'nativeIntegrate':'nativePublish'],
     }:output.name==='release-ready'?{knownTrueFlags:['release','releaseReady']}:{}):{};
-    outputs.push({ ...output, ...nativeFlags, declarationIndex, id: JSON.stringify(['declared', output.name]) });
+    outputs.push({ ...output, ...(appFlags[output.name] && { flags: appFlags[output.name] }), ...nativeFlags, declarationIndex, id: JSON.stringify(['declared', output.name]) });
   }
   if (job.kind !== 'notification' && architectureReviewEnabled(job, repositoryId) &&
     !names.has('architecture-reviewed') && outputs.some(output => isArchitectureApprovalOutput(output.name))) {
@@ -96,7 +100,7 @@ export function handoffPairWarnings(jobs: SavedPrompt[], repositories: Repositor
   for (const [key, pair] of uses) {
     const [repositoryId, name] = key.split('\u0000');
     const direction = !pair.requirements.length ? 'trigger' :
-      !pair.outputs.length ? 'emit' :
+      !pair.outputs.length ? (name === submittedHandoff ? undefined : 'emit') :
       pair.requirements.some(flags => !pair.outputs.some(output => handoffCompatibility(output, flags) !== 'incompatible')) ? 'flags' : undefined;
     if (!direction) continue;
     const group = `${name}\u0000${direction}`;

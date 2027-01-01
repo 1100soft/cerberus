@@ -38,7 +38,7 @@ import { automationConfigurationRevision, sameAutomationDefinition, mergeValidat
 import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, reviewApprovalRoute, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { architectQueueAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
-import { repositoryHistoryWorking } from './conversationCache';
+import { holdsProjectFolder, projectFolderWorking } from './conversationCache';
 import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
 import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 
@@ -596,8 +596,8 @@ function change(id:string,update:ExecutionUpdate,recordFailure=true){
 async function repositoryAgentBusy(repositoryId:string){
   if(latestAgentChat(repositoryId)?.running)return true;
   const status=await Promise.allSettled([api.codexThreads(repositoryId,false),api.cursorThreads(repositoryId,false)]);
-  if(status.some(item=>item.status==='fulfilled'&&item.value.data.some(thread=>thread.working)))return true;
-  return status.every(item=>item.status==='fulfilled')?false:repositoryHistoryWorking(repositoryId);
+  if(status.some(item=>item.status==='fulfilled'&&item.value.data.some(thread=>holdsProjectFolder(thread))))return true;
+  return status.every(item=>item.status==='fulfilled')?false:projectFolderWorking(repositoryId);
 }
 
 async function releaseIncomingHandoff(incoming:HandoffClaim){

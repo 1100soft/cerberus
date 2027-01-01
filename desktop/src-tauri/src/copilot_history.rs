@@ -151,7 +151,7 @@ pub fn threads(repository: &Path, archived: bool) -> Result<ThreadPage, String> 
         let preview = messages.iter().find(|message| message.role == "user").unwrap_or(&messages[0]).text.chars().take(160).collect();
         let name = state["customTitle"].as_str().map(str::trim).filter(|name| !name.is_empty()).map(str::to_owned);
         data.push(ThreadSummary {
-            id: id.into(), name, preview, cwd: repository.to_string_lossy().into_owned(), updated_at, git_info: None, working: false,
+            id: id.into(), name, preview, cwd: repository.to_string_lossy().into_owned(), updated_at, linked_checkout: false, git_info: None, working: false,
         });
     }
     data.sort_by(|a, b| b.updated_at.cmp(&a.updated_at).then_with(|| a.id.cmp(&b.id)));
