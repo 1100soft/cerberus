@@ -20,7 +20,7 @@ urllib.request.urlopen("http://127.0.0.1:3000", timeout=5).close()
 
 script = r"""
 (async () => {
- const pause = () => new Promise(resolve => setTimeout(resolve, 70));
+ const pause = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => setTimeout(resolve, 0)), 70));
  const assert = (ok, why) => { if (!ok) throw Error(why); };
  const key = (node, name) => node.dispatchEvent(new KeyboardEvent('keydown', { key:name, bubbles:true, cancelable:true }));
  const rows = () => [...document.querySelectorAll('.repo-row')];
@@ -62,10 +62,31 @@ script = r"""
     const box=row.getBoundingClientRect(),heading=row.querySelector('.row-heading').getBoundingClientRect(),state=row.querySelector('.repo-state').getBoundingClientRect();
     const overlap=(a,b)=>Math.min(a.right,b.right)-Math.max(a.left,b.left)>1&&Math.min(a.bottom,b.bottom)-Math.max(a.top,b.top)>1;
     assert(!overlap(heading,state),'Project heading overlaps branch status at '+zoom);
-    const fields=[...row.querySelectorAll('.row-name,.repo-account-badges,.repo-service-badges')].filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect());
+    const fields=[...row.querySelectorAll('.row-name,.repo-service-badges')].filter(el=>el.getBoundingClientRect().width>0).map(el=>el.getBoundingClientRect());
     for(let i=0;i<fields.length;i++){assert(fields[i].left>=box.left-1&&fields[i].right<=box.right+1,'Card field exceeds its width at '+zoom);for(let j=i+1;j<fields.length;j++)assert(!overlap(fields[i],fields[j]),'Card fields overlap at '+zoom);}
     assert(row.scrollWidth<=row.clientWidth+2,'Project card overflows horizontally at '+zoom);
   }
+  window.__repositoryProgress = 'one row '+zoom;
+  assert(!document.querySelector('.repo-row .provider-identity-badge'),'Project cards list their accounts again');
+  const oneRow=row=>{
+    const box=row.getBoundingClientRect(),middle=(box.top+box.bottom)/2;
+    for(const part of row.querySelectorAll('.row-name,.repo-service-badges>*,.repo-state>*')){
+      const rect=part.getBoundingClientRect();
+      assert(rect.width>0&&Math.abs((rect.top+rect.bottom)/2-middle)<4*zoom&&rect.left>=box.left&&rect.right<=box.right+1,`${part.className||part.tagName} left the card's row at ${zoom}: `+JSON.stringify({rect,box}));
+    }
+    assert(row.querySelector('.row-name').getBoundingClientRect().width>=47*zoom,'Project name has no room at '+zoom);
+  };
+  rows().forEach(oneRow);
+  // Long names, every indicator and large counts together.
+  const crowded=document.querySelector('.repo-account-warning').closest('.repo-row').cloneNode(true);
+  crowded.querySelector('.row-name').textContent='customer-facing-infrastructure-modules';
+  crowded.querySelector('.branch-name').textContent='correction/current-ci-failure-with-a-long-name';
+  for(const name of ['repository-working','automation-working'])crowded.querySelector('.repo-service-badges').insertAdjacentHTML('beforeend',`<span><svg class="conversation-working ${name}" width="24" height="24"></svg></span>`);
+  [...crowded.querySelectorAll('.repo-state>span:not(.branch)')].forEach((count,index)=>count.lastChild.textContent=['12','34','5678'][index]);
+  document.querySelector('.repo-grid').append(crowded);oneRow(crowded);crowded.remove();
+  document.querySelector('.repo-account-warning').click();await pause();
+  assert(document.querySelector('.repository-accounts'),'The account warning does not open the project accounts');
+  document.querySelector('[aria-label="Close account settings"]').click();await pause();
   window.__repositoryProgress = 'project controls '+zoom;
   const before = rows().map(row => row.getBoundingClientRect().height);
   rows()[1].click(); await pause();
@@ -91,7 +112,6 @@ script = r"""
   const identity = from.querySelector('.identity');
   assert(identity.getAttribute('aria-label') === 'Assign account', 'Assign account is missing from the tray');
   assert(identity.getAttribute('role') !== 'combobox', 'Account assignment is still an inline dropdown');
-  assert(from.querySelector('.provider-identity-badge.github'), 'Account badge is missing');
   identity.focus(); await pause();
   const nextName = from.nextElementSibling.querySelector('.row-name').textContent;
   key(from.querySelector('.identity'), 'ArrowDown'); await pause();
