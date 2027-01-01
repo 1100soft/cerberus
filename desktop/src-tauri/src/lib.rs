@@ -14,6 +14,7 @@ pub use feedback::cli_main as feedback_cli_main;
 pub mod commit_provenance;
 pub use commit_provenance::git_proxy_main as tracked_git_main;
 mod terminal_text;
+mod provider_catalog;
 mod provider_paths;
 mod agents;
 mod subscription_run;
@@ -416,7 +417,7 @@ async fn submit_saved_prompt(repository_id:String,provider:String,thread_id:Stri
     }).await.map_err(|e|e.to_string())?
 }
 #[tauri::command]
-async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,operation_failure::OperationFailure>{
+async fn run_new_agent_conversation(repository_id:String,provider:String,identity_id:String,mode:String,prompt:String,session_id:Option<String>,request_id:Option<String>,automation_run_id:Option<String>,automation_commit:Option<String>,refresh_checkout:Option<bool>,tracking_run_id:Option<String>,model:Option<String>,reasoning_effort:Option<String>,output:tauri::ipc::Channel<serde_json::Value>,state:State<'_,AppState>)->Result<serde_json::Value,operation_failure::OperationFailure>{
     let _project_activity=repository_activity::job(&repository_id)?;
     let _awake=awake::acquire();
     let _checkout_activity=automation_run_id.as_deref().map(automation_worktrees::activate);
@@ -481,6 +482,8 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             cancelled,
             Some(output),
             tracking,
+            model.as_deref(),
+            reasoning_effort.as_deref(),
         )
         .await;
     }
@@ -498,24 +501,35 @@ async fn run_new_agent_conversation(repository_id:String,provider:String,identit
             Some(output),
             tracking,
             model.as_deref(),
+            reasoning_effort.as_deref(),
         )
     })
     .await
     .map_err(|e| e.to_string())?
 }
 #[tauri::command]
-async fn cursor_available_models(account_id: String, account_kind: String, state: State<'_, AppState>) -> Result<Vec<Value>, String> {
+async fn provider_capabilities(provider: String, account_id: String, account_kind: String, state: State<'_, AppState>) -> Result<Value, String> {
     let root = state.data_dir.clone();
     let agents = state.agents.clone();
+    let db = state.db.clone();
+    if provider == "copilot" {
+        let id = account_id.clone();
+        let saved = tauri::async_runtime::spawn_blocking(move || Ok::<_, String>(db.identities()?.iter()
+            .any(|identity| identity.id == id && identity.provider_username.is_some() && identity.azure_organization.is_none())))
+            .await.map_err(|error| error.to_string())??;
+        if !saved { return Err("Select a saved GitHub identity for Copilot.".into()); }
+        return copilot::models(&account_id).await;
+    }
     tauri::async_runtime::spawn_blocking(move || {
-        match account_kind.as_str() {
-            "profile" if agents.profiles(&root)?.iter().any(|profile| profile.id == account_id && profile.provider == "cursor") => {
-                agents::cursor_models(&root, Some(&account_id))
+        match (provider.as_str(), account_kind.as_str()) {
+            ("cursor", "profile") if agents.profiles(&root)?.iter().any(|profile| profile.id == account_id && profile.provider == "cursor") => {
+                provider_catalog::cursor(&root, Some(&account_id))
             }
-            "connected" if external_identities::identities(&root).iter().any(|identity| identity.id == account_id && identity.provider == "cursor" && identity.connected) => {
-                agents::cursor_models(&root, None)
+            ("cursor" | "claude", "connected") if external_identities::identities(&root).iter()
+                .any(|identity| identity.id == account_id && identity.provider == provider && identity.connected) => {
+                if provider == "claude" { provider_catalog::claude(&root) } else { provider_catalog::cursor(&root, None) }
             }
-            _ => Err("Connect the selected Cursor account first.".into()),
+            _ => Err("Connect the selected account first.".into()),
         }
     }).await.map_err(|error| error.to_string())?
 }
@@ -542,6 +556,7 @@ async fn run_cerberus_agent(
     if provider == "copilot" && account_kind == "connected" {
         let result = copilot::new_conversation(
             &root, &account_id, workspace.path(), "analyze", &prompt, None, None, None, None,
+            model.as_deref(), reasoning_effort.as_deref(),
          ).await?;
         return Ok(result["text"].as_str().unwrap_or_default().into());
     }
@@ -567,7 +582,7 @@ async fn run_cerberus_agent(
             ("cursor" | "claude", "connected") => {
                 let result = prompt_delivery::new_cli_conversation(
                     &root, workspace.path(), None, &provider, &account_id, "analyze",
-                    &prompt, None, None, None, None, model.as_deref(),
+                    &prompt, None, None, None, None, model.as_deref(), reasoning_effort.as_deref(),
                 )?;
                 Ok(result["text"].as_str().unwrap_or_default().into())
             }
@@ -1961,7 +1976,7 @@ pub fn run() {
             remove_agent_profile,
             run_agent,
             run_cerberus_agent,
-            cursor_available_models,
+            provider_capabilities,
             agent_resume_status,
             cancel_agent,
             prompt_capability,

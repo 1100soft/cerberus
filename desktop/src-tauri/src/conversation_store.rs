@@ -33,6 +33,15 @@ fn without_activity(mut chat: Value) -> Value {
 }
 
 pub struct ConversationStore(Mutex<Connection>, PathBuf, Mutex<Option<File>>);
+impl Drop for ConversationStore {
+    /// Closing the file is not enough: a child process forked at that moment
+    /// still holds a copy of the handle and would keep the lock.
+    fn drop(&mut self) {
+        if let Some(file) = self.2.get_mut().ok().and_then(Option::take) {
+            let _ = file.unlock();
+        }
+    }
+}
 impl ConversationStore {
     pub fn open(root: &Path) -> Result<Self, String> {
         let connection =

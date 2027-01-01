@@ -4,14 +4,20 @@ import {inTauri} from '../lib/api';
 import {usageCredits,usageWindows,useChatgptCapabilities,type Capabilities} from '../lib/chatgptCapabilities';
 import type {CopilotQuotaResponse} from './CopilotQuota';
 
-export function ChatgptConversationUsage({data}:{data?:Capabilities}) {
+/** Remaining allowance per window, as shown on identity cards. */
+export function IdentityUsageWindows({data}:{data?:Capabilities}) {
+  return <>{usageWindows(data).map((window,index)=><span key={`${window.label}:${index}`}><b>{window.label}</b> {window.remaining}% remaining{window.reset!=='Unknown' && <small> · Resets {window.reset}</small>}</span>)}</>;
+}
+
+export function ChatgptConversationUsage({data,provider}:{data?:Capabilities;provider?:string}) {
+  const name=provider==='claude'?'Claude usage':'Codex usage';
   const windows=usageWindows(data);
   const credits=usageCredits(data);
   const balance=credits?.unlimited?'Unlimited credits':credits?.balance? `Credits ${credits.balance}`:'';
   const summary=[...windows.map(window=>`${window.label.trim()} ${window.remaining}% left`),balance].filter(Boolean);
   if(!summary.length)return null;
   const resets=windows.filter(window=>window.reset!=='Unknown').map(window=>`${window.label.trim()} resets ${window.reset}`);
-  return <small className="conversation-usage" aria-label={`Codex usage · ${summary.join(' · ')}`} title={['Codex usage',...resets].join(' · ')}>{summary.join(' · ')}</small>;
+  return <small className="conversation-usage" aria-label={`${name} · ${summary.join(' · ')}`} title={[name,...resets].join(' · ')}>{summary.join(' · ')}</small>;
 }
 
 export function StoredChatgptConversationUsage({accountId}:{accountId:string}) {

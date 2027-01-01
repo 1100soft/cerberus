@@ -54,7 +54,7 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
       .map(identity => ({ id: identity.id, label: identity.label, provider: 'copilot', kind: 'connected' as const })),
   ];
   const account = accounts.find(item => state.account && accountKey(item) === accountKey(state.account));
-  const { capabilities, model, effort } = useConversationModel(open ? account : undefined);
+  const { capabilities, model, effort } = useConversationModel(open ? account : undefined, account?.kind === 'connected');
   const locked = state.busy || saving || !!state.correction;
   useLayoutEffect(() => {
     const pane = messagePane.current;
@@ -139,8 +139,8 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
             ...accounts.map(item => ({ value: accountKey(item), label: `${providerNames[item.provider]} · ${item.label}` })),
           ]} onChange={selectAccount}/>
         <ConversationPermissions app label="Cerberus permissions" value={mode} onChange={setMode} disabled={locked}/>
-        <ConversationModelControls profile={account} capabilities={capabilities} model={model} effort={effort} disabled={locked}/>
-        <ChatgptConversationUsage data={capabilities.data}/>
+        <ConversationModelControls profile={account} connected={account?.kind === 'connected'} capabilities={capabilities} model={model} effort={effort} disabled={locked}/>
+        <ChatgptConversationUsage provider={account?.provider} data={capabilities.data}/>
         <ConversationSend disabled={locked || !account || !request.trim()}/>
       </>}>
       <ConversationInput aria-label="Message Cerberus" placeholder="Tell Cerberus what to change…" maxLength={8000} value={request}

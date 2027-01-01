@@ -121,13 +121,14 @@ assert.equal(calls.at(-1).args.prompt,'Continue');
 complete.resolve();await new Promise(resolve=>setTimeout(resolve,0));
 
 const claude = {id:'claude-test',provider:'claude',label:'Claude'};
-const continuedByClaude = await sendAgentMessage('architect',claude,'Review the migration','analyze',architect,[],undefined,false,false,undefined,'Architect',undefined,undefined,undefined,undefined,true,true);
+const continuedByClaude = await sendAgentMessage('architect',claude,'Review the migration','analyze',architect,[],undefined,false,false,'opus','Architect','high',undefined,undefined,undefined,true,true);
 assert.equal(continuedByClaude,architect);
 assert.equal(calls.at(-1).command,'external_agent');
 assert.equal(calls.at(-1).args[1],'claude');
 assert.match(calls.at(-1).args[4],/Use an incremental migration/);
 assert.match(calls.at(-1).args[4],/Architect role/);
 assert.equal(calls.at(-1).args[5],undefined);
+assert.deepEqual(calls.at(-1).args.slice(10),['opus','high'],'The chosen model did not reach the provider');
 complete.resolve({sessionId:'claude-architect-session',text:'Review complete.'});
 await new Promise(resolve=>setTimeout(resolve,0));
 const switchedChat=useAgentChats().find(chat=>chat.id===architect);
