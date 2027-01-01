@@ -6,9 +6,11 @@ mod folders;
 mod messages;
 mod polling;
 mod policy;
+mod requests;
 mod settings;
 
 pub use folders::{setup, setup_batch, setup_operation, FolderBatch, FolderNode, FolderOperation};
+pub use requests::{cli_main, execute, Request};
 pub use settings::{config, save};
 use connection::*;
 use effects::*;
@@ -123,24 +125,6 @@ pub struct Mail {
     pub read: bool,
     pub starred: bool,
     pub attachments: Vec<String>,
-}
-#[derive(Default, Deserialize)]
-#[serde(rename_all = "camelCase", default)]
-pub struct Request {
-    #[serde(skip)]
-    scope: String,
-    pub action: String,
-    pub sender: String,
-    pub flag: String,
-    pub expected_state: String,
-    pub folder: String,
-    pub message: Option<MailRef>,
-    pub attachment_index: Option<usize>,
-    pub destination: String,
-    pub text: String,
-    pub operation_id: String,
-    pub subscription: String,
-    pub since: i64,
 }
 fn valid_id(id: &str) -> bool {
     !id.is_empty()
@@ -411,269 +395,6 @@ fn mailbox_status(s: &mut Session, inbox: &str) -> Result<serde_json::Value, Str
     Ok(serde_json::json!({"connected":true,"count":mailbox.exists}))
 }
 
-fn read_only_request(action:&str)->bool {
-    matches!(action,"folderTree"|"folderNames"|"folders"|"folderStatus"|"list"|"read"|"related"|"attachments"|"attachment"|"status"|"test")
-}
-fn overview_request(action:&str)->bool {
-    matches!(action,"folderTree"|"folderNames"|"folders"|"folderStatus"|"status"|"test"|"poll")
-}
-pub fn execute(root: &Path, id: &str, mut request: Request) -> Result<serde_json::Value, String> {
-    if request.action=="verifyRoleEffects" {
-        let policy=policy::Policy::from_run(root,id,&request.subscription)?.ok_or("Active mail role snapshot unavailable")?;
-        return Ok(serde_json::json!({"moved":policy.verify_effects(root,id)?}));
-    }
-    if request.action == "nativeMove" {
-        use sha2::{Digest, Sha256};
-        if !valid_id(&request.subscription) { return Err("Native move requires an automation identifier".into()); }
-        let reference=request.message.as_ref().ok_or("Native move requires an exact message reference")?;
-        let input=serde_json::to_vec(&("native-mail-move-v1",id,&request.subscription,reference)).map_err(|e|e.to_string())?;
-        request.operation_id=format!("{:x}",Sha256::digest(input));
-        request.action="move".into();
-    }
-    execute_scoped(root, id, request, None)
-}
-fn move_message(
-    s: &mut Session,
-    c: &Config,
-    root: &Path,
-    request: &Request,
-    policy: Option<&policy::Policy>,
-) -> Result<serde_json::Value, String> {
-    let r = request.message.as_ref().ok_or("Choose an email")?;
-    folder(&request.destination)?;
-    if request.destination == c.metadata || r.folder == c.metadata {
-        return Err("Automation receipt folder is reserved".into());
-    }
-    if !request.operation_id.is_empty()
-        && [c.notes.as_str(), c.sent.as_str(), c.drafts.as_str()]
-            .iter()
-            .any(|folder| *folder == request.destination || *folder == r.folder)
-    {
-        return Err("Replay-aware moves cannot use protected folders".into());
-    }
-    let mut effect = Effect::open(root, &c, &request, r, &request.destination)?;
-    if let Some(effect) = effect.as_mut() {
-        if let Some(result) = effect.replay(s, &request.destination)? {
-            return Ok(result);
-        }
-    }
-    if let Some(policy) = policy {
-        policy.validate_destination(s,c,&request.destination)?;
-    }
-    message_header(s, r)?;
-    if !request.expected_state.is_empty() {
-        let rows = s
-            .uid_fetch(r.uid.to_string(), "(UID FLAGS)")
-            .map_err(|_| "Cannot check source message state")?;
-        let row = rows
-            .iter()
-            .find(|row| row.uid == Some(r.uid))
-            .ok_or("Source message moved")?;
-        let read = row.flags().contains(&imap::types::Flag::Seen);
-        let starred = row.flags().contains(&imap::types::Flag::Flagged);
-        let matches = match request.expected_state.as_str() {
-            "read" => read,
-            "unread" => !read,
-            "starred" => starred,
-            "unstarred" => !starred,
-            _ => false,
-        };
-        if !matches {
-            return Err("Message state changed before the configured move".into());
-        }
-    }
-    // Replay-aware automation moves require an existing destination.
-    if effect.is_none() {
-        ensure(s, &request.destination)?;
-    } else {
-        select(s, &request.destination, None)?;
-    }
-    let source_mailbox = select_mailbox(s, &r.folder, Some(r.validity))?;
-    if let Some(effect) = effect.as_mut() {
-        effect.begin_move(
-            s,
-            r,
-            source_mailbox
-                .permanent_flags
-                .contains(&imap::types::Flag::MayCreate),
-        )?;
-        let response = s
-            .run_command_and_read_response(format!(
-                "UID MOVE {} {}",
-                r.uid,
-                quote(&wire_folder(&request.destination))?
-            ))
-            .map_err(|_| "Moving failed or its outcome is uncertain; inspect the mailbox")?;
-        effect.complete_move(s, &response, r, &request.destination)
-    } else {
-        s.uid_mv(r.uid.to_string(),wire_folder(&request.destination)).map_err(|_|"Moving failed. The server must support UID MOVE; no copy/delete fallback is used to avoid deleting other messages.")?;
-        Ok(serde_json::json!({"moved":true}))
-    }
-}
-
-fn execute_scoped(root: &Path, id: &str, mut request: Request, policy: Option<&policy::Policy>) -> Result<serde_json::Value, String> {
-    if let Some(policy) = policy { policy.validate(&mut request)?; }
-    let read_only=read_only_request(&request.action);
-    let lock = mailbox_lock(root, id)?;
-    let _guard = if read_only {None}else{Some(lock.lock().map_err(|_| "The mailbox operation queue failed inside Cerberus. Reopen the app and try again.")?)};
-    request.scope = id.into();
-    let snapshot=configuration_lock(root,id)?;
-    let snapshot_guard=snapshot.lock().map_err(|_|"Mailbox settings are busy")?;
-    let mut c = config(root, id)?
-        .filter(|c| c.enabled || matches!(request.action.as_str(), "test" | "folders"))
-        .ok_or("No configured email mailbox. Configure Email for this project.")?;
-    // Testing is allowed before enabling the mailbox, but validates all settings.
-    c.enabled = true;
-    validate(&c)?;
-    let secret = password(id)?;
-    // Release the short credential/config snapshot lock before network I/O.
-    // Read-only operations never enter the long scheduler/mutation queue.
-    drop(snapshot_guard);
-    let lock_path = path(root, id)?.with_extension("lock");
-    let process_lock = fs::OpenOptions::new()
-        .create(true)
-        .truncate(false)
-        .read(true)
-        .write(true)
-        .open(lock_path)
-        .map_err(|_| "Cannot open mailbox operation lock")?;
-    if !read_only {process_lock.lock().map_err(|_| "Cannot lock mailbox operations")?;}
-    let account=c.clone();
-    let overview=overview_request(&request.action);
-    with_session(id,&account,&secret,overview,read_only,|s|{
-        if c.auto_special_folders==Some(true)&&matches!(request.action.as_str(),"draft"|"send") {
-            let nodes=folder_tree(s)?;
-            resolve_special_folders(&mut c,&nodes);
-            validate(&c)?;
-        }
-        let name=if request.folder.is_empty(){"INBOX"}else{request.folder.as_str()};
-        match request.action.as_str() {
-            "test" | "status" => mailbox_status(s, "INBOX"),
-            "folders" => Ok(serde_json::json!(available_folders(s)?)),
-            "folderNames" => Ok(serde_json::json!(folder_tree(s)?)),
-            "folderTree" => Ok(serde_json::json!(folder_overview(s, &c)?)),
-            "folderStatus" => folder_content_status(s,name),
-            "moveAll" => move_folder_emails(s,&c,name,&request.destination,request.message.as_ref().ok_or("Inspect this folder before moving its emails")?),
-            "flag" => update_flag(s,request.message.as_ref().ok_or("Choose an email")?,&request.flag),
-            "syncFolderSubscriptions" => sync_folder_subscriptions(s),
-            "create" => {
-                folder(&request.destination)?;
-                ensure(s, &request.destination)?;
-                subscribe_folder(s, &request.destination)?;
-                Ok(serde_json::json!({"created":true}))
-            }
-            "list" => Ok(serde_json::to_value(list(s,name,request.message.as_ref().map(|r| r.uid))?).unwrap()),
-            "read" => {
-                let r=request.message.as_ref().ok_or("Choose an email")?;
-                let mail=if policy.is_some() { read_agent_text(s,r)? } else { read(s,r)? };
-                Ok(serde_json::to_value(mail).unwrap())
-            }
-            "related" => {
-                if policy.is_none() { return Err("Related lookup is reserved for a scoped email role".into()); }
-                let r=request.message.as_ref().ok_or("Choose the triggering email")?;
-                Ok(serde_json::to_value(related_messages(s,&c,r)?).unwrap())
-            }
-            "attachments" => list_attachments(s, request.message.as_ref().ok_or("Choose an email")?),
-            "attachment" => download_attachment(s, request.message.as_ref().ok_or("Choose an email")?,
-                request.attachment_index.ok_or("Choose a zero-based attachment index")?, &attachment_directory()?),
-
-            "move" => move_message(s,&c,root,&request,policy),
-            "screenedRoute" => {
-                let policy=policy::Policy::from_run(root,id,&request.subscription)?.ok_or("Active screened routing snapshot unavailable")?;
-                policy.screened_route(root,id,s,&c)
-            }
-            "draft" | "send" => {
-                let r = request.message.as_ref().ok_or("Choose an email")?;
-                let mut effect = if request.action == "draft" { Effect::open(root, &c, &request, r, &c.drafts)? } else { None };
-                if let Some(effect) = effect.as_mut() {
-                    if let Some(result) = effect.replay(s, &c.drafts)? { return Ok(result); }
-                }
-                reply_with_effect(s,&c,&secret,&request,r,effect.as_mut())
-            }
-            "note" => {
-                let r = request.message.as_ref().ok_or("Choose an email")?;
-                let mut effect = Effect::open(root, &c, &request, r, &c.notes)?;
-                if let Some(effect) = effect.as_mut() {
-                    if let Some(result) = effect.replay(s, &c.notes)? { return Ok(result); }
-                }
-                let source = message_header(s, r)?;
-                let note = email(&c,&c.address,&format!("Internal note: {}", source.subject),&request.text,Some(r),effect.as_ref().map(Effect::message_id))?;
-                ensure(s, &c.notes)?;
-                if let Some(effect) = effect.as_ref() { effect.begin()?; }
-                s.append_with_flags(wire_folder(&c.notes),note.formatted(),&[imap::types::Flag::Seen]).map_err(|_| "Could not append internal note")?;
-                let result = serde_json::json!({"saved":"note","sent":false});
-                if let Some(effect) = effect.as_mut() { effect.finish(result) } else { Ok(result) }
-            }
-            "poll" => poll(s, &c, &request, name),
-            "handled" => {
-                let r = request.message.as_ref().ok_or("Choose an email")?;
-                let key = subscription_key(&request, &r.folder);
-                let ids = receipt_ids(s, &c, &key)?;
-                Ok(serde_json::json!(ids.contains(&URL_SAFE_NO_PAD.encode(identity(r))) ||
-                    ids.contains(&URL_SAFE_NO_PAD.encode(legacy_identity(r)))))
-            }
-            "ack" => {
-                let r = request.message.as_ref().ok_or("Choose an email")?;
-                acknowledge(s, &c, &request, r)?;
-                Ok(serde_json::json!({"acknowledged":true}))
-            }
-            _ => Err("Unknown email operation. Use folders, folderTree, create, list, read, attachments, attachment, flag, move, draft, send or note.".into()),
-        }
-    })
-}
-/// Read tools consume JSON from stdin. Downloads are written only to the
-/// run’s temporary attachment directory. Providers may retain tool transcripts.
-pub fn cli_main() -> Option<i32> {
-    if !matches!(
-        std::env::args().nth(1).as_deref(),
-        Some("--cerberus-email" | "--cerberus-feedback")
-    ) {
-        return None;
-    }
-    use std::io::Read;
-    let result: Result<serde_json::Value, String> = (|| {
-        let root = std::env::var_os("CERBERUS_EMAIL_DATA_DIR")
-            .or_else(|| std::env::var_os("CERBERUS_FEEDBACK_ROOT"))
-            .ok_or("Email tools are available only in a configured Cerberus run")?;
-        let id = std::env::var("CERBERUS_EMAIL_PROJECT")
-            .or_else(|_| std::env::var("CERBERUS_FEEDBACK_REPOSITORY"))
-            .map_err(|_| "Missing email project scope")?;
-        let mut input = String::new();
-        std::io::stdin()
-            .take(1_100_000)
-            .read_to_string(&mut input)
-            .map_err(|e| e.to_string())?;
-        let request: Request = serde_json::from_str(&input).map_err(|e| e.to_string())?;
-        if ["CERBERUS_EMAIL_READ_ONLY", "CERBERUS_FEEDBACK_READ_ONLY"]
-            .iter()
-            .any(|name| std::env::var(name).as_deref() == Ok("true"))
-            && !matches!(
-                request.action.as_str(),
-                "folders" | "folderNames" | "folderTree" | "folderStatus" | "list" | "read" | "related" | "attachments" | "attachment"
-            )
-        {
-            return Err("Analyze mode permits only reading email; use an edit automation for mailbox changes.".into());
-        }
-        if matches!(request.action.as_str(), "ack" | "handled" | "poll" | "nativeMove" | "screenedRoute" | "verifyRoleEffects" | "test" | "status") {
-            return Err("This operation is reserved for the automation scheduler".into());
-        }
-        let message=request.message.clone();
-        let policy=policy::current(Path::new(&root), &id)?;
-        let result=execute_scoped(Path::new(&root), &id, request, policy.as_ref())?;
-        if let Some(message)=message { crate::item_activity::record(Path::new(&root),&id,Some(message),None); }
-        Ok(result)
-    })();
-    match result {
-        Ok(value) => {
-            println!("{value}");
-            Some(0)
-        }
-        Err(error) => {
-            eprintln!("{error}");
-            Some(1)
-        }
-    }
-}
 pub fn validate_mail_handoff(root:&Path, repository:&Path, project:&str, name:&str, run:&str) -> Result<(),String> {
     policy::validate_handoff(root,repository,project,name,run)
 }
@@ -1507,9 +1228,23 @@ mod wire_tests {
         let specialist=entry("expense","expense-run","expense",Some(destination.clone()),serde_json::json!({"job":{}}));
         crate::automation_logs::write(root.path(),&specialist).unwrap();
         let specialist=policy::Policy::from_run(root.path(),"project","expense-run").unwrap().unwrap();
-        let mut read=Request{action:"read".into(),message:Some(source),..Default::default()};
-        assert!(specialist.validate(&mut read).is_err());
-        read.message=Some(destination);assert!(specialist.validate(&mut read).is_ok());
+        let denied_read = Request {
+            action: "read".into(),
+            message: Some(source),
+            ..Default::default()
+        };
+        assert_eq!(
+            requests::execute_scoped(root.path(), "project", denied_read, Some(&specialist))
+                .unwrap_err(),
+            "This mail role can act only on its exact triggering message"
+        );
+        assert!(!path(root.path(), "project").unwrap().with_extension("lock").exists());
+        let mut read = Request {
+            action: "read".into(),
+            message: Some(destination),
+            ..Default::default()
+        };
+        assert!(specialist.validate(&mut read).is_ok());
         let binding=policy::binding(root.path(),"project","expense-run").unwrap().unwrap();
         assert!(policy::resolve_scope(root.path(),"other-project",Some("expense-run"),Some(&binding)).is_err());
         assert!(policy::resolve_scope(root.path(),"project",Some("another-run"),Some(&binding)).is_err());
@@ -1540,12 +1275,12 @@ mod wire_tests {
             let first=scope.spawn(||{
                 let _guard=lock.lock().unwrap();
                 let request=Request{scope:"project".into(),action:"move".into(),operation_id:"same-operation".into(),destination:"Processed".into(),message:Some(reference()),..Default::default()};
-                move_message(&mut session.lock().unwrap(),&c,root.path(),&request,None).unwrap()
+                effects::move_message(&mut session.lock().unwrap(),&c,root.path(),&request,None).unwrap()
             });
             let second=scope.spawn(||{
                 let _guard=lock.lock().unwrap();
                 let request=Request{scope:"project".into(),action:"move".into(),operation_id:"same-operation".into(),destination:"Processed".into(),message:Some(reference()),..Default::default()};
-                move_message(&mut session.lock().unwrap(),&c,root.path(),&request,None).unwrap()
+                effects::move_message(&mut session.lock().unwrap(),&c,root.path(),&request,None).unwrap()
             });
             assert_eq!(first.join().unwrap(),second.join().unwrap());
         });
@@ -2046,8 +1781,8 @@ mod wire_tests {
     }
     #[test]
     fn interactive_reads_do_not_share_the_mutation_queue() {
-        for action in ["list","read","folderNames","folderTree","folderStatus","status"] {assert!(read_only_request(action));}
-        for action in ["poll","ack","send","move","flag","note","draft"] {assert!(!read_only_request(action));}
+        for action in ["list","read","folderNames","folderTree","folderStatus","status"] {assert!(requests::read_only_request(action));}
+        for action in ["poll","ack","send","move","flag","note","draft"] {assert!(!requests::read_only_request(action));}
         let root=tempfile::tempdir().unwrap();
         let writes=mailbox_lock(root.path(),"project").unwrap();
         let _busy=writes.lock().unwrap();

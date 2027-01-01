@@ -3,6 +3,8 @@ mod workflow_config;
 mod repository_activity;
 mod item_activity;
 mod issue_feedback;
+#[path = "commands/issue_feedback.rs"]
+mod issue_feedback_commands;
 pub use issue_feedback::cli_main as issue_feedback_cli_main;
 mod feedback;
 mod feedback_commands;
@@ -1988,10 +1990,10 @@ pub fn run() {
             repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base, architecture_checkout_head, stage_architecture_approval,
             feedback_commands::sync_email_senders,
             project_item_activity,
-            feedback_commands::issue_feedback_settings,
-            feedback_commands::save_issue_feedback_settings,
-            feedback_commands::issue_feedback_scope,
-            feedback_commands::issue_feedback_request,
+            issue_feedback_commands::issue_feedback_settings,
+            issue_feedback_commands::save_issue_feedback_settings,
+            issue_feedback_commands::issue_feedback_scope,
+            issue_feedback_commands::issue_feedback_request,
             feedback_commands::feedback_config,
             feedback_commands::save_feedback_config,
             feedback_commands::feedback_setup,

@@ -484,7 +484,7 @@ fn architecture_child_must_be_a_reviewed_direct_child() {
     )
     .unwrap();
     handoffs::publish(&fixture.repo, "publish", "child-review").unwrap();
-    handoffs::claim_selected(&fixture.repo, "publish", "child-review", &[]).unwrap();
+    let claim = handoffs::claim_selected(&fixture.repo, "publish", "child-review", &[]).unwrap();
     let mut checkpoint = automation_logs::read(
         &fixture.data,
         "architecture-review",
@@ -509,7 +509,7 @@ fn architecture_child_must_be_a_reviewed_direct_child() {
     assert_eq!(fixture.tip(), fixture.base);
     checkpoint.status = "completed".into();
     automation_logs::write(&fixture.data, &checkpoint).unwrap();
-    assert_eq!(
+    let deliver_child = || {
         deliver(
             &fixture.git,
             &fixture.repo,
@@ -518,14 +518,54 @@ fn architecture_child_must_be_a_reviewed_direct_child() {
             "publish",
             "child-review",
             "delivery",
-            &["delivery-fallback".into()],
+            &["delivery-fallback".into(), "release-ready".into()],
             false,
-            None
+            None,
         )
-        .unwrap()
-        .verified_tip,
-        Some(child.clone())
-    );
+    };
+    let refs = |repo: &Path| fixture.git.text(repo, &["show-ref"]).unwrap();
+    let source_refs = refs(&fixture.repo);
+    let remote_refs = refs(&fixture.remote);
+    for (key, value, expected) in [
+        (
+            "remoteUrl",
+            Some(serde_json::json!("changed-remote")),
+            "Staged delivery changed the original approval.",
+        ),
+        (
+            "architectureReviewRun",
+            None,
+            "Architecture child lacks its exact completed review.",
+        ),
+        (
+            "architecturePaths",
+            Some(serde_json::json!(["OTHER.md"])),
+            "Architecture child differs from the reviewed direct-child evidence.",
+        ),
+        (
+            "architecturePaths",
+            None,
+            "Architecture child differs from the reviewed direct-child evidence.",
+        ),
+    ] {
+        let mut changed = forwarded.clone();
+        let object = changed.as_object_mut().unwrap();
+        if let Some(value) = value {
+            object.insert(key.into(), value);
+        } else {
+            object.remove(key);
+        }
+        fs::write(&claim.path, changed.to_string()).unwrap();
+        assert_eq!(deliver_child().err().unwrap(), expected, "{key}");
+        assert_eq!(refs(&fixture.repo), source_refs);
+        assert_eq!(refs(&fixture.remote), remote_refs);
+        assert!(!fixture.data.join("delivery-receipts").exists());
+        for name in ["delivery-fallback", "release-ready"] {
+            assert!(!handoffs::delivery_emitted(&fixture.repo, name, "child-review").unwrap());
+        }
+    }
+    fs::write(&claim.path, forwarded.to_string()).unwrap();
+    assert_eq!(deliver_child().unwrap().verified_tip, Some(child.clone()));
     assert_eq!(fixture.tip(), child);
     assert_eq!(
         fixture

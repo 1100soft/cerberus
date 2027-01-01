@@ -1,11 +1,12 @@
+import { api } from './api';
 import type { Repository, Identity } from '../types';
 import type { AgentProfile } from './agentChats';
 import type { SavedPrompt, AutomationRetry } from './automationTypes';
 import type { AutomaticInput } from './architectQueue';
 import { AutomationOperationError, decodeOperationFailure } from './automationRecovery';
 import type { Provider } from './conversationCache';
-import { assignedChatgpt, repositoryAccountKey, type AccountSettings } from './chatgptAccounts';
-import { assignedExternalIdentity, type ExternalIdentity, type Settings } from './externalIdentities';
+import { assignedChatgpt, currentChatgptAccounts, repositoryAccountKey, type AccountSettings } from './chatgptAccounts';
+import { assignedExternalIdentity, currentExternalIdentities, type ExternalIdentity, type Settings } from './externalIdentities';
 
 export type AutomationAccount={profile:AgentProfile;route:'profile'|'identity'};
 export function automationAccount(repository:Repository|undefined,provider:Provider,profiles:AgentProfile[],chatgptSettings:AccountSettings,external:{identities:ExternalIdentity[];settings:Settings},identities:Identity[]):AutomationAccount|undefined{
@@ -56,6 +57,26 @@ export function resolveAutomationRunAccount(
   if (assigned) return assigned;
   if (job.profile?.provider === job.provider && job.route) return {profile: job.profile, route: job.route};
   return undefined;
+}
+
+export async function architectQueueAccount(job:SavedPrompt,repositoryId:string):Promise<AutomaticInput['account']>{
+  try{
+    const [repositories,identities]=await Promise.all([api.repositories(),api.identities()]);
+    const chatgpt=currentChatgptAccounts();
+    const repository=repositories.find(repo=>repo.id===repositoryId);
+    const external=currentExternalIdentities();
+    const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,external,identities);
+    if(account)return {id:account.profile.id,label:account.profile.label,provider:account.profile.provider,route:account.route};
+    const assigned=job.accountsByRepository?.[repositoryId]||(job.profile&&job.route?{profile:job.profile,route:job.route}:undefined);
+    if(assigned?.profile.provider===job.provider)return {id:assigned.profile.id,label:assigned.profile.label,provider:assigned.profile.provider,route:assigned.route};
+    // Disconnected assignments still carry identity. Do not silently substitute
+    // another account when the queued turn reaches the front of the queue.
+    const key=repository?repositoryAccountKey(repository):undefined;
+    const id=job.provider==='codex'?(key?assignedChatgpt(chatgpt.settings,key):chatgpt.settings.defaultAccount):
+      job.provider==='copilot'?(repository?.identity?.providerUsername?repository.identity.id:external.settings.defaultAccounts.copilot):
+      key?assignedExternalIdentity(external.settings,job.provider,key):external.settings.defaultAccounts[job.provider];
+    return id?{id,provider:job.provider,route:job.provider==='codex'?'profile':'identity'}:undefined;
+  }catch(error){console.warn('Architect account preflight:',error);return undefined;}
 }
 
 // Capture the queue's original assignment in the retry definition before dispatch.

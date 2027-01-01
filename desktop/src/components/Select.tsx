@@ -1,6 +1,7 @@
 import { Fragment, useEffect, useId, useLayoutEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { Check, ChevronDown } from "lucide-react";
+import { observeDocumentStyle } from "./ZoomTooltips";
 
 type Option = { value: string; label: string; count?: number; group?: string };
 type Props = {
@@ -58,12 +59,11 @@ export function Select({ value, options, onChange, label, disabled, className = 
     if (!open) return;
     const outside = (event: MouseEvent) => { if (!trigger.current?.contains(event.target as Node) && !list.current?.contains(event.target as Node)) close(); };
     const moved = (event: Event) => { if (!list.current?.contains(event.target as Node)) close(); };
-    const observer = new MutationObserver(() => close(true));
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ["style"] });
+    const stopObservingZoom = observeDocumentStyle(() => close(true));
     document.addEventListener("mousedown", outside);
     window.addEventListener("resize", moved);
     document.addEventListener("scroll", moved, true);
-    return () => { observer.disconnect(); document.removeEventListener("mousedown", outside); window.removeEventListener("resize", moved); document.removeEventListener("scroll", moved, true); };
+    return () => { stopObservingZoom(); document.removeEventListener("mousedown", outside); window.removeEventListener("resize", moved); document.removeEventListener("scroll", moved, true); };
   }, [open]);
   useEffect(() => {
     const menu = list.current;

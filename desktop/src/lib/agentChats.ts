@@ -24,6 +24,64 @@ export function architectSessionTransition(from: Pick<AgentChat,'profile'|'mode'
     from.profile.provider!=='codex'&&from.mode!==to.mode||from.model!==to.model||
     from.automationContext?.runId!==to.automationContext?.runId;
 }
+
+type AutomationSessionInput = {
+  repositoryId:string;
+  profile:AgentProfile;
+  externalIdentity:boolean;
+  mode:string;
+  model?:string;
+  workflowProvider:string;
+  prompt:string;
+  sessionGroup:string;
+  reuseSession?:boolean;
+  architectOrigin?:AutomationAgentContext['architectOrigin'];
+  runId:string;
+  eventSha?:string;
+  context?:AutomationAgentContext;
+  retry?:{interrupted?:boolean};
+  retryChatId?:string;
+};
+
+// Look up the session after the runner resolves the account. Keep the saved
+// checkout for a compatible retry and leave any live HEAD read to the runner.
+export function prepareAutomationSession(input:AutomationSessionInput) {
+  const {repositoryId,profile,externalIdentity,mode,model,workflowProvider,prompt,
+    sessionGroup,reuseSession,architectOrigin,runId,eventSha,retry,retryChatId}=input;
+  let context=input.context;
+  const retryConversation=retryChatId?getAgentChat(retryChatId):undefined;
+  const compatibleRetry=retryConversation?.profile.provider===profile.provider&&retryConversation.profile.id===profile.id;
+  if(retryConversation&&!compatibleRetry){
+    if(retry?.interrupted&&retryConversation.profile.provider===workflowProvider){
+      throw new AutomationOperationError('authentication','Reconnect the original account to resume this conversation.',false);
+    }
+    context=context&&{runId,commit:eventSha||context.commit};
+  }
+  let previous=compatibleRetry?retryConversation:reuseSession
+    ?chats.find(chat=>chat.repositoryId===repositoryId&&chat.profile.id===profile.id&&chat.profile.provider===profile.provider&&
+      !!chat.externalAutomation===externalIdentity&&chat.automationContext?.automationId===sessionGroup&&chat.session)
+    :undefined;
+  if(architectOrigin&&previous&&!compatibleRetry&&architectSessionTransition(previous,{
+    profile,mode,model,automationContext:previous.automationContext,
+  }))previous=undefined;
+
+  const needsCheckoutHead=reuseSession?!context?.commit:!!architectOrigin&&!context;
+  if(reuseSession){
+    context={runId:previous?.automationContext?.runId||runId,commit:context?.commit,
+      automationId:sessionGroup,refreshCheckout:!!previous&&!retry};
+  }
+  if(architectOrigin)context={...(context||{runId}),architectOrigin};
+
+  const continuing=!!(reuseSession&&previous?.session&&previous.messages.some((message,index)=>
+    message.role==='user'&&message.text.endsWith(prompt)&&previous.messages[index+1]?.role==='assistant'&&previous.messages[index+1]?.text));
+  return {
+    previous,context,needsCheckoutHead,continuing,
+    resuming:!!(retry?.interrupted&&compatibleRetry&&previous?.session),
+    startNew:!previous||(!previous.session&&!previous.retryable),
+    retryTurn:!!retry&&!!previous?.retryable,
+  };
+}
+
 const architectAutomation = new Set<string>();
 export function architectProjectBusy(repositoryId:string) {
   return architectAutomation.has(repositoryId)||chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&

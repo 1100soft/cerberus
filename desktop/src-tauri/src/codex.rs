@@ -55,33 +55,22 @@ pub struct CodexService {
     pinned_executable: Option<PathBuf>,
 }
 
-pub(crate) struct Client {
+// Owns the subprocess and its JSON line I/O for one app-server connection.
+struct AppServerTransport {
     child: Child,
     input: ChildStdin,
     output: mpsc::Receiver<Value>,
-    sequence: u64,
-    events: std::collections::VecDeque<Value>,
-    capture_events: bool,
-    logins: std::collections::HashMap<String,Result<(),String>>,
 }
 
-impl Drop for Client {
+impl Drop for AppServerTransport {
     fn drop(&mut self) {
         crate::setup_terminal::stop_process_tree(&mut self.child);
         let _ = self.child.wait();
     }
 }
 
-impl Client {
-    fn start(executable: &std::ffi::OsStr, home: Option<&Path>) -> Result<Self, String> {
-        let mut command = Command::new(executable);
-        command.arg("app-server");
-        if let Some(home) = home { command.env("CODEX_HOME",home).env_remove("CODEX_API_KEY").env_remove("OPENAI_API_KEY").env_remove("CODEX_ACCESS_TOKEN").env_remove("CODEX_INTERNAL_ORIGINATOR_OVERRIDE").args(["-c","forced_login_method=\"chatgpt\"","-c","cli_auth_credentials_store=\"keyring\"","-c","model_provider=\"openai\""]); }
-
-        Self::start_command(command)
-    }
-
-    pub(crate) fn start_command(mut command: Command) -> Result<Self, String> {
+impl AppServerTransport {
+    fn spawn(mut command: Command) -> Result<Self, String> {
         let mut child = command.stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::null())
             .spawn().map_err(|e| format!("Could not start Codex: {e}. Install the Codex CLI and put it on PATH, or set GITCERBERUS_CODEX_PATH to its executable."))?;
         let input = child.stdin.take().ok_or("Codex stdin unavailable")?;
@@ -97,40 +86,67 @@ impl Client {
                 }
             }
         });
-        let mut client = Self {
-            child,
-            input,
-            output,
-            sequence: 0, events:Default::default(), capture_events:false, logins:Default::default(),
-        };
-        client.request("initialize", json!({"clientInfo": {"name":"gitcerberus", "title":"GitCerberus", "version":"0.1.0"}, "capabilities":{"experimentalApi":true}}))?;
-        client.send(json!({"method":"initialized", "params":{}}))?;
-        Ok(client)
+        Ok(Self { child, input, output })
     }
 
-    pub(crate) fn capture_events(&mut self){self.capture_events=true;}
-    pub(crate) fn next_event(&mut self) -> Result<Option<Value>,String> {
-        if let Some(event)=self.events.pop_front(){return Ok(Some(event));}
-        match self.output.recv_timeout(Duration::from_millis(100)) {
-            Ok(event)=>Ok(Some(event)),Err(mpsc::RecvTimeoutError::Timeout)=>Ok(None),Err(_)=>Err("Codex disconnected before completing the turn".into())
-        }
-    }
-    pub(crate) fn interrupt(&mut self,thread:&str,turn:&str) {self.sequence+=1;let _=self.send(json!({"id":self.sequence,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}));}
-    pub(crate) fn reject_request(&mut self,id:Value)->Result<(),String>{self.send(json!({"id":id,"error":{"code":-32601,"message":"Interactive approvals are unavailable; no action approved"}}))}
     fn send(&mut self, value: Value) -> Result<(), String> {
         writeln!(self.input, "{value}")
             .and_then(|_| self.input.flush())
             .map_err(|e| e.to_string())
     }
 
+    fn receive(&self) -> Result<Value, mpsc::RecvTimeoutError> {
+        self.output.recv_timeout(Duration::from_millis(100))
+    }
+}
+
+pub(crate) struct Client {
+    transport: AppServerTransport,
+    sequence: u64,
+    events: std::collections::VecDeque<Value>,
+    capture_events: bool,
+    logins: std::collections::HashMap<String,Result<(),String>>,
+}
+
+impl Client {
+    fn start(executable: &std::ffi::OsStr, home: Option<&Path>) -> Result<Self, String> {
+        let mut command = Command::new(executable);
+        command.arg("app-server");
+        if let Some(home) = home { command.env("CODEX_HOME",home).env_remove("CODEX_API_KEY").env_remove("OPENAI_API_KEY").env_remove("CODEX_ACCESS_TOKEN").env_remove("CODEX_INTERNAL_ORIGINATOR_OVERRIDE").args(["-c","forced_login_method=\"chatgpt\"","-c","cli_auth_credentials_store=\"keyring\"","-c","model_provider=\"openai\""]); }
+
+        Self::start_command(command)
+    }
+
+    pub(crate) fn start_command(command: Command) -> Result<Self, String> {
+        let mut client = Self {
+            transport: AppServerTransport::spawn(command)?,
+            sequence: 0,
+            events: Default::default(),
+            capture_events: false,
+            logins: Default::default(),
+        };
+        client.request("initialize", json!({"clientInfo": {"name":"gitcerberus", "title":"GitCerberus", "version":"0.1.0"}, "capabilities":{"experimentalApi":true}}))?;
+        client.transport.send(json!({"method":"initialized", "params":{}}))?;
+        Ok(client)
+    }
+
+    pub(crate) fn capture_events(&mut self){self.capture_events=true;}
+    pub(crate) fn next_event(&mut self) -> Result<Option<Value>,String> {
+        if let Some(event)=self.events.pop_front(){return Ok(Some(event));}
+        match self.transport.receive() {
+            Ok(event)=>Ok(Some(event)),Err(mpsc::RecvTimeoutError::Timeout)=>Ok(None),Err(_)=>Err("Codex disconnected before completing the turn".into())
+        }
+    }
+    pub(crate) fn interrupt(&mut self,thread:&str,turn:&str) {self.sequence+=1;let _=self.transport.send(json!({"id":self.sequence,"method":"turn/interrupt","params":{"threadId":thread,"turnId":turn}}));}
+    pub(crate) fn reject_request(&mut self,id:Value)->Result<(),String>{self.transport.send(json!({"id":id,"error":{"code":-32601,"message":"Interactive approvals are unavailable; no action approved"}}))}
     pub(crate) fn request(&mut self, method: &str, params: Value) -> Result<Value, String> {
         self.sequence += 1;
         let id = self.sequence;
-        self.send(json!({"id":id, "method":method, "params":params}))?;
+        self.transport.send(json!({"id":id, "method":method, "params":params}))?;
         let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(30));
         loop {
             if deadline.expired(){return Err("Codex did not respond. Check the installed CLI and retry.".into());}
-            let value=match self.output.recv_timeout(Duration::from_millis(100)){
+            let value=match self.transport.receive(){
                 Ok(value)=>value,
                 Err(mpsc::RecvTimeoutError::Timeout)=>{if deadline.expired(){return Err("Codex did not respond. Check the installed CLI and retry.".into());}continue;},
                 Err(_)=>return Err("Codex disconnected before completing the request.".into())
@@ -140,7 +156,7 @@ impl Client {
             }
             // This viewer never approves agent actions or supplies credentials to tools.
             if value.get("method").is_some() && value.get("id").is_some() {
-                self.send(json!({"id":value["id"], "error":{"code":-32601,"message":"Read-only history client"}}))?;
+                self.transport.send(json!({"id":value["id"], "error":{"code":-32601,"message":"Read-only history client"}}))?;
                 continue;
             }
             if value["id"].as_u64() != Some(id) {

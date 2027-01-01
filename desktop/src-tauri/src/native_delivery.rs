@@ -4,6 +4,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io::Write, path::Path};
 
+mod reconciliation;
+mod staged_approval;
+
 #[derive(Serialize, Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 struct DeliveryInput {
@@ -320,67 +323,17 @@ fn execute(
             &format!("branch.{source}.cerberus-release-run"),
         )?
         .is_some();
-    // Verify staged architecture approval against the retained original and
-    // the scheduler's completed child-review record before using a child SHA.
     if review_run != id && !legacy_release {
-        let staged =
-            handoffs::retained_delivery_payload(repo, "architecture-reviewed", review_run)?;
-        let mut original = staged
-            .pointer("/delivery/approval")
-            .cloned()
-            .ok_or("Missing original staged approval.")?;
-        let mut forwarded = approval.clone();
-        for key in ["deliverySha", "architectureReviewRun", "architecturePaths"] {
-            forwarded
-                .as_object_mut()
-                .ok_or("Invalid delivery payload.")?
-                .remove(key);
-        }
-        if original.get("reviewRun").is_none() {
-            original["reviewRun"] = serde_json::json!(review_run);
-        }
-        if original != forwarded
-            || staged.pointer("/delivery/route").and_then(Value::as_str) != Some(route)
-        {
-            return Err("Staged delivery changed the original approval.".into());
-        }
-        let child_log = logs
-            .iter()
-            .find(|log| {
-                log.run_id == id
-                    && log.status == "completed"
-                    && log.kind == "agent"
-                    && log.context.architecture_staged == Some(true)
-                    && log
-                        .emitted_handoffs
-                        .as_ref()
-                        .is_some_and(|names| names.iter().any(|n| n == route))
-            })
-            .ok_or("Missing completed staged architecture run.")?;
-        if delivery_sha != reviewed {
-            if approval["architectureReviewRun"] != id
-                || child_log.context.commit_sha.as_deref() != Some(delivery_sha)
-            {
-                return Err("Architecture child lacks its exact completed review.".into());
-            }
-            let change = serde_json::to_value(crate::architecture_commit::inspect(
-                repo,
-                delivery_sha,
-                false,
-            )?)
-            .map_err(|e| e.to_string())?;
-            if change["parentSha"] != reviewed
-                || change["diagnostics"] != ""
-                || change["paths"] != approval["architecturePaths"]
-                || !change["paths"]
-                    .as_array()
-                    .is_some_and(|paths| !paths.is_empty())
-            {
-                return Err(
-                    "Architecture child differs from the reviewed direct-child evidence.".into(),
-                );
-            }
-        }
+        staged_approval::verify(
+            repo,
+            &approval,
+            &logs,
+            route,
+            review_run,
+            id,
+            reviewed,
+            delivery_sha,
+        )?;
     } else if delivery_sha != reviewed || approval.get("architectureReviewRun").is_some() {
         return Err("Architecture child lacks staged approval provenance.".into());
     }
@@ -745,9 +698,7 @@ fn execute(
                             "Source branch moved since approval; fresh review required.".into()
                         );
                     }
-                    result.disposition = "merging".into();
-                    write_receipt(journal, &result)?;
-                    return reconcile_merge(
+                    return reconciliation::prepare(
                         service,
                         repo,
                         data,
@@ -758,6 +709,7 @@ fn execute(
                         reference,
                         reviewed,
                         target,
+                        journal,
                         result,
                     );
                 }
@@ -1046,121 +998,6 @@ fn ci_destination(
         return Err("Invalid observed CI target.".into());
     }
     Ok(Some((target, remote, reference, url.into(), observed)))
-}
-
-/// Keep the candidate in the existing app-owned checkout. The normal commit
-/// intake observes the correction branch and sends its newly created SHA to Review.
-fn reconcile_merge(
-    service: &GitService,
-    repo: &Path,
-    data: &Path,
-    project: &str,
-    approval_id: &str,
-    source: &str,
-    remote: &str,
-    reference: &str,
-    reviewed: &str,
-    target: &str,
-    mut result: DeliveryResult,
-) -> Result<DeliveryResult, String> {
-    let checkout_id = format!("delivery-{approval_id}");
-    let branch = format!("correction/{checkout_id}");
-    let checkout =
-        crate::automation_worktrees::prepare(data, repo, project, &checkout_id, Some(reviewed))?;
-    let _activity = crate::automation_worktrees::activate(&checkout_id);
-    let current_branch = git(service, &checkout, &["rev-parse", "--abbrev-ref", "HEAD"])?;
-    if current_branch == format!("private/automation-{checkout_id}") {
-        if !git(
-            service,
-            &checkout,
-            &["status", "--porcelain", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            return Err("Delivery checkout contains existing changes.".into());
-        }
-        git(service, &checkout, &["switch", "-c", &branch])?;
-        for (key, value) in [
-            (
-                "target",
-                reference
-                    .strip_prefix("refs/heads/")
-                    .ok_or("Invalid merge destination.")?,
-            ),
-            ("remote", remote),
-            ("revision-run", approval_id),
-            ("revision-source", source),
-            ("revision-checkpoint", reviewed),
-        ] {
-            git(
-                service,
-                &checkout,
-                &["config", &format!("branch.{branch}.cerberus-{key}"), value],
-            )?;
-        }
-    } else if current_branch != branch {
-        return Err("Delivery checkout changed branches.".into());
-    }
-    let head = git(service, &checkout, &["rev-parse", "HEAD"])?;
-    if head == reviewed {
-        if !git(
-            service,
-            &checkout,
-            &["status", "--porcelain", "--untracked-files=all"],
-        )?
-        .is_empty()
-        {
-            result.disposition = "fallback".into();
-            result.explanation = "The existing reconciliation checkout contains unresolved changes; inspect it in place.".into();
-            result.candidate = Some(
-                serde_json::json!({"branch":branch,"checkout":checkout,"base":reviewed,"target":target}),
-            );
-            return Ok(result);
-        }
-        if let Err(error) = git(
-            service,
-            &checkout,
-            &["merge", "--no-ff", "--no-edit", target],
-        ) {
-            result.disposition = "fallback".into();
-            result.explanation = format!("Native reconciliation requires agent judgment: {error}");
-            result.candidate = Some(
-                serde_json::json!({"branch":branch,"checkout":checkout,"base":reviewed,"target":target}),
-            );
-            return Ok(result);
-        }
-    }
-    let candidate = git(service, &checkout, &["rev-parse", "HEAD"])?;
-    let parents = git(
-        service,
-        &checkout,
-        &["rev-list", "--parents", "-n", "1", &candidate],
-    )?;
-    if parents != format!("{candidate} {reviewed} {target}") {
-        return Err(
-            "Reconciliation commit does not preserve the exact approved and target parents.".into(),
-        );
-    }
-    git(
-        service,
-        &checkout,
-        &["diff", "--check", reviewed, &candidate],
-    )?;
-    if !git(
-        service,
-        &checkout,
-        &["status", "--porcelain", "--untracked-files=all"],
-    )?
-    .is_empty()
-    {
-        return Err("Reconciliation checkout has uncommitted changes.".into());
-    }
-    result.disposition = "awaitingReview".into();
-    result.candidate = Some(
-        serde_json::json!({"branch":branch,"sha":candidate,"checkout":checkout,"base":reviewed,"target":target}),
-    );
-    result.explanation = "Reconciliation candidate retained for ordinary commit Review.".into();
-    Ok(result)
 }
 
 fn verify_release(

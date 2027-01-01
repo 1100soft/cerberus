@@ -38,6 +38,29 @@ hosted runner labels; runner availability/billing follows organization settings.
 The existing Rust source is not rustfmt-clean, so CI does not enforce a new
 repository-wide formatting policy. There is no configured ESLint suite.
 
+## Tooling entry points
+
+- The stable release workflow validates the tag, main ancestry, and app version.
+  After CI and packaging, asset preparation flattens the installers and writes
+  SHA256SUMS. The draft script checks the live tag against the built commit
+  before creating or retrying a draft. The workflow owns APT dispatch and
+  conditional promotion. [Workflow](../.github/workflows/publish.yml) ·
+  [Version check](../desktop/scripts/check-release-version.mjs) ·
+  [Asset preparation](../.github/scripts/prepare-release-assets.py) ·
+  [Draft script](../.github/scripts/draft-release.sh)
+- Release tooling fixtures exercise installer naming, checksums, and draft
+  retries with temporary artifacts and a mocked GitHub CLI. The provenance and
+  publisher fixtures cover desktop automation handoffs and publication logic
+  with disposable local data. [Release tooling fixtures](../.github/scripts/check-release-tooling.py) ·
+  [Provenance fixtures](../desktop/scripts/check-release-provenance.py) ·
+  [Publisher fixtures](../desktop/scripts/check-release-publisher.py)
+- The automation history CLI lists saved runs and queues retry, delete, and
+  commit recheck requests. The desktop command handler owns request execution
+  and results. [History CLI](../desktop/scripts/automation-history.py) ·
+  [Command handler](../desktop/src-tauri/src/automation_history_cli.rs) ·
+  [CLI usage](../desktop/docs/automation-config.md#manage-failed-runs-from-the-command-line) ·
+  [Saved history fixtures](../desktop/scripts/check-automation-contracts.py)
+
 ## Preparing a desktop release
 
 1. Update `version` in both `desktop/src-tauri/Cargo.toml` and

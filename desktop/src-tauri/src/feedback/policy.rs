@@ -3,6 +3,23 @@
 use super::*;
 use serde_json::Value;
 
+/// Applies to both CLI aliases before resolving any run-specific role.
+pub(super) fn validate_cli_action(action: &str, read_only: bool) -> Result<(), String> {
+    if read_only && !matches!(
+        action,
+        "folders" | "folderNames" | "folderTree" | "folderStatus" | "list" | "read" | "related" | "attachments" | "attachment"
+    ) {
+        return Err("Analyze mode permits only reading email; use an edit automation for mailbox changes.".into());
+    }
+    if matches!(
+        action,
+        "ack" | "handled" | "poll" | "nativeMove" | "screenedRoute" | "verifyRoleEffects" | "test" | "status"
+    ) {
+        return Err("This operation is reserved for the automation scheduler".into());
+    }
+    Ok(())
+}
+
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub(super) struct ScreenedRoute {
@@ -183,7 +200,7 @@ impl Policy {
         if !replaying {
             self.validate_destination_inner(s, c, &request.destination, true)?;
         }
-        let result = super::move_message(s, c, root, &request, None)?;
+        let result = effects::move_message(s, c, root, &request, None)?;
         Ok(serde_json::json!({"matched":true,"effect":result}))
     }
 

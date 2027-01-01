@@ -1,7 +1,12 @@
 # Cerberus refactoring programme
 
-**Proposed for approval.** Planning snapshot 2026-12-27 at `f9eec47`.
-Reconfirm the assigned integration base before starting each brief. The planning checkout also contains unrelated changes. Treat those as separate work when assigning an approved base.
+The original planning snapshot was taken on 2026-12-27 at `f9eec47`.
+Reconfirm the assigned integration base before starting each brief. The
+planning checkout contained unrelated changes. Treat those as separate work
+when assigning an approved base.
+
+The [F5 closeout](f5-handoff.md) inventories the accepted staged snapshot,
+verification, and remaining work. The briefs below retain the original scope.
 
 ## Objectives and scope
 

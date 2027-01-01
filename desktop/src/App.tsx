@@ -19,7 +19,7 @@ import { CodexHistory } from "./components/CodexHistory";
 import { CommitHistory } from "./components/CommitHistory";
 import { RepositoryCard } from "./components/RepositoryCard";
 import { NotificationCenter } from './components/NotificationCenter';
-import { useZoomTooltips } from './components/ZoomTooltips';
+import { observeDocumentStyle, useZoomTooltips } from './components/ZoomTooltips';
 import { isLocal, mergeRepositories, repositoryControls, selectRepositoryControl, repositoryOwner, filterAndSortRepositories, filterMatchCount, readRepositoryFilters, defaultRepositoryFilters, type RepositoryFilters, type RepositorySelection, type StatusFilter } from "./lib/repositories";
 import { IdentitiesPanel } from "./components/IdentitiesPanel";
 import { RepositoryConfigDialog } from "./components/RepositoryConfigDialog";
@@ -90,9 +90,8 @@ export function App() {
       }
     };
     position(); window.addEventListener('resize', position);
-    const observer = new MutationObserver(position);
-    observer.observe(document.documentElement, { attributes: true, attributeFilter: ['style'] });
-    return () => { window.removeEventListener('resize', position); observer.disconnect(); };
+    const stopObservingZoom = observeDocumentStyle(position);
+    return () => { window.removeEventListener('resize', position); stopObservingZoom(); };
   }, [showFilters]);
   const [busy, setBusy] = useState<string>();
   const [changedLines,setChangedLines]=useState<Record<string,number>>({});

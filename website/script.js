@@ -1,8 +1,7 @@
 const tabs = ["home", "contact"];
 
-function currentTab() {
-  const hash = window.location.hash.replace("#", "").toLowerCase();
-  return tabs.includes(hash) ? hash : "home";
+function tabFromHash() {
+  return window.location.hash.replace("#", "").toLowerCase();
 }
 
 function showTab(name) {
@@ -31,10 +30,10 @@ document.addEventListener("click", (event) => {
   showTab(trigger.dataset.tab);
 });
 
-window.addEventListener("hashchange", () => showTab(currentTab()));
+window.addEventListener("hashchange", () => showTab(tabFromHash()));
 
 document.getElementById("year").textContent = String(new Date().getFullYear());
-showTab(currentTab());
+showTab(tabFromHash());
 
 const form = document.getElementById("contact-form");
 const status = document.getElementById("contact-status");

@@ -58,7 +58,7 @@ assert.deepEqual(events, ['claimed', 'claim finished', 'lease released']);
 
 // Both dispatch paths must clear the same rows and keep independent events queued.
 const queueSource = await read('architectQueue');
-const start = queueSource.indexOf('type ConditionIdentity'), end = queueSource.indexOf('export function prepareAutomaticArchitectEnqueue');
+const start = queueSource.indexOf('type ConditionIdentity'), end = queueSource.indexOf('type TurnBase');
 assert(start >= 0 && end > start);
 const { consumedConditionRows } = await import(moduleUrl(queueSource.slice(start, end)));
 const run = id => ({ id });

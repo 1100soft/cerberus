@@ -1,7 +1,7 @@
 import { ConversationComposer, ConversationTranscript } from './ConversationLayout';
 import { ConversationMarkdown } from './ConversationMarkdown';
 import {ChatgptConversationUsage} from './ConversationUsage';
-import { distanceFromConversationEnd } from '../lib/conversationScroll';
+import { distanceFromConversationEnd, scrollToConversationEnd } from '../lib/conversationScroll';
 import { loadAgentProfiles } from '../lib/agentProfiles';
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ShieldCheck, ChevronsLeft, ChevronsRight } from 'lucide-react';
@@ -58,7 +58,7 @@ export function CerberusAgentPanel({ identities }: { identities: Identity[] }) {
   const locked = state.busy || saving || !!state.correction;
   useLayoutEffect(() => {
     const pane = messagePane.current;
-    if (pane && stickToEnd.current) pane.scrollTop = pane.scrollHeight;
+    if (pane && stickToEnd.current) scrollToConversationEnd(pane);
   }, [open, state.messages, state.response, state.correction]);
 
   function selectAccount(key: string) {

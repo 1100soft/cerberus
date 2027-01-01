@@ -1,6 +1,6 @@
 # A1–A4 review and responsiveness fixes · 2026-12-31
 
-Status: verified, uncommitted. Base: the integrated A1–A4 working tree on
+Status: verified. Base: the integrated A1–A4 working tree on
 `wip` at `f9eec47`. This batch intentionally changes behavior where listed.
 
 ## Review result
@@ -65,9 +65,45 @@ When staging sources under `dist/`, set `CERBERUS_FIXTURE_URL` to the staged
 `index.html`. The harness strips a trailing slash, and a directory URL then
 serves the live application instead.
 
-Rust sources did not change, and native tests were not run.
+Rust sources did not change in this batch.
+
+## Merge with the completed programme · 2027-01-01
+
+The remaining 17 batches (two A4 follow-ups, then A5 to F5) were developed from
+an earlier snapshot in an automation worktree. The [F5 closeout](f5-handoff.md)
+lists their scope and open work. Their diffs were compared with the code they
+replaced. No regression was found.
+
+The three-way merge used the programme's starting snapshot as its base. For
+`desktop/src` and `desktop/scripts` it used the checkout before this review.
+That checkout lacked the accepted scheduled enqueue slice, and a plain merge
+would have reverted it. `enqueueScheduledArchitectTurn` now selects its rows
+through `consumedConditionRows`. The fixes above are unchanged.
+
+Checks on the merged source:
+
+- TypeScript, the Vite production build and all 30 `check-*.mjs` scripts.
+- The full Cargo suite. The Copilot startup test needs a bundled CLI or
+  `COPILOT_CLI_PATH`.
+- Automation contract, release provenance, publisher and release tooling checks.
+- All 20 fixtures in `check-webkit-ci.sh` and `check-architect-ui.py`. This
+  covers the browser checks that F5 left open. `check-feedback.py` timed out
+  once under load and passed when repeated.
+
+`check-automation-config-ui.py` clicked a picker a fixed 60 ms after scrolling
+it into view. On a busy machine the scroll event arrived later and closed the
+menu. The fixture now waits for rendered frames.
+
+The merge is applied to `wip`. The programme's
+worktrees, branches, temporary folders and the sibling patches and logs named in
+earlier handoffs were retired. They are archived in
+`~/.local/share/cerberus-cleanup-2027-01-01`, with restore steps in its README.
+
+The accepted [delivery architecture record](../../../docs/automation-delivery.md)
+and a mail fixture wait were also integrated. The Copilot stale-catalog change in
+`f8c7cef` was left out. Commits `e3830e3` and `9200fa5` later adopted the
+opposite rule and its tests.
 
 ## Next step
 
-Continue with A5. The blocked-run scan in `originalConversationRun` searches
-message text during rendering and is a candidate for D5.
+Choose follow-up work from the open scope in the [F5 closeout](f5-handoff.md).

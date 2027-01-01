@@ -3,6 +3,88 @@
 use super::*;
 use serde_json::{json, Value};
 
+// Callers hold the mailbox mutation lock. Destination and message checks use
+// the active IMAP session, while replay uses the receipt for this exact move.
+pub(super) fn move_message(
+    s: &mut Session,
+    c: &Config,
+    root: &Path,
+    request: &Request,
+    policy: Option<&policy::Policy>,
+) -> Result<serde_json::Value, String> {
+    let r = request.message.as_ref().ok_or("Choose an email")?;
+    folder(&request.destination)?;
+    if request.destination == c.metadata || r.folder == c.metadata {
+        return Err("Automation receipt folder is reserved".into());
+    }
+    if !request.operation_id.is_empty()
+        && [c.notes.as_str(), c.sent.as_str(), c.drafts.as_str()]
+            .iter()
+            .any(|folder| *folder == request.destination || *folder == r.folder)
+    {
+        return Err("Replay-aware moves cannot use protected folders".into());
+    }
+    let mut effect = Effect::open(root, c, request, r, &request.destination)?;
+    if let Some(effect) = effect.as_mut() {
+        if let Some(result) = effect.replay(s, &request.destination)? {
+            return Ok(result);
+        }
+    }
+    if let Some(policy) = policy {
+        policy.validate_destination(s, c, &request.destination)?;
+    }
+    message_header(s, r)?;
+    if !request.expected_state.is_empty() {
+        let rows = s
+            .uid_fetch(r.uid.to_string(), "(UID FLAGS)")
+            .map_err(|_| "Cannot check source message state")?;
+        let row = rows
+            .iter()
+            .find(|row| row.uid == Some(r.uid))
+            .ok_or("Source message moved")?;
+        let read = row.flags().contains(&imap::types::Flag::Seen);
+        let starred = row.flags().contains(&imap::types::Flag::Flagged);
+        let matches = match request.expected_state.as_str() {
+            "read" => read,
+            "unread" => !read,
+            "starred" => starred,
+            "unstarred" => !starred,
+            _ => false,
+        };
+        if !matches {
+            return Err("Message state changed before the configured move".into());
+        }
+    }
+    // Replay-aware automation moves require an existing destination.
+    if effect.is_none() {
+        ensure(s, &request.destination)?;
+    } else {
+        select(s, &request.destination, None)?;
+    }
+    let source_mailbox = select_mailbox(s, &r.folder, Some(r.validity))?;
+    if let Some(effect) = effect.as_mut() {
+        effect.begin_move(
+            s,
+            r,
+            source_mailbox
+                .permanent_flags
+                .contains(&imap::types::Flag::MayCreate),
+        )?;
+        let response = s
+            .run_command_and_read_response(format!(
+                "UID MOVE {} {}",
+                r.uid,
+                quote(&wire_folder(&request.destination))?
+            ))
+            .map_err(|_| "Moving failed or its outcome is uncertain; inspect the mailbox")?;
+        effect.complete_move(s, &response, r, &request.destination)
+    } else {
+        s.uid_mv(r.uid.to_string(), wire_folder(&request.destination))
+            .map_err(|_| "Moving failed. The server must support UID MOVE; no copy/delete fallback is used to avoid deleting other messages.")?;
+        Ok(serde_json::json!({"moved":true}))
+    }
+}
+
 pub(super) struct Effect {
     path: std::path::PathBuf,
     record: Value,

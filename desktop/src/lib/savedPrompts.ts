@@ -1,4 +1,4 @@
-import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, prepareAutomaticArchitectInput, prepareAutomaticArchitectEnqueue, consumedConditionRows, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
+import { initializeArchitectState, architectHandoffQueued, startArchitectQueue, architectQueueProjectReserved, enqueueArchitectTurn, enqueueAutomaticArchitectTurn, prepareAutomaticArchitectInput, consumedConditionRows, enqueueScheduledArchitectTurn, registerArchitectAutomation, saveArchitectCondition, forgetArchitectConditions, savedArchitectConditions, type AutomaticInput, type AutomaticTurn, type ConditionEvent, type PendingConditions } from './architectQueue';
 import { AutomationOperationError, recoveryFor, canResumeProviderFailure, canResumeInterruptedAutomation as hasInterruptedSession, eligibleInterruptedResume, shouldDiagnose, ciIdentity, supersededCiFailure, diagnosisGroup, recoveryAccount, accountRetryTimes, eligibleDeferredRetry, eligibleDeferredAccount, eligibleDeliveryReconciliation, recoveryInputKey, equivalentReadOnlyCompletion, unresolvedAutomationFailure, type RecoveryState } from './automationRecovery';
 import { dispatchAutomaticArchitect } from './architectAutomationDispatch';
 import { CorrectionResponseError } from './automationCorrectionResponse';
@@ -33,14 +33,14 @@ import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 import { addAutomationNotice } from './automationNotifications';
 import type { Provider } from './conversationCache';
-import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, architectSessionTransition, recordAutomationResult, type AgentChat } from './agentChats';
+import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, prepareAutomationSession, recordAutomationResult, type AgentChat } from './agentChats';
 import { automationConfigurationRevision, sameAutomationDefinition, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
 import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, reviewApprovalRoute, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
-import { resolveAutomationRunAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
+import { architectQueueAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
 import { appendAutomationOutput, beginAutomationOutput, endAutomationOutput } from './automationOutput';
 import { repositoryHistoryWorking } from './conversationCache';
-import { assignedChatgpt, repositoryAccountKey, currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
-import { assignedExternalIdentity, currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
+import { currentChatgptAccounts, refreshChatgptAccounts } from './chatgptAccounts';
+import { currentExternalIdentities, refreshExternalIdentities } from './externalIdentities';
 
 import type { Trigger, SavedPrompt, AutomationRetry, HandoffClaim, AppFailureContext } from './automationTypes';
 import type { ArchitectOutcome } from '../types';
@@ -955,33 +955,15 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
           ]);
           const account=prepareAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,currentExternalIdentities(),identities,retry,retryContext,coordinated?.input.account);
           agentStarted=true;incomingStarted=true;
-          const retryConversation=retryChatId?getAgentChat(retryChatId):undefined;
-          const compatibleRetry=retryConversation?.profile.provider===account.profile.provider&&retryConversation.profile.id===account.profile.id;
-          if(retryConversation&&!compatibleRetry){
-            if(retry?.interrupted&&retryConversation.profile.provider===job.provider){
-              throw new AutomationOperationError('authentication','Reconnect the original account to resume this conversation.',false);
-            }
-            agentContext=agentContext&&{runId,commit:eventSha||agentContext.commit};
-          }
-          let previous=compatibleRetry?retryConversation:job.reuseSession
-              ?currentAgentChats().find(chat=>chat.repositoryId===repositoryId&&chat.profile.id===account.profile.id&&chat.profile.provider===account.profile.provider&&!!chat.externalAutomation===(account.route==='identity')&&chat.automationContext?.automationId===(job.sessionGroup||job.id)&&chat.session)
-              :undefined;
-          if(sharedArchitect(job)&&previous&&!compatibleRetry&&architectSessionTransition(previous,{
-            profile:account.profile,mode:job.mode==='analyze'?'analyze':'full',
-            model:account.profile.provider===job.provider?job.model:undefined,
-            automationContext:previous.automationContext
-          }))previous=undefined;
-            if(job.reuseSession){
-              const revision=agentContext?.commit||(await api.repositoryCommitState(repositoryId)).head;
-              agentContext={runId:previous?.automationContext?.runId||runId,commit:revision,automationId:job.sessionGroup||job.id,refreshCheckout:!!previous&&!retry};
-            }
-          if(sharedArchitect(job)){
-            const origin=job.architectureRole==='repair'?'repair':'maintenance';
-            if(!agentContext)agentContext={runId,commit:(await api.repositoryCommitState(repositoryId)).head};
-            agentContext={...agentContext,architectOrigin:origin};
-          }
-          const continuing=!!(job.reuseSession&&previous?.session&&previous.messages.some((message,index)=>message.role==='user'&&message.text.endsWith(job.prompt)&&previous.messages[index+1]?.role==='assistant'&&previous.messages[index+1]?.text));
-          const resuming=!!(retry?.interrupted&&compatibleRetry&&previous?.session);
+          const {previous,context,needsCheckoutHead,continuing,resuming,startNew,retryTurn}=prepareAutomationSession({
+            repositoryId,profile:account.profile,externalIdentity:account.route==='identity',
+            mode:job.mode==='analyze'?'analyze':'full',model:account.profile.provider===job.provider?job.model:undefined,
+            workflowProvider:job.provider,prompt:job.prompt,sessionGroup:job.sessionGroup||job.id,reuseSession:job.reuseSession,
+            architectOrigin:sharedArchitect(job)?job.architectureRole==='repair'?'repair':'maintenance':undefined,
+            runId,eventSha,context:agentContext,retry,retryChatId,
+          });
+          agentContext=context;
+          if(agentContext&&needsCheckoutHead)agentContext={...agentContext,commit:(await api.repositoryCommitState(repositoryId)).head};
           const reviewParent=reviewInput?.parentSha;
           const reviewDiff=reviewInput?.diff;
           let reviewChunks=[''];
@@ -1024,7 +1006,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
             log.retry={...retryContext,chatId:previous?.id};
             await checkpointAutomationLog(log);
             if(account.route==='profile'){
-              agentChatId=await sendAgentMessage(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',previous?.id,[],previous?.session,!previous||(!previous.session&&!previous.retryable),!!retry&&!!previous?.retryable,account.profile.provider===job.provider?job.model:undefined,job.title,account.profile.provider===job.provider?job.reasoningEffort:undefined,agentContext,runId);
+              agentChatId=await sendAgentMessage(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',previous?.id,[],previous?.session,startNew,retryTurn,account.profile.provider===job.provider?job.model:undefined,job.title,account.profile.provider===job.provider?job.reasoningEffort:undefined,agentContext,runId);
               retryContext.chatId=agentChatId;attachConversation();
               const text=await waitForAgentChat(agentChatId!);
               activity=getAgentChat(agentChatId!)?.activity||'';
@@ -1530,15 +1512,20 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
         });
         const input:AutomaticInput={...prepared,account:await architectQueueAccount(job,pending.repositoryId)};
         if(pendingConditionEvents.get(candidate.key)!==pending||!stillCurrent(job))continue;
-        const {key,transferred}=prepareAutomaticArchitectEnqueue(pending,prepared,pendingConditionEvents,{
+        await enqueueScheduledArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',pending,pendingConditionEvents,{
           conditionSets:automationConditionSets(job),handoffId,ciRunKey,mailKey,
+          deleteTransferredRow: (pendingKey, expected) => {
+            // A new event arriving during the durable write retains its row.
+            if (pendingConditionEvents.get(pendingKey) === expected) pendingConditionEvents.delete(pendingKey);
+          },
+          acknowledgeCi: run => markCiHandled(job.id, pending.repositoryId, run),
+          updateChangeCount: async () => {
+            try {
+              const summary = await api.repositoryChangeSummary(pending.repositoryId);
+              lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`, {head:summary.head,count:summary.changedLines});
+            } catch {/* Next observation rechecks the count. */}
+          },
         });
-        await enqueueAutomaticArchitectTurn(input,job.architectureRole==='repair'?'repair':'maintenance',key,transferred);
-        // Only clear the exact inputs transferred by the transaction. A new
-        // event arriving during the durable write retains its own queue row.
-        for(const [pendingKey,item] of transferred)if(pendingConditionEvents.get(pendingKey)===item)pendingConditionEvents.delete(pendingKey);
-        if(event)markCiHandled(job.id,pending.repositoryId,event);
-        if(conditions.includes('changeCount')){try{const summary=await api.repositoryChangeSummary(pending.repositoryId);lastTriggeredCounts.set(`${job.id}:${pending.repositoryId}`,{head:summary.head,count:summary.changedLines});}catch{/* Next observation rechecks the count. */}}
         continue;
       }
       let claim:HandoffClaim|undefined;
@@ -1781,25 +1768,6 @@ async function recheckLocalCommit(repositoryId:string,branch:string,sha:string){
   await tick();
 }
 
-async function architectQueueAccount(job:SavedPrompt,repositoryId:string):Promise<AutomaticInput['account']>{
-  try{
-    const [repositories,identities]=await Promise.all([api.repositories(),api.identities()]);
-    const chatgpt=currentChatgptAccounts();
-    const repository=repositories.find(repo=>repo.id===repositoryId);
-    const external=currentExternalIdentities();
-    const account=resolveAutomationRunAccount(job,repositoryId,repository,chatgpt.profiles,chatgpt.settings,external,identities);
-    if(account)return {id:account.profile.id,label:account.profile.label,provider:account.profile.provider,route:account.route};
-    const assigned=job.accountsByRepository?.[repositoryId]||(job.profile&&job.route?{profile:job.profile,route:job.route}:undefined);
-    if(assigned?.profile.provider===job.provider)return {id:assigned.profile.id,label:assigned.profile.label,provider:assigned.profile.provider,route:assigned.route};
-    // Disconnected assignments still carry identity. Do not silently substitute
-    // another account when the queued turn reaches the front of the queue.
-    const key=repository?repositoryAccountKey(repository):undefined;
-    const id=job.provider==='codex'?(key?assignedChatgpt(chatgpt.settings,key):chatgpt.settings.defaultAccount):
-      job.provider==='copilot'?(repository?.identity?.providerUsername?repository.identity.id:external.settings.defaultAccounts.copilot):
-      key?assignedExternalIdentity(external.settings,job.provider,key):external.settings.defaultAccounts[job.provider];
-    return id?{id,provider:job.provider,route:job.provider==='codex'?'profile':'identity'}:undefined;
-  }catch(error){console.warn('Architect account preflight:',error);return undefined;}
-}
 async function initializeArchitectHistory(){
   await initializeAgentChats();
   for(const chat of currentAgentChats()){

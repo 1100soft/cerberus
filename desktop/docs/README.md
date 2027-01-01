@@ -4,6 +4,7 @@
 - [Repository-wide refactoring programme](refactoring/README.md)
 - [F1 baseline and verification handoff](refactoring/f1-handoff.md)
 - [F2 readability pilot handoff](refactoring/f2-handoff.md)
+- [F5 closeout, navigation measurements, and remaining work](refactoring/f5-handoff.md)
 - [A1 CI condition matching checkpoint](refactoring/a1-handoff.md)
 - [A1 pending CI candidate checkpoint](refactoring/a1-ci-candidates-handoff.md)
 - [A1 composite readiness checkpoint](refactoring/a1-composite-handoff.md)
