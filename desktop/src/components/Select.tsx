@@ -58,12 +58,14 @@ export function Select({ value, options, onChange, label, disabled, className = 
   useEffect(() => {
     if (!open) return;
     const outside = (event: MouseEvent) => { if (!trigger.current?.contains(event.target as Node) && !list.current?.contains(event.target as Node)) close(); };
-    const moved = (event: Event) => { if (!list.current?.contains(event.target as Node)) close(); };
+    // Only a scroller around the trigger moves it; other panes may scroll behind an open menu.
+    const moved = (event: Event) => { if ((event.target as Node).contains(trigger.current)) close(); };
+    const resized = () => close();
     const stopObservingZoom = observeDocumentStyle(() => close(true));
     document.addEventListener("mousedown", outside);
-    window.addEventListener("resize", moved);
+    window.addEventListener("resize", resized);
     document.addEventListener("scroll", moved, true);
-    return () => { stopObservingZoom(); document.removeEventListener("mousedown", outside); window.removeEventListener("resize", moved); document.removeEventListener("scroll", moved, true); };
+    return () => { stopObservingZoom(); document.removeEventListener("mousedown", outside); window.removeEventListener("resize", resized); document.removeEventListener("scroll", moved, true); };
   }, [open]);
   useEffect(() => {
     const menu = list.current;

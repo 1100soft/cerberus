@@ -151,6 +151,7 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
   const scroll = useRef<HTMLDivElement>(null);
   const centered = useRef<string>();
   const fittedChain = useRef<string>();
+  const fittedSize = useRef<{width: number; height: number}>();
   const fitMode = useRef(true);
   const zoomAnchor = useRef<{x: number; y: number}>();
   const pan = useRef<{id: number; x: number; y: number; left: number; top: number}>();
@@ -180,7 +181,8 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
   useLayoutEffect(() => {
     const pane = scroll.current;
     if (!pane) return;
-    const measure = () => setSize({width: pane.clientWidth, height: pane.clientHeight});
+    const measure = () => setSize(current => current.width === pane.clientWidth && current.height === pane.clientHeight
+      ? current : {width: pane.clientWidth, height: pane.clientHeight});
     measure();
     const observer = new ResizeObserver(measure);
     observer.observe(pane);
@@ -212,8 +214,10 @@ export const AutomationTopology = memo(function AutomationTopology(props: Props)
   useLayoutEffect(() => {
     const pane = scroll.current;
     if (!pane) { centered.current = undefined; fittedChain.current=undefined; return; }
-    if(size.width && size.height && fittedChain.current!==chainKey){
+    // A graph nobody has zoomed or panned keeps fitting while its pane is resized.
+    if(size.width && size.height && (fittedChain.current!==chainKey || fitMode.current && fittedSize.current!==size)){
       fittedChain.current=chainKey;
+      fittedSize.current=size;
       fitGraph();
       return;
     }

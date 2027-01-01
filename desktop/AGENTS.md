@@ -32,6 +32,13 @@ increasing the default window size or imposing fixed content maximum heights.
 Verify multiple window sizes, including the native minimum and wide/short windows,
 at 100%, 140%, and 150% zoom; check both pane bounds and viewport filling.
 
+WebKitGTK compares `@container` and `@media` widths in unzoomed pixels, so such a
+rule fires too late at 140% and 150%. Prefer intrinsic wrapping (flex bases, `minmax`).
+Where a pane must be rearranged, label it with `usePaneLayout` (`src/lib/paneLayout.ts`)
+and style `[data-layout=…]`. Text columns need a real minimum width; never let
+`overflow-wrap: anywhere` squeeze a name into single letters. After changing the Email
+or Automation layout, run `/usr/bin/python3 desktop/scripts/check-pane-layout.py`.
+
 Conversation providers are opt-in. Only query providers the user has configured
 and checked. Persist configuration/filter choices, label configuration separately
 from checkbox visibility, and show setup instructions for one chosen provider.
