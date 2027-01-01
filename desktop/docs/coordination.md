@@ -58,6 +58,9 @@ The reviewer writes its verdict to a handoff file, so its automation needs edit
 access. Grok works as a reviewer through Cursor in edit mode. Cursor's read-only
 mode cannot write the file.
 
+Include the original evidence in `brief`, such as the failing log. The reviewer
+sees only the checkpoint, so it cannot question an assignment without it.
+
 ## Follow the implementers
 
 An implementer that works in a linked worktree appears in the project's

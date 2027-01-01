@@ -324,7 +324,9 @@ const emit = () => listeners.forEach(listener => listener());
 export function subscribeAgentChats(listener:()=>void){listeners.add(listener);return()=>{listeners.delete(listener);};}
 export function getAgentChat(id:string) { return chats.find(chat=>chat.id===id); }
 export function currentAgentChats(){return chats;}
-export function latestAgentChat(repositoryId:string) { return chats.find(chat=>chat.repositoryId===repositoryId); }
+/** An agent is running in the project's own folder. Runs with an automation
+ * context have their own checkout and do not hold work that needs this folder. */
+export function projectFolderChatRunning(repositoryId:string) { return chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&!chat.automationContext?.runId); }
 export function useAgentChats(active=true) { return useSyncExternalStore(listener => { if(!active)return()=>{};listeners.add(listener); return () => { listeners.delete(listener); }; }, () => chats); }
 // Chats in other projects update constantly. A project view keeps the same array,
 // and so skips rendering, until one of its own chats changes.

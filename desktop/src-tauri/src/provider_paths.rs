@@ -1,10 +1,59 @@
 use serde::Serialize;
 use std::{
     collections::HashMap,
+    io::{BufRead, BufReader, Read, Seek},
     path::{Path, PathBuf},
+    process::{Command, Stdio},
     sync::{Mutex, OnceLock},
     time::{Duration, Instant, SystemTime},
 };
+
+pub(crate) fn configure_cursor_print<'a>(command: &mut Command, prompt: &'a str) -> std::borrow::Cow<'a, str> {
+    // Cerberus's own limit ends a run, so Grok should not give up before it.
+    let seconds = crate::awake::AGENT_TURN_LIMIT.as_secs().to_string();
+    let wait_args = ["--background-wait-timeout", seconds.as_str()];
+    let program = Path::new(command.get_program());
+    // Grok's background wait option can be hidden from help. Identify Grok before
+    // checking whether its parser accepts the option ahead of --help.
+    if !grok_help(program, &["--help"]).unwrap_or(false) {
+        return prompt.into();
+    }
+    if grok_help(program, &[wait_args[0], wait_args[1], "--print", "--help"]).unwrap_or(false) {
+        command.args(wait_args);
+    }
+    format!("Grok's shell forces colored output. Run `unset CLICOLOR_FORCE` before any command whose output you parse, including in scripts.\n{prompt}").into()
+}
+
+fn grok_help(program: &Path, args: &[&str]) -> std::io::Result<bool> {
+    // A file lets us wait with a deadline without blocking on an inherited pipe.
+    let mut output = tempfile::tempfile()?;
+    let mut child = Command::new(program)
+        .args(args)
+        .env("NO_COLOR", "1")
+        .stdin(Stdio::null())
+        .stdout(output.try_clone()?)
+        .stderr(Stdio::null())
+        .spawn()?;
+    let deadline = Instant::now() + Duration::from_secs(2);
+    loop {
+        match child.try_wait() {
+            Ok(Some(status)) if status.success() => break,
+            Ok(Some(_)) => return Ok(false),
+            Ok(None) if Instant::now() < deadline => {
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return Ok(false);
+            }
+        }
+    }
+    output.rewind()?;
+    let mut heading = String::new();
+    BufReader::new(output.take(256)).read_line(&mut heading)?;
+    Ok(heading.trim_end() == "Grok Build TUI")
+}
 
 pub fn specification(tool: &str) -> Result<(&'static str, &'static str, &'static str), String> {
     match tool {
@@ -96,10 +145,6 @@ pub fn codex_version(path: &Path) -> Option<semver::Version> {
     version
 }
 fn probe_codex_version(path: &Path) -> Option<semver::Version> {
-    use std::{
-        io::Read,
-        process::{Command, Stdio},
-    };
     let mut child = Command::new(path)
         .arg("--version")
         .stdin(Stdio::null())

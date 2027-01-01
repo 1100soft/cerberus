@@ -220,7 +220,7 @@ export function isInterruptedAutomation(log: Pick<AutomationLog,'retry'|'stderr'
 type RetryChatEvidence=Pick<AgentChat,'session'|'stopRequested'>;
 
 export function canResumeInterruptedAutomation(log:Pick<AutomationLog,'retry'|'stderr'|'conversation'>,chat?:RetryChatEvidence){
-  const timedOut=/^Copilot timed out after 15 minutes of active execution\. The conversation is preserved\.$/m.test(log.stderr);
+  const timedOut=/^Copilot timed out after (?:15 minutes|2 hours) of active execution\. The conversation is preserved\.$/m.test(log.stderr);
   return (isInterruptedAutomation(log)||timedOut)&&!!(log.conversation?.session||log.retry?.chatId&&chat?.session);
 }
 

@@ -146,7 +146,7 @@ async fn new_conversation_inner(
         if cancelled.as_ref().is_some_and(|flag|flag.load(Ordering::SeqCst)){
             return Err(OperationFailure::preflight("interruption","Draft stopped").cancelled().with_session(Some(&id)));
         }
-        let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(900));
+        let mut deadline=crate::awake::ActiveDeadline::new(crate::awake::AGENT_TURN_LIMIT);
         let reply_future=session.send_and_wait(MessageOptions::new(prompt).with_wait_timeout(Duration::from_secs(7*24*3600)));
         tokio::pin!(reply_future);
         let mut deadline_tick=tokio::time::interval(Duration::from_millis(250));
@@ -171,7 +171,7 @@ async fn new_conversation_inner(
                     }
                     if deadline.expired(){
                         let _=session.abort().await;
-                        return Err(OperationFailure::new("interruption","Copilot timed out after 15 minutes of active execution. The conversation is preserved.",Phase::Accepted).with_session(Some(&id)));
+                        return Err(OperationFailure::new("interruption",format!("Copilot timed out after {} of active execution. The conversation is preserved.",crate::awake::AGENT_TURN_LIMIT_TEXT),Phase::Accepted).with_session(Some(&id)));
                     }
                 }
             }

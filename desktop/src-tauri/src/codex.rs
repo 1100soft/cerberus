@@ -6,7 +6,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, ChildStdin, Command, Stdio},
     sync::{mpsc, Mutex},
-    time::{Duration, Instant},
+    time::Duration,
 };
 
 fn credential_storage_issue() -> Option<String> {
@@ -270,9 +270,9 @@ impl CodexService {
         if resumed["thread"]["id"].as_str()!=Some(id){return Err("Codex resumed a different conversation; nothing was sent".into());}
         let started=client.request("turn/start",json!({"threadId":id,"input":[{"type":"text","text":prompt}],"cwd":repository,"approvalPolicy":"never","sandboxPolicy":{"type":"workspaceWrite","writableRoots":[repository],"networkAccess":false}}))?;
         let turn=started["turn"]["id"].as_str().ok_or("Codex returned no turn ID")?.to_owned();
-        let deadline=Instant::now()+Duration::from_secs(900);
+        let mut deadline=crate::awake::ActiveDeadline::new(crate::awake::AGENT_TURN_LIMIT);
         loop {
-            if Instant::now()>=deadline {client.interrupt(id,&turn);return Err("Codex timed out after 15 minutes. Inspect the conversation before retrying.".into());}
+            if deadline.expired() {client.interrupt(id,&turn);return Err(format!("Codex timed out after {}. Inspect the conversation before retrying.",crate::awake::AGENT_TURN_LIMIT_TEXT));}
             let Some(event)=client.next_event()? else {continue};
             if let Some(request_id)=event.get("id") {if event.get("method").is_some(){client.reject_request(request_id.clone())?;}continue;}
             let params=&event["params"];

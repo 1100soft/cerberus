@@ -33,7 +33,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useSyncExternalStore } from 'react';
 import { addAutomationNotice } from './automationNotifications';
 import type { Provider } from './conversationCache';
-import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, latestAgentChat, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, prepareAutomationSession, recordAutomationResult, type AgentChat } from './agentChats';
+import { getAgentChat, initializeAgentChats, currentAgentChats, isInteractiveArchitect, restoreAgentConversation, updateAgentChat, projectFolderChatRunning, subscribeAgentChats, runExternalAutomation, sendAgentMessage, waitForAgentChat, architectProjectBusy, reserveArchitectAutomation, releaseArchitectAutomation, architectContext, architectRunMessages, prepareAutomationSession, recordAutomationResult, type AgentChat } from './agentChats';
 import { automationConfigurationRevision, sameAutomationDefinition, mergeValidatedAutomationRuntime, workflowDiff } from './automationConfig';
 import {blockedReviewVerdict, reviewApprovalInstructions, reviewVerdictCompleteness, reviewApprovalRoute, architectureDeliveryOutput, architecturePromptBytes, architectureReviewEvidence, architectureReviewFirstTurnPrompt, architectureReviewFollowUpPrompt, planArchitectureReviewChunks, verifyArchitectureChild, architectureOnly, classifyCommit, readArchitectureReview, type ReviewedCommitChange, type ArchitectureApproval, type ArchitectureTarget} from './architectureWorkflow';
 import { architectQueueAccount, prepareAutomationRunAccount, queuedAutomationJob } from './automationAccounts';
@@ -594,7 +594,7 @@ function change(id:string,update:ExecutionUpdate,recordFailure=true){
  updateAutomationExecution(id,update,()=>{if(failed)executionFailures.add(id);});
 }
 async function repositoryAgentBusy(repositoryId:string){
-  if(latestAgentChat(repositoryId)?.running)return true;
+  if(projectFolderChatRunning(repositoryId))return true;
   const status=await Promise.allSettled([api.codexThreads(repositoryId,false),api.cursorThreads(repositoryId,false)]);
   if(status.some(item=>item.status==='fulfilled'&&item.value.data.some(thread=>holdsProjectFolder(thread))))return true;
   return status.every(item=>item.status==='fulfilled')?false:projectFolderWorking(repositoryId);

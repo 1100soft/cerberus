@@ -95,6 +95,16 @@ full uses its force execution mode; Claude full uses bypassPermissions. These ar
 provider-specific policies, not Codex's sandbox names. Codex full continues using
 danger-full-access. Logs stream only the progress a provider actually emits.
 
+An agent turn can run for up to 2 hours of active time. The limit only ends turns
+that hang; **Stop** ends a run at any time. Time the computer spends asleep does
+not count.
+
+When the configured Cursor executable is Grok Build and supports
+`--background-wait-timeout`, Cerberus sets the wait to the same limit so Grok can
+resume the same run when background work finishes. Cerberus also asks Grok to
+run `unset CLICOLOR_FORCE` before commands whose output it parses, including in
+scripts. Cursor's CLI receives the original prompt and arguments.
+
 Run once bypasses event timing and runs in the selected project’s current checkout; it does not switch branches. Its input dialog offers matching branches and recent commits, matching pending or retained handoffs with required flags, completed CI runs, or GitHub events. For OR triggers, choose a condition set. The selected context is passed to the agent or shell. Automatic runs retain their branch filters. Run once preselects the first available in-scope local project. The displayed
 selection and execution target use the same value; changing the project keeps
 that choice while it remains available. With no eligible projects, running
@@ -296,7 +306,7 @@ handoff paths. Read variables using Bash `$CERBERUS_BRANCH`, PowerShell
 `process.env.CERBERUS_BRANCH`. To emit an optional handoff in Python, write JSON
 with `Path(os.environ["CERBERUS_HANDOFF_RELEASE"]).write_text(json.dumps(payload))`;
 leave the path absent to skip emission. Output streaming, logs, failure notices,
-and the 15-minute execution limit apply to every runtime. Native Windows/macOS
+and the 15-minute script limit apply to every runtime. Native Windows/macOS
 runtime execution requires validation on those platforms; mobile execution is
 not provided by this feature.
 
