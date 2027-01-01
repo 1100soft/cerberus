@@ -19,6 +19,7 @@ import { automationConditions, automationConditionSets, removePrompt, reorderSav
 import { currentAutomationRuns, useAutomationRuns } from '../lib/automationRuns';
 import type { AutomationDraft, SavedPrompt } from '../lib/automationTypes';
 import { useCardReorder } from '../lib/cardReorder';
+import { splitLayouts, usePaneLayout } from '../lib/paneLayout';
 import type { AccountSettings } from '../lib/chatgptAccounts';
 import type { ExternalIdentity, Settings } from '../lib/externalIdentities';
 import type { AgentProfile } from '../lib/agentChats';
@@ -65,6 +66,7 @@ export function SavedPromptsPanel({scope='project',graphCache,repositories,profi
     if(job)setEditorRequest({kind:'edit',job,target,origin});
   },[]);
   const listPane=useRef<HTMLElement>(null);
+  const panes=usePaneLayout(splitLayouts);
   const returnEditorFocus=useCallback(()=>{
     listPane.current?.querySelector<HTMLElement>('.automation-definition-row[data-selected="true"] .automation-row-select')?.focus({preventScroll:true});
   },[]);
@@ -75,7 +77,7 @@ export function SavedPromptsPanel({scope='project',graphCache,repositories,profi
   return <section className="saved-prompts" aria-label="Saved automations">
     <header className="automation-list-header"><div><h2>Automations</h2><p className="panel-copy">{app?'Respond to app events using the configured Cerberus agent.':'Watch projects for events, or run at intervals. Run now uses one project.'}</p></div><button type="button" onClick={()=>setEditorRequest({kind:'create'})}><Plus size={16}/> New automation</button><button type="button" className="automation-settings-button" aria-label="Automation settings" title="Automation settings" onClick={()=>setRetentionOpen(true)}><SettingsIcon size={16}/></button></header>
     {notice&&!editorRequest&&<p role="status" className="panel-copy">{notice}</p>}
-    <div className={app?'automation-panes app-automation-panes':'automation-panes'}>
+    <div ref={panes} className={app?'automation-panes app-automation-panes':'automation-panes'}>
     <section ref={listPane} className="automation-list-pane" aria-label="All automations">
     {savedPairWarnings.length>0&&<details className="automation-pair-warnings"><summary>Handoff warnings ({savedPairWarnings.length})</summary>{savedPairWarnings.map(message=><p key={message}>{message}</p>)}</details>}
     <div className="saved-prompt-list">{jobs.map(job=>{const legacy=job.kind!=='git'&&job.kind!=='shell'&&job.kind!=='notification'&&job.target!=='new';const ids=job.repositoryIds?.length?job.repositoryIds:[job.repositoryId];const names=job.includeFutureRepositories?'all projects':ids.map(id=>repositories.find(item=>item.id===id)?.displayName||id).join(', ');const label=app?'App':job.trigger==='manual'?'Choose one project at run time':job.trigger==='interval'?`Runs in ${names}`:`Watches ${names}`;const dragItem=reorderCards.item(job.id);return <article key={job.id} {...dragItem} {...reorderCards.source(job.id,job.title)} className={`automation-definition-row ${dragItem.className || ''}`} data-automation-id={job.id} data-selected={selectedId===job.id} onContextMenu={event=>{event.preventDefault();setContext({id:job.id,x:event.clientX,y:event.clientY});}} onClick={event=>{if((event.target as HTMLElement).closest('button, input, label'))return;setSelectedAutomation(job.id);}} onKeyDown={event=>{if((event.target as HTMLElement).closest('button:not(.automation-row-select), input, label'))return;if(event.key==='ContextMenu'||event.shiftKey&&event.key==='F10'){event.preventDefault();const rect=event.currentTarget.getBoundingClientRect();setContext({id:job.id,x:rect.left+20,y:rect.top+20});}if(['ArrowDown','ArrowUp','Home','End'].includes(event.key)){

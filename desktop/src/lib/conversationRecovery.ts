@@ -23,6 +23,6 @@ export function conversationFromLog(log:AutomationLog,profile:AgentProfile,name:
     architectTurn:metadata?.architectTurn??existing?.architectTurn,operationFailure:metadata?.operationFailure??existing?.operationFailure,externalAutomation:metadata?.externalAutomation??profile.provider!=='codex',automationContext:metadata?.automationContext||existing?.automationContext||(log.branch||log.handoffId?{runId:log.runId,commit:log.commitSha}:undefined),session,
     stopRequested:metadata?.stopRequested??existing?.stopRequested,
     mode:metadata?.mode||existing?.mode||'full',model:metadata?.model||existing?.model,reasoningEffort:metadata?.reasoningEffort||existing?.reasoningEffort,
-    activity:newer?existing.activity||log.activity:log.activity,messages,
+    activity:newer?existing.activityStored?existing.activity:existing.activity||log.activity:log.activity,messages,
     status:complete?'Completed':log.status==='error'?log.stderr||'Failed':'Interrupted. Open the original run to resume or retry.',running:false,automationRetry:!!log.retry,updatedAt:Math.max(log.createdAt,existing?.updatedAt||0)};
 }

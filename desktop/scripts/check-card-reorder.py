@@ -122,14 +122,17 @@ script = r"""
  assert(automationCards[1].classList.contains('card-drop-after'),'Automation drop indicator is missing');
  automationCards[1].dispatchEvent(new DragEvent('drop',{bubbles:true,cancelable:true,dataTransfer:cardTransfer,clientY:cardBox.bottom-2}));
  assert(savedPrompts().findIndex(job=>job.id==='drag-one')>savedPrompts().findIndex(job=>job.id==='drag-two'),'Automation order was not saved');
- const originalHeight=automationCards[0].getBoundingClientRect().height;
+ // Zoom may rearrange a card, so compare its height with and without overflow at the same zoom.
+ const originalHeights={};
+ for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause();originalHeights[zoom]=automationCards[0].getBoundingClientRect().height;}
+ document.documentElement.style.setProperty('--ui-zoom','1');
  for(let index=0;index<30;index++)savePrompt({...savedPrompts().find(job=>job.id==='drag-one'),id:'overflow-'+index,title:'Long automation title '+index+' with enough words to wrap and remain fully visible at larger application zoom'});
  await pause();
  for(const zoom of [1,1.4,1.5]){
    document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause();
    const list=document.querySelector('.saved-prompt-list'),cards=[...list.querySelectorAll('article')];
    assert(list.scrollHeight>list.clientHeight&&getComputedStyle(list).overflowY==='auto','Automation list does not scroll at '+zoom);
-   assert(automationCards[0].getBoundingClientRect().height>=originalHeight-1,'Automation card shrank when the list overflowed');
+   assert(automationCards[0].getBoundingClientRect().height>=originalHeights[zoom]-1,'Automation card shrank when the list overflowed');
    assert(cards.every(card=>card.scrollHeight<=card.clientHeight+2),'Automation card clips its content');
    list.scrollTop=list.scrollHeight;await pause();assert(list.scrollTop>0,'Automation list cannot scroll to later cards');
  }
