@@ -22,6 +22,8 @@ script = r"""
 (async () => {
  const pause = () => new Promise(resolve => setTimeout(() => requestAnimationFrame(() => setTimeout(resolve, 0)), 70));
  const assert = (ok, why) => { if (!ok) throw Error(why); };
+ // Async results and focus effects can land after a slow frame; poll for them instead of guessing a delay.
+ const until = async (ready, why) => { for (let i = 0; i < 40; i++) { if (ready()) return; await pause(); } throw Error(why); };
  const key = (node, name) => node.dispatchEvent(new KeyboardEvent('keydown', { key:name, bubbles:true, cancelable:true }));
  const rows = () => [...document.querySelectorAll('.repo-row')];
  const selected = () => document.querySelector('.repo-row.selected');
@@ -94,7 +96,7 @@ script = r"""
   const card = selected();
   document.activeElement?.blur();card.focus();await new Promise(resolve=>setTimeout(resolve,2100));
   assert(Number(getComputedStyle(card.querySelector('.row-panel')).opacity)<.6,'Tray is not translucent while idle');
-  key(card,'ArrowRight');await pause();assert(card.querySelector('.row-panel').classList.contains('keyboard-active'),'Keyboard control navigation did not reveal the tray');
+  key(card,'ArrowRight');await until(()=>card.querySelector('.row-panel').classList.contains('keyboard-active'),'Keyboard control navigation did not reveal the tray');
 
   const editor = card.querySelector('[aria-label="Open in VS Code"]');
   editor.focus(); await pause();
@@ -339,6 +341,7 @@ script = r"""
   assert(!dialog.querySelector('input[type=checkbox]'), 'Setup must not duplicate history controls');
   assert(dialog.textContent.includes('create a new secret API key'), 'Missing API key instructions');
   assert(![...dialog.querySelectorAll('button')].some(b => ['Done','Use for conversations','Close setup'].includes(b.textContent)), 'Redundant completion buttons');
+  await until(() => dialog.querySelector('[role="alert"]'), 'Setup did not finish checking the installation');
   const firstContents = dialog.textContent;
   assert(!dialog.querySelector('[aria-label="Agent"]'), 'Setup must not ask for the provider again');
   assert(dialog.querySelector('h2').textContent === 'Codex setup', 'Wrong provider setup');
@@ -348,7 +351,7 @@ script = r"""
   [...document.querySelectorAll('nav button')].find(b => b.textContent.includes('Projects')).click(); await pause();
   document.querySelector('.codex-panel [aria-label="Set up Codex"]').click(); await pause();
   dialog = document.querySelector('.provider-dialog');
-  assert(dialog && dialog.textContent === firstContents, 'Both routes must open identical setup');
+  await until(() => dialog?.textContent === firstContents, 'Both routes must open identical setup');
   [...dialog.querySelectorAll('button')].find(b => b.textContent === 'Close').click(); await pause();
   assert(!document.querySelector('.shell').hasAttribute('inert'), 'Background not restored');
   document.querySelector('.codex-panel [aria-label="Set up Cursor"]').click(); await pause();
@@ -389,15 +392,15 @@ script = r"""
   let keyField = document.querySelector('.provider-dialog input[type=password]');
   const enterKey = value => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(keyField,value); keyField.dispatchEvent(new Event('input',{bubbles:true})); };
   enterKey('fixture-key-not-real'); await pause(); keyField.form.requestSubmit(); await pause();
-  assert(document.querySelector('#key-added-title')?.textContent === 'API key added', 'Missing key-added confirmation');
+  await until(() => document.querySelector('#key-added-title')?.textContent === 'API key added', 'Missing key-added confirmation');
   assert(!document.querySelector('.provider-dialog input[type=password]'), 'Key field remains exposed after saving');
-  assert(document.activeElement.textContent === 'Close', 'Confirmation should focus Close');
+  await until(() => document.activeElement.textContent === 'Close', 'Confirmation should focus Close');
   assert(savedKeys === 1, 'Saving submitted more than once');
   [...document.querySelectorAll('.provider-dialog button')].find(button=>button.textContent === 'Add another key').click(); await pause();
   keyField = document.querySelector('.provider-dialog input[type=password]');
-  assert(keyField.value === '' && document.activeElement === keyField, 'Add another key must focus a cleared input');
+  await until(() => keyField.value === '' && document.activeElement === keyField, 'Add another key must focus a cleared input');
   enterKey('second-fixture-key'); await pause(); keyField.form.requestSubmit(); await pause();
-  assert(savedKeys === 2 && document.querySelector('#key-added-title'), 'Second save did not confirm');
+  await until(() => savedKeys === 2 && document.querySelector('#key-added-title') && document.activeElement.textContent === 'Close', 'Second save did not confirm');
   document.activeElement.click(); await pause();
   assert(!document.querySelector('.provider-dialog'), 'Confirmation Close did not close setup');
   window.__repositoryProgress = 'resume status '+zoom;

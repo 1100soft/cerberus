@@ -118,7 +118,9 @@ script = r"""
  [...document.querySelectorAll('[role="option"]')].find(node=>node.dataset.value==='fileChange').click();await pause();
  assert(document.querySelector('.automation-alternative-set').textContent.includes('On file change'),'Alternative set did not retain condition');
  assert(getComputedStyle(document.querySelector('.automation-alternative-set')).borderLeftColor!==getComputedStyle(document.querySelector('.automation-conditions')).borderLeftColor,'Condition rows share a color');
- for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause();document.querySelector('[aria-label="Add condition to set 2"]').click();await pause();assert(document.querySelector('[role="option"]'),'OR row selector not usable at zoom '+zoom);document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true}));await pause();}
+ for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',String(zoom));await pause();document.querySelector('[aria-label="Add condition to set 2"]').click();await pause();assert(document.querySelector('[role="option"]'),'OR row selector not usable at zoom '+zoom);
+  // Escape must reach the focused menu; a menu left open would be toggled shut by the next click.
+  document.activeElement.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape',bubbles:true,cancelable:true}));await wait(()=>!document.querySelector('.app-select-menu'));}
  document.documentElement.style.setProperty('--ui-zoom','1');document.querySelector('[aria-label="Remove condition set 2"]').click();await pause();
  document.querySelector('.automation-condition-chip .automation-condition-edit').click();await pause();
 
