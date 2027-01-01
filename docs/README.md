@@ -11,6 +11,7 @@
 | [Projects and GitHub repositories](../desktop/docs/projects.md) | Linked projects, accounts and Git operations |
 | [Project email](../desktop/docs/email.md) | Mailbox setup, per-project roots and email automation |
 | [Automation handoffs](../desktop/docs/handoffs.md) | Agent/Shell emission, conditional handoffs, and boolean flags |
+| [Agent coordination](../desktop/docs/coordination.md) | Submitting checkpoints, reviewer and coordinator roles, and verdict rules |
 | [Automation delivery architecture](automation-delivery.md) | Producer checkpoints, delivery receipts, and Git mutation coordination |
 | [Agent recovery architecture](agent-recovery.md) | Retry eligibility for conversation writer conflicts |
 | [Provider capabilities](provider-capabilities.md) | Model catalogs, account routing, and optional allowance data |

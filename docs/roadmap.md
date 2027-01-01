@@ -35,9 +35,17 @@ Its complete pre-Tauri implementation is retained together under
 
 ## Deferred proposal · Project-scoped agent coordination
 
-Revisit this after the [refactoring programme](../desktop/docs/refactoring/README.md).
-The Cerberus pilot tests the checkpoint review workflow. The integrated
-feature and its interfaces remain proposals.
+In progress since January 2027, after the
+[refactoring programme](../desktop/docs/refactoring/README.md).
+
+- [x] Durable checkpoints, the submit command, and verdicts bound to the exact
+  change. See [Agent coordination](../desktop/docs/coordination.md).
+- [ ] Verdicts from read-only reviewers, which cannot write a handoff file
+- [ ] Coordination timeline with links to each conversation
+- [ ] Submitting from the GUI, and setting up roles in one step
+- [ ] Holding new assignments while an account is at its usage limit
+
+The rest of this section is the original proposal.
 
 A project can assign separate implementer, reviewer, and coordinator roles.
 When an implementer reaches a checkpoint, they submit it once. The reviewer

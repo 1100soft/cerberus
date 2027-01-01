@@ -39,10 +39,12 @@ mod shell_automation;
 mod script_runtime;
 mod azure;
 pub use azure::cli_main as azure_cli_main;
+pub use coordination::cli_main as coordination_cli_main;
 mod automation_logs;
 mod operation_failure;
 mod native_delivery;
 mod automation_history_cli;
+mod coordination;
 mod handoffs;
 mod repository_watcher;
 mod repository_changes;
@@ -735,7 +737,9 @@ async fn handoff_output_path(repository_id:String,name:String,run_id:String,stat
 async fn publish_handoff(repository_id:String,name:String,run_id:String,payload:Option<String>,expected_reviewed_sha:Option<String>,state:State<'_,AppState>)->Result<bool,String>{
     let db = state.db.clone();
     let root = state.data_dir.clone();
-    tauri::async_runtime::spawn_blocking(move || { let repository=db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}feedback::validate_mail_handoff(&root,&repository,&repository_id,&name,&run_id)?;if let Some(sha)=expected_reviewed_sha{handoffs::validate_review_checkpoint(&repository,&name,&run_id,&sha)?;}handoffs::publish(&repository,&name,&run_id) })
+    tauri::async_runtime::spawn_blocking(move || { let repository=db.repository_path(&repository_id)?;if let Some(payload)=payload{handoffs::write_payload(&repository,&name,&run_id,&payload)?;}feedback::validate_mail_handoff(&root,&repository,&repository_id,&name,&run_id)?;if let Some(sha)=expected_reviewed_sha{handoffs::validate_review_checkpoint(&repository,&name,&run_id,&sha)?;}
+        if name==coordination::REVIEWED{return coordination::publish_review(&root,&repository,&repository_id,&run_id);}
+        handoffs::publish(&repository,&name,&run_id) })
         .await.map_err(|error| error.to_string())?
 }
 #[tauri::command]
@@ -862,10 +866,10 @@ async fn cleanup_stale_handoffs(repository_ids:Vec<String>,state:State<'_,AppSta
     let db = state.db.clone();
     let root = state.data_dir.clone();
     tauri::async_runtime::spawn_blocking(move||{
-        let paths=repository_ids.into_iter().filter_map(|id|db.repository_path(&id).ok()).collect::<Vec<_>>();
+        let paths=repository_ids.into_iter().filter_map(|id|db.repository_path(&id).ok().map(|path|(id,path))).collect::<Vec<_>>();
         let hours=retention_hours(&root);
         let mut removed=0;let mut errors=Vec::new();
-        for path in paths{match handoffs::cleanup_with_retention(&path,hours){Ok(count)=>removed+=count,Err(error)=>errors.push(format!("{}: {error}",path.display()))}}
+        for (id,path) in paths{if let Err(error)=coordination::reconcile(&root,&path,&id){errors.push(format!("{}: {error}",path.display()));}match handoffs::cleanup_with_retention(&path,hours){Ok(count)=>removed+=count,Err(error)=>errors.push(format!("{}: {error}",path.display()))}}
         if errors.is_empty(){Ok(removed)}else{Err(errors.join("; "))}
     }).await.map_err(|error|error.to_string())?
 }

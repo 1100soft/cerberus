@@ -503,6 +503,11 @@ try{
  assert.deepEqual(handoffPairWarnings([producer,consumer],catalog.slice(0,1)).filter(line=>line.startsWith('architecture-reviewed')),[]);
  assert.deepEqual(handoffPairWarnings([producer,{...consumer,handoffVariables:['approved']}],catalog.slice(0,1)).filter(line=>line.startsWith('architecture-reviewed')),['architecture-reviewed must provide the required flags for One.']);
  assert.equal(handoffPairWarnings([{...producer,emitsHandoffs:['unrelated']},consumer],catalog).filter(line=>line.startsWith('architecture-reviewed'))[0],'architecture-reviewed must be emitted by an automation for 2 projects.');
+ // Submitted checkpoints reach a reviewer without an emitting automation, and the app sets the verdict flags.
+ const reviewer={...consumer,id:'reviewer',architectureRole:undefined,handoffName:'checkpoint-ready',emitsHandoffs:['checkpoint-reviewed']};
+ const coordinator=flag=>({...consumer,id:'coordinator',architectureRole:undefined,handoffName:'checkpoint-reviewed',handoffVariables:[flag]});
+ assert.deepEqual(handoffPairWarnings([reviewer,coordinator('accepted')],catalog).filter(line=>line.startsWith('checkpoint-')),[]);
+ assert.match(handoffPairWarnings([reviewer,coordinator('approved')],catalog).join(),/checkpoint-reviewed must provide the required flags/);
  assert.throws(()=>parse(JSON.stringify({...current,revision:'old'}),current,[job],['p1'],[profile]),/revision|changed/);
  assert.throws(()=>parse(JSON.stringify(current),current,[{...job,title:'concurrent change'}],['p1'],[profile]),/changed/);
  const running={...job,state:'running',nextAt:124,lastResult:'Still running'};
