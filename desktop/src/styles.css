@@ -1271,6 +1271,8 @@ input[type="number"] { text-align: right; }
 .email-three-pane[data-layout=narrow] {grid-template-columns:minmax(0,1fr);grid-template-rows:minmax(110px,2fr) minmax(110px,2fr) minmax(170px,3fr)}
 .email-three-pane:is([data-layout=medium],[data-layout=narrow]) > .feedback-reader {padding-top:8px;border-top:1px solid var(--border-control)}
 .email-message-scroll > h3 {margin:0 0 4px}
+.email-people {display:block;margin-bottom:4px}
+.email-recipients > span {color:var(--text-secondary)}
 .email-folders {min-width:0;min-height:0}
 .email-folders > .mail-folder-browser {height:100%;display:grid;grid-template-columns:minmax(0,1fr) auto;grid-template-rows:auto minmax(0,1fr);align-items:center;gap:4px}
 .email-folders .mail-folder-browser > :not(.mail-folder-root-drop, .feedback-toolbar) {grid-column:1/-1}
