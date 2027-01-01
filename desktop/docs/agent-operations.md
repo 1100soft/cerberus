@@ -32,7 +32,7 @@ its `code` command. Relative paths resolve against the linked project folder.
 Links can include a line and column such as `README.md:12:4`. Web links open
 in the browser.
 
-The Identity page manages ChatGPT, GitHub, Cursor, and Claude identities. Each identity icon carries editable initials beside the account name. ChatGPT rate limits display on its account card when available. GitHub cards try Copilot CLI quota and always offer a web usage link. Cursor and Claude cards link to their web usage pages. A web link uses the browser's current login, which may differ from the card's account.
+The Identity page manages ChatGPT, GitHub, Cursor, and Claude identities. Each identity icon carries editable initials beside the account name. ChatGPT rate limits display on its account card when available. GitHub cards try Copilot CLI quota and always offer a web usage link. The Claude card shows the session and weekly allowance that the installed Claude Code reports, and links to the web usage page. The Cursor card only links to its page. A web link uses the browser's current login, which may differ from the card's account.
 
 Codex's project email/feedback tool guidance is supplied as runtime developer
 context, separately from the message you type. Native project/repository/label
@@ -66,6 +66,14 @@ switching pages. App configuration mode can propose edits to existing agent
 prompts and scripts. Review these edits in the conversation before applying.
 Each request uses the provider's analysis permissions in a temporary workspace
 without a project checkout or project mail and issue tools.
+
+The model selector lists the models available to the chosen account. Claude,
+Cursor and Copilot default to **Provider default**, which passes no model.
+`src-tauri/src/provider_catalog.rs` asks Claude Code through its control protocol
+(`initialize` for models, `get_usage` for the allowance) without sending a prompt.
+`get_usage` is not a documented interface: when a release does not answer it, the
+models stay available and the card falls back to the usage link. These providers
+are asked at most every five minutes while a view that needs the answer is open.
 
 Under **Automation → App**, edit **Correct failed automation** or create another
 rule in the same list and editor used for project workflows. Choose the execution

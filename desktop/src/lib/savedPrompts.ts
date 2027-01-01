@@ -999,7 +999,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
                 activity=getAgentChat(agentChatId!)?.activity||'';
                 return text;
               }
-              const run=await runExternalAutomation(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},chat.id,runId,account.profile.provider===job.provider?job.model:undefined);
+              const run=await runExternalAutomation(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},chat.id,runId,...(account.profile.provider===job.provider?[job.model,job.reasoningEffort]:[]));
               agentChatId=run.chatId;retryContext.chatId=agentChatId;activity=getAgentChat(run.chatId)?.activity||'';
               return run.text;
             }
@@ -1012,7 +1012,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
               activity=getAgentChat(agentChatId!)?.activity||'';
               return text;
             }
-            const run=await runExternalAutomation(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},previous?.id,runId,account.profile.provider===job.provider?job.model:undefined);
+            const run=await runExternalAutomation(repositoryId,account.profile,prompt,job.mode==='analyze'?'analyze':'full',job.title,agentContext,id=>{agentChatId=id;retryContext.chatId=id;attachConversation();},previous?.id,runId,...(account.profile.provider===job.provider?[job.model,job.reasoningEffort]:[]));
             agentChatId=run.chatId;retryContext.chatId=agentChatId;activity=getAgentChat(run.chatId)?.activity||'';
             return run.text;
           };

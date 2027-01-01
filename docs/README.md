@@ -13,6 +13,7 @@
 | [Automation handoffs](../desktop/docs/handoffs.md) | Agent/Shell emission, conditional handoffs, and boolean flags |
 | [Automation delivery architecture](automation-delivery.md) | Producer checkpoints, delivery receipts, and Git mutation coordination |
 | [Agent recovery architecture](agent-recovery.md) | Retry eligibility for conversation writer conflicts |
+| [Provider capabilities](provider-capabilities.md) | Model catalogs, account routing, and optional allowance data |
 | [CI and releases](ci-and-releases.md) | Workflow coverage, installer artifacts, signing, and mobile prerequisites |
 | [Current handoff](../HANDOFF.md) | Continuing the active working tree |
 | [Roadmap](roadmap.md) | Older product direction; confirm each item against current code |

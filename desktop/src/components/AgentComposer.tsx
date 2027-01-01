@@ -2,7 +2,7 @@ import { enqueueArchitectTurn, useArchitectQueue, removeArchitectTurn, retryArch
 import { architectProjectBusy } from '../lib/agentChats';
 import { ConversationComposer } from './ConversationLayout';
 import { loadAgentProfiles } from '../lib/agentProfiles';
-import { ConversationPermissions, ConversationModelControls, ConversationSend, ConversationAccountPicker, ConversationInput } from './ConversationControls';
+import { ConversationPermissions, ConversationModelControls, ConversationSend, ConversationAccountPicker, ConversationInput, resolveModel } from './ConversationControls';
 import {ChatgptConversationUsage,StoredChatgptConversationUsage} from './ConversationUsage';
 import { retryConversationAction } from '../lib/savedPrompts';
 import { Square } from 'lucide-react';
@@ -11,7 +11,7 @@ import { useEffect, useRef, useState } from 'react';
 import { invoke } from '@tauri-apps/api/core';
 import { assignedExternalIdentity, useExternalIdentities } from '../lib/externalIdentities';
 import { api, inTauri } from '../lib/api';
-import { useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
+import { capabilityKey, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
 import { sendAgentMessage, stopAgentChat, isInteractiveArchitect, useAgentChats, type AgentProfile, historyResumeTarget, type ResumeStatus } from '../lib/agentChats';
 import type { CodexMessage } from '../types';
 import type { Provider } from './ProviderSetup';
@@ -60,17 +60,23 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     : allowCursor ? matchingProfiles.find(item=>item.id===chat?.profile.id)||chosenProfile : assignedId ? assignedProfile?.disconnected ? undefined : assignedProfile : originalProfile || chosenProfile;
   const externalIdentity=!!profile&&externalProfiles.includes(profile);
   const switchingProvider=!!(architect&&chat?.messages.length&&profile&&(accountValue(chat.profile)!==accountValue(profile)||!!chat.externalAutomation!==externalIdentity));
-  const capabilities = useChatgptCapabilities(profile?.subscription && !profile.disconnected ? profile.id : undefined);
-  const defaultModel=(capabilities.data?.models.find(item=>item.isDefault)||capabilities.data?.models[0])?.model;
-  const preferredModel = useSelectedModel(profile?.subscription ? profile.id : undefined, defaultModel);
+  const codex=profile?.provider==='codex';
+  const modelKey=capabilityKey(profile,externalIdentity);
+  const capabilities = useChatgptCapabilities(modelKey);
+  const models=capabilities.data?.models||[];
+  const preferredModel = useSelectedModel(modelKey);
   const [architectModel,setArchitectModel]=useState<{profileId:string;model:string}>();
   const selectedModel=architect
-    ? (architectModel?.profileId===profile?.id ? architectModel?.model : undefined) ?? chat?.model ?? preferredModel
+    ? (architectModel?.profileId===profile?.id ? architectModel?.model : undefined)
+      // A session that never chose a model runs on its provider's default; only Codex always names one.
+      ?? (codex ? chat?.model : chat&&!switchingProvider&&chat.messages.length ? chat.model||'' : undefined) ?? preferredModel
     : preferredModel;
-  const model=capabilities.data?.models.some(item=>item.model===selectedModel)?selectedModel:defaultModel;
-  const switchingModel=!!(architect&&chat?.messages.length&&model&&(chat.model ? model!==chat.model : architectModel?.profileId===profile?.id));
+  const model=modelKey?resolveModel(codex,models,selectedModel):undefined;
+  const switchingModel=!!(architect&&chat?.messages.length&&modelKey&&(codex
+    ? model&&(chat.model ? model!==chat.model : architectModel?.profileId===profile?.id)
+    : model!==(chat.model||undefined)));
   const switchingSession=switchingProvider||switchingModel||!!(architect&&chat?.profile.provider!=='codex'&&chat?.mode&&chat.mode!==mode);
-  const effort=useSelectedEffort(profile?.subscription ? profile.id : undefined,capabilities.data?.models.find(item=>item.model===model));
+  const effort=useSelectedEffort(modelKey,models.find(item=>item.model===model))||undefined;
   const showAccountPicker = !architect && !!profile && matchingProfiles.length > 0 && (allowCursor||!(assignedId && (!provider || provider === 'codex')));
   const input = useRef<HTMLTextAreaElement>(null);
   useEffect(()=>{if(!chatId&&!imported)input.current?.focus({preventScroll:true});},[draftKey]);
@@ -95,10 +101,10 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     setSending(true); setError('');
     try {
       if(architect){
-        await enqueueArchitectTurn([repositoryId,profile,draft.trim(),mode,chatId,[],resumeStatus?.available?target:undefined,startNew,false,profile.subscription?model:undefined,conversationName,profile.subscription?effort:undefined,undefined,undefined,initialInstruction,switchingSession&&!startNew,externalIdentity,true]);
+        await enqueueArchitectTurn([repositoryId,profile,draft.trim(),mode,chatId,[],resumeStatus?.available?target:undefined,startNew,false,model,conversationName,effort,undefined,undefined,initialInstruction,switchingSession&&!startNew,externalIdentity,true]);
         drafts.delete(draftKey);setDraft('');return;
       }
-      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, profile.subscription ? model : undefined, conversationName, profile.subscription ? effort : undefined, undefined, undefined, initialInstruction, switchingSession && !startNew, externalIdentity, architect);
+      const id = await sendAgentMessage(repositoryId, profile, draft.trim(), mode, chatId, imported && contextReady ? context : [], resumeStatus?.available ? target : undefined, startNew, false, model, conversationName, effort, undefined, undefined, initialInstruction, switchingSession && !startNew, externalIdentity, architect);
       drafts.delete(draftKey); setDraft(''); onSelect(!startNew && conversationKey && historyResumeTarget(conversationKey) ? conversationKey : `app:${id}`);
     } catch(e) { setError(String(e)); } finally { setSending(false); }
   }
@@ -116,12 +122,12 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
   return <ConversationComposer provider={activeProvider} onSend={()=>void send()} actions={<>
       {architect && architectAccounts.length>0 && <ConversationAccountPicker label="Architect provider and account" value={profile?accountValue(profile):chat?accountValue(chat.profile):''} disabled={!!active||sending} onChange={value=>{setArchitectAccount(value);setArchitectModel(undefined);}} options={[...(!profile&&chat?[{value:accountValue(chat.profile),label:`${chat.profile.label} · unavailable`}]:[]),...architectAccounts.map(item=>({value:accountValue(item),label:`${({codex:'Codex',cursor:'Cursor',claude:'Claude'} as Record<string,string>)[item.provider]} · ${item.label}`}))]}/>}
       <ConversationPermissions label={architect?'Architect permissions':'Codex permissions'} value={mode} onChange={changeMode} disabled={!!active||sending}/>
-      <ConversationModelControls profile={profile} capabilities={capabilities} model={model} effort={effort} disabled={!!active||sending}
+      <ConversationModelControls profile={profile} connected={externalIdentity} capabilities={capabilities} model={model} effort={effort} disabled={!!active||sending}
         onModelChange={architect&&profile ? value=>setArchitectModel({profileId:profile.id,model:value}) : undefined}/>
       {showAccountPicker && <ConversationAccountPicker label="Chat account" disabled={!!chat || !!originalProfile || sending} value={profile!.id} onChange={setProfileId} options={matchingProfiles.map(profile => ({value:profile.id,label:`${profile.label} · ${profile.provider==='cursor'?'Cursor':profile.subscription ? 'ChatGPT subscription' : 'Codex API'}`}))} />}
       {!architect&&chat?.profile.subscription&&chat.profile.id!==profile?.id
         ? !chat.profile.disconnected&&<StoredChatgptConversationUsage accountId={chat.profile.id}/>
-        : <ChatgptConversationUsage data={capabilities.data}/>}
+        : <ChatgptConversationUsage provider={profile?.provider} data={capabilities.data}/>}
       {active ? busyElsewhere?(architect?null:isInteractiveArchitect(active)?<button type="button" onClick={onViewArchitect}>View architect</button>:<button type="button" onClick={()=>onSelect(active.originKey||`app:${active.id}`)}>View running conversation</button>):<button type="button" aria-label="Stop Codex" title="Stop Codex" onClick={() => stopAgentChat(repositoryId,active.id).catch(e => setError(String(e)))}><Square size={16}/></button> : <ConversationSend fresh={needsNew} onClick={needsNew ? () => { void send(true); } : undefined}
         disabled={!inTauri() || !profile || !draft.trim() || sending || checkingResume}
         title={needsNew ? contextReady ? 'Start a separate conversation using loaded messages' : 'Start a separate conversation without unavailable history' : undefined}/>}
@@ -143,6 +149,6 @@ export function AgentComposer({accountKey,repositoryId, chatId, conversationKey,
     {!inTauri() && <small>Sending requires the desktop app.</small>}
     {error && <p role="alert">{error}</p>}
     {!profile&&<small>{allowCursor?'No connected Architect account for this project.':'No connected Codex account for this project.'} <button type="button" onClick={()=>onSetup('codex')}>Set up Codex</button></small>}
-    {(capabilities.error||capabilities.data?.modelsError)&&<small role="status">Models unavailable: {capabilities.error||capabilities.data?.modelsError}. The provider default will be used.</small>}
+    {(capabilities.error||capabilities.data?.modelsError)&&<small role="status">Models unavailable: {capabilities.error||capabilities.data?.modelsError}. {model||'The provider default'} will be used.</small>}
   </ConversationComposer>;
 }

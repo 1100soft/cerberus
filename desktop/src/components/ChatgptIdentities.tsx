@@ -10,13 +10,14 @@ import { assignChatgpt,refreshChatgptAccounts,useChatgptAccounts } from '../lib/
 import type { Identity } from '../types';
 import type { AgentProfile } from '../lib/agentChats';
 import { useChatgptCapabilities, usageCredits, usageWindows } from '../lib/chatgptCapabilities';
+import { IdentityUsageWindows } from './ConversationUsage';
 export const openChatgptLogin=(id?:string)=>window.dispatchEvent(new CustomEvent('chatgpt-login',{detail:id}));
 function ChatgptIdentityCard({account,isDefault,onError}:{account:AgentProfile;isDefault:boolean;onError:(error:string)=>void}){
  const {data,error}=useChatgptCapabilities(account.disconnected?undefined:account.id);
  const windows=usageWindows(data);
  const credits=usageCredits(data);
  return <IdentityCard icon={<ChatgptAccountBadge account={account}/>} label={account.label} detail={`${account.plan || 'ChatGPT'}${isDefault?' · Default ChatGPT account':''}`} initialsId={account.id} connected={!account.disconnected} connectionError={account.connectionError} onRetry={()=>void refreshChatgptAccounts()} onConnect={()=>openChatgptLogin(account.id)} onDisconnect={()=>void invoke('disconnect_chatgpt',{id:account.id}).then(refreshChatgptAccounts).then(()=>window.dispatchEvent(new Event('agent-configuration-changed'))).catch(error=>onError(String(error)))}>
-  {!account.disconnected && <div className="identity-usage">{windows.map((window,index)=><span key={`${window.label}:${index}`}><b>{window.label}</b> {window.remaining}% remaining{window.reset!=='Unknown' && <small> · Resets {window.reset}</small>}</span>)}{credits && <span>{credits.unlimited?'Credits unlimited':credits.balance?`Credits ${credits.balance}`:''}</span>}{!windows.length && <small>{error||data?.usageError||'Usage unavailable'}</small>}</div>}
+  {!account.disconnected && <div className="identity-usage"><IdentityUsageWindows data={data}/>{credits && <span>{credits.unlimited?'Credits unlimited':credits.balance?`Credits ${credits.balance}`:''}</span>}{!windows.length && <small>{error||data?.usageError||'Usage unavailable'}</small>}</div>}
  </IdentityCard>;
 }
 export function ChatgptIdentityCards(){

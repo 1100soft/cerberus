@@ -79,6 +79,8 @@ pub async fn new_conversation(
     cancelled: Option<Arc<AtomicBool>>,
     output: Option<tauri::ipc::Channel<Value>>,
     tracking: Option<std::collections::HashMap<String, String>>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
 ) -> Result<Value, OperationFailure> {
     let result = new_conversation_inner(
         identity_id,
@@ -89,6 +91,8 @@ pub async fn new_conversation(
         cancelled,
         output.clone(),
         tracking,
+        model,
+        reasoning_effort,
     )
     .await;
     if let (Err(failure), Some(output)) = (&result, &output) {
@@ -106,6 +110,8 @@ async fn new_conversation_inner(
     cancelled: Option<Arc<AtomicBool>>,
     output: Option<tauri::ipc::Channel<Value>>,
     tracking: Option<std::collections::HashMap<String, String>>,
+    model: Option<&str>,
+    reasoning_effort: Option<&str>,
 ) -> Result<Value, OperationFailure> {
     if prompt.trim().is_empty() || prompt.len() > 100_000 {
         return Err(OperationFailure::preflight(
@@ -119,11 +125,17 @@ async fn new_conversation_inner(
     let client = start_tracked_client(&token, tracking)
         .await
         .map_err(|failure| failure.redact(&token))?;
+    let model=model.filter(|value|!value.is_empty());
+    let effort=reasoning_effort.filter(|value|!value.is_empty());
     let result=async {
-        let config=SessionConfig::default().with_working_directory(repository).with_github_token(token.clone());
+        let mut config=SessionConfig::default().with_working_directory(repository).with_github_token(token.clone());
+        if let Some(model)=model{config=config.with_model(model);}
+        if let Some(effort)=effort{config=config.with_reasoning_effort(effort);}
         let config=if editing{config.approve_all_permissions()}else{config.with_available_tools(["view","read_file"]).approve_permissions_if(draft_permission_allowed)};
         let session=if let Some(id)=session_id{
-            let resume=ResumeSessionConfig::new(SessionId::new(id)).with_working_directory(repository).with_github_token(token.clone());
+            let mut resume=ResumeSessionConfig::new(SessionId::new(id)).with_working_directory(repository).with_github_token(token.clone());
+            if let Some(model)=model{resume=resume.with_model(model);}
+            if let Some(effort)=effort{resume=resume.with_reasoning_effort(effort);}
             let resume=if editing{resume.approve_all_permissions()}else{resume.with_available_tools(["view","read_file"]).approve_permissions_if(draft_permission_allowed)};
             client.resume_session(resume).await.map_err(|e|sdk_failure(e,Phase::PreTurn,Some(id)))?
         }else{client.create_session(config).await.map_err(|e|sdk_failure(e,Phase::PreTurn,None))?};
@@ -233,6 +245,29 @@ pub async fn repository_snapshot(
     Ok(json!({"quota":quota.map_err(|e|e.to_string())?}))
 }
 
+fn catalog(models: &[github_copilot_sdk::types::Model]) -> Vec<Value> {
+    use github_copilot_sdk::rpc::ModelPolicyState;
+    models.iter()
+        .filter(|item| !item.policy.as_ref().is_some_and(|policy| policy.state == ModelPolicyState::Disabled))
+        .map(|item| {
+            let efforts: Vec<_> = item.supported_reasoning_efforts.iter().flatten().map(String::as_str).collect();
+            crate::provider_catalog::model(&item.id, &item.name, &efforts, item.default_reasoning_effort.as_deref().unwrap_or_default())
+        }).collect()
+}
+
+/// Models the account's plan and policies allow, without creating a session.
+pub async fn models(identity_id: &str) -> Result<Value, String> {
+    let token = crate::github_credentials::typed_token(identity_id).map_err(|error| error.to_string())?;
+    let client = start_tracked_client(&token, None).await
+        .map_err(|failure| failure.redact(&token).to_string())?;
+    let listed = tokio::time::timeout(Duration::from_secs(20), client.list_models()).await;
+    let _ = client.stop().await;
+    let models = catalog(&listed.map_err(|_| "Copilot model listing timed out.")?
+        .map_err(|error| sdk_failure(error, Phase::PreTurn, None).redact(&token).to_string())?);
+    if models.is_empty() { return Err("Copilot returned no available models.".into()); }
+    Ok(json!({"models":models}))
+}
+
 #[cfg(test)]
 fn event_messages(result:&Value)->Vec<crate::codex::Message>{
     result["events"].as_array().into_iter().flatten().filter_map(|event|{
@@ -243,6 +278,18 @@ fn event_messages(result:&Value)->Vec<crate::codex::Message>{
 }
 #[cfg(test)] mod tests {
     use super::*;
+    #[test]
+    fn catalog_leaves_out_models_disabled_by_policy(){
+        let models=serde_json::from_value::<Vec<github_copilot_sdk::types::Model>>(json!([
+            {"id":"auto","name":"Auto","capabilities":{}},
+            {"id":"gpt","name":"GPT","capabilities":{},"policy":{"state":"enabled"},"supportedReasoningEfforts":["low","high"],"defaultReasoningEffort":"low"},
+            {"id":"blocked","name":"Blocked","capabilities":{},"policy":{"state":"disabled"}},
+        ])).unwrap();
+        let listed=catalog(&models);
+        assert_eq!(listed.iter().map(|item|item["model"].as_str().unwrap()).collect::<Vec<_>>(),["auto","gpt"]);
+        assert_eq!(listed[1]["defaultReasoningEffort"],"low");
+        assert_eq!(listed[1]["supportedReasoningEfforts"][1]["reasoningEffort"],"high");
+    }
     #[test]
     fn session_error_uses_structured_codes_and_preserves_phase(){
         let failure=session_failure(&json!({"errorType":"rate_limit","errorCode":"user_weekly_rate_limited","message":"limit reached","retryAfterSeconds":120}),"session");
@@ -282,11 +329,11 @@ fn event_messages(result:&Value)->Vec<crate::codex::Message>{
         let identity=std::env::var("CERBERUS_COPILOT_TEST_ID").expect("identity id");
         let repo=std::env::var("CERBERUS_COPILOT_TEST_REPO").expect("repository path");
         let prompt=std::env::var("CERBERUS_COPILOT_TEST_PROMPT").unwrap_or_else(|_|"Reply with exactly READY.".into());
-        let result=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze",&prompt,None,None,None,None));
+        let result=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze",&prompt,None,None,None,None,None,None));
         assert!(result.as_ref().ok().and_then(|reply|reply["text"].as_str()).is_some_and(|text|!text.trim().is_empty()),"{result:?}");
         let result=result.unwrap();
         let session=result["sessionId"].as_str().expect("Copilot session ID");
-        let resumed=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze","Reply with exactly RESUMED.",Some(session),None,None,None));
+        let resumed=tauri::async_runtime::block_on(new_conversation(std::path::Path::new(&root),&identity,std::path::Path::new(&repo),"analyze","Reply with exactly RESUMED.",Some(session),None,None,None,None,None));
         assert!(resumed.as_ref().ok().and_then(|reply|reply["text"].as_str()).is_some_and(|text|text.contains("RESUMED")),"{resumed:?}");
     }
     #[test]

@@ -321,6 +321,23 @@ fn write_profiles(root: &Path, profiles: &[Profile]) -> std::io::Result<()> {
     std::fs::write(&temporary, serde_json::to_vec_pretty(profiles)?)?;
     std::fs::rename(temporary, root.join("agent-profiles.json"))
 }
+/// Older releases print `id - Name`. Newer ones print a bulleted list of ids and
+/// mark the current default, as in `* id (default)`.
+fn parse_cursor_models(text: &str) -> Vec<serde_json::Value> {
+    text.lines().filter_map(|line| {
+        let line = line.trim();
+        let (id, name) = if let Some(item) = line.strip_prefix("- ").or_else(|| line.strip_prefix("* ")) {
+            let id = item.split_whitespace().next()?;
+            (id, id)
+        } else {
+            line.split_once(" - ")?
+        };
+        // The pickers already offer the provider default as "no model chosen".
+        if id == "default" || name.trim().is_empty() || id.is_empty() ||
+            !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)) { return None; }
+        Some(crate::provider_catalog::model(id, name, &[], ""))
+    }).collect()
+}
 pub fn cursor_models(root: &Path, profile_id: Option<&str>) -> Result<Vec<serde_json::Value>, String> {
     use std::io::{Read, Seek};
     let program = crate::provider_paths::resolve(root, "cursor-agent")?.ok_or("Cursor CLI is not installed.")?;
@@ -350,11 +367,7 @@ pub fn cursor_models(root: &Path, profile_id: Option<&str>) -> Result<Vec<serde_
     listing.rewind().map_err(|error| error.to_string())?;
     let mut text = String::new();
     listing.take(128 * 1024).read_to_string(&mut text).map_err(|error| error.to_string())?;
-    let models: Vec<_> = text.lines().filter_map(|line| {
-        let (id, name) = line.trim().split_once(" - ")?;
-        if id.is_empty() || name.trim().is_empty() || !id.bytes().all(|byte| byte.is_ascii_alphanumeric() || b"-_.".contains(&byte)) { return None; }
-        Some(serde_json::json!({"model":id,"displayName":name.trim()}))
-    }).collect();
+    let models = parse_cursor_models(&text);
     if models.is_empty() { return Err("Cursor returned no available models.".into()); }
     Ok(models)
 }
@@ -565,6 +578,13 @@ fn execute(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn cursor_models_are_read_from_both_listing_formats(){
+        let ids=|text:&str|super::parse_cursor_models(text).iter().map(|item|format!("{}={}",item["model"].as_str().unwrap(),item["displayName"].as_str().unwrap())).collect::<Vec<_>>();
+        assert_eq!(ids("You are logged in with example.com.\n\nDefault model: fast-2\n\nAvailable models:\n  - default\n  * fast-2 (default)\n  - deep-1.5\n"),["fast-2=fast-2","deep-1.5=deep-1.5"]);
+        assert_eq!(ids("Available models\n\nauto - Auto\ndeep-1.5 - Deep 1.5 (current)\n"),["auto=Auto","deep-1.5=Deep 1.5 (current)"]);
+        assert!(ids("Sign in first - see the help page").is_empty());
+    }
     #[test]
     fn profile_errors_require_provider_envelopes(){
         use super::*;

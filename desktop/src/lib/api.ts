@@ -124,10 +124,10 @@ export const api = {
     if (!inTauri()) throw new Error('Automatic delivery requires the desktop app.');
     return invoke<string>('submit_saved_prompt',{repositoryId,provider,threadId,prompt}).catch(refreshIdentityOnAgentError(provider));
   },
-  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string,model?:string):Promise<{text:string;sessionId?:string}>{
+  async runNewAgentConversation(repositoryId:string,provider:string,identityId:string,mode:string,prompt:string,sessionId?:string,requestId?:string,onOutput?:(event:Record<string,unknown>)=>void,automationContext?:{runId:string;commit?:string;refreshCheckout?:boolean},trackingRunId?:string,model?:string,reasoningEffort?:string):Promise<{text:string;sessionId?:string}>{
     if (!inTauri()) throw new Error('Agent execution requires the desktop app.');
     const output=new Channel<Record<string,unknown>>();output.onmessage=onOutput||(()=>{});
-    return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,model,output}).catch(refreshIdentityOnAgentError(provider));
+    return invoke<{text:string;sessionId?:string}>('run_new_agent_conversation',{repositoryId,provider,identityId,mode,prompt,sessionId:sessionId||null,requestId:requestId||null,automationRunId:automationContext?.runId||null,automationCommit:automationContext?.commit||null,refreshCheckout:automationContext?.refreshCheckout||null,trackingRunId:trackingRunId||automationContext?.runId||null,model:model||null,reasoningEffort:reasoningEffort||null,output}).catch(refreshIdentityOnAgentError(provider));
   },
   async reserveAutomationRetry(log:Pick<AutomationLog,'automationId'|'repositoryId'|'runId'>,input:string,definitionRevision:string,successorId:string,automatic:boolean,deferred:boolean):Promise<{state:'reserved'|'busy'|'unavailable'|'successor';successorId?:string}>{
     if(!inTauri())return {state:'reserved',successorId};

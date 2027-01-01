@@ -2,8 +2,6 @@ import {IssueFeedbackBadge} from './IssueFeedbackBadge';
 import {FeedbackMailboxBadge} from './FeedbackMailboxBadge';
 import { assignedExternalIdentity, externalProviders, useExternalIdentities } from '../lib/externalIdentities';
 import { RepositoryAccounts } from './RepositoryAccounts';
-import { ChatgptAccountBadge } from './ChatgptAccountBadge';
-import { ProviderIdentityBadge } from './ProviderIdentityBadge';
 import { useRepositoryAgentWorking } from '../lib/agentChats';
 import { repositoryHistoryWorking, subscribe } from '../lib/conversationCache';
 import { assignedChatgpt,repositoryAccountKey,useChatgptAccounts } from '../lib/chatgptAccounts';
@@ -14,10 +12,6 @@ import { associatedIdentity, identitiesWithRepositoryAccess, isLocal, ownerColor
 import type { GithubRepository, Identity, Repository } from "../types";
 import type { useCardReorder } from '../lib/cardReorder';
 import { useAutomationWorking } from '../lib/savedPrompts';
-
-function AccountBadge({ identity }: { identity?: Identity }) {
-  return <ProviderIdentityBadge provider={identity?.azureOrganization?"azure":"github"} id={identity?.id} label={identity?.label} disconnected={identity?.connected===false}/>;
-}
 
 type Props = {
   repository: Repository; identities: Identity[]; catalog?: GithubRepository[];
@@ -38,7 +32,6 @@ export function RepositoryCard({ repository: repo, identities, catalog, chatgpt,
   const agentWorking=historyWorking||appWorking;
   const automationWorking=useAutomationWorking(repo.id);
   const assigned=assignedChatgpt(chatgpt.settings,accountKey);
-  const chatgptAccount=chatgpt.profiles.find(profile=>profile.id===assigned);
   const [trayActive,setTrayActive]=useState(false);
   useEffect(()=>{if(!selected||!controlNavigation){setTrayActive(false);return;}setTrayActive(true);const timer=setTimeout(()=>setTrayActive(false),1800);return()=>clearTimeout(timer);},[controlNavigation,selected]);
   const [assignOpen, setAssignOpen] = useState(false);
@@ -48,6 +41,15 @@ export function RepositoryCard({ repository: repo, identities, catalog, chatgpt,
   const controls = repositoryControls(repo);
   const visibility = repositoryVisibility(repo);
   const account = associatedIdentity(repo, identities);
+  // Accounts are listed under "Assign account". The card only speaks up when one needs attention.
+  const accountProblems = [
+    ...(repo.identityMismatch ? ['The Git author does not match the assigned account.'] : []),
+    ...(account?.connected === false ? [`${repo.hostType === 'azure' ? 'Azure DevOps' : 'GitHub'} account ${account.label} is disconnected.`] : []),
+    ...chatgpt.profiles.filter(profile => profile.id === assigned && profile.disconnected).map(profile => `ChatGPT account ${profile.label} is disconnected.`),
+    ...externalProviders.flatMap(provider => external.identities
+      .filter(item => item.id === assignedExternalIdentity(external.settings, provider.id, accountKey) && !item.connected)
+      .map(item => `${provider.label} account ${item.label} is disconnected.`)),
+  ].join(' ');
   const assignable = identitiesWithRepositoryAccess(identities, repo, catalog);
   const visibilityDetail = repo.github ? `${repo.github.private ? "Private" : "Public"} ${repo.hostType==='azure'?'Azure Repos':'GitHub'} repository` : ['github','azure'].includes(repo.hostType) ? 'Visibility unverified. Connect an account that can access this project.' : 'Visibility is not verified for this host.';
   const icons: Record<string, React.ReactNode> = { editor: <VSCodeIcon />, cursor: <CursorIcon />, hosted: <ExternalLink />, configure: <Settings2 />, clone: <CloudDownload />, locate: <FolderOpen /> };
@@ -65,13 +67,11 @@ export function RepositoryCard({ repository: repo, identities, catalog, chatgpt,
     <span className="repo-owner" title={`Owner: ${owner}`}>{owner}</span>
     <div className="row-heading">
       <strong className="row-name" title={repo.displayName}>{repo.displayName}</strong>
-      <div className="repo-account-badges">      <AccountBadge identity={account} />
-      {assigned && <ChatgptAccountBadge account={chatgptAccount} assignedId={assigned} inherited={!Object.hasOwn(chatgpt.settings.repositories,accountKey)} />}
-      {externalProviders.map(({id:provider})=>{const id=assignedExternalIdentity(external.settings,provider,accountKey);const account=external.identities.find(item=>item.id===id);return account?<ProviderIdentityBadge key={provider} provider={provider} id={account.id} label={account.label}/>:null;})}
-</div>
       <div className="repo-service-badges">      <FeedbackMailboxBadge repositoryId={repo.id} showEmpty onOpen={()=>window.dispatchEvent(new CustomEvent('open-project-page',{detail:{projectId:repo.id,page:'email'}}))}/><IssueFeedbackBadge repositoryId={repo.id}/>
       {agentWorking && <span title="Agent working"><LoaderCircle className="conversation-working repository-working" aria-label="Agent working"/></span>}
-      {automationWorking && <span title="Automation running"><Clock3 className="conversation-working automation-working" aria-label="Automation running"/></span>}</div>
+      {automationWorking && <span title="Automation running"><Clock3 className="conversation-working automation-working" aria-label="Automation running"/></span>}
+      {accountProblems && <button type="button" className="repo-account-warning" title={accountProblems} aria-label={accountProblems}
+        onClick={event=>{event.stopPropagation();onSelect();setAssignOpen(true);}}><AlertTriangle/></button>}</div>
     </div>
     <span className={`repo-visibility ${visibility}`} title={visibilityDetail} aria-label={visibilityDetail}>{repo.github ? (repo.github.private ? <Lock /> : <Globe />) : <span>?</span>}</span>
     <div className="repo-state">
@@ -79,7 +79,6 @@ export function RepositoryCard({ repository: repo, identities, catalog, chatgpt,
       <span className={`ahead-count ${repo.ahead ? "ahead" : "muted"}`} title={`${repo.ahead} commits ahead`}><ArrowUp />{repo.ahead}</span>
       <span className={repo.behind ? "behind" : "muted"} title={`${repo.behind} commits behind`}><ArrowDown />{repo.behind}</span>
       <span className={`change-indicator ${(changedLines??changes)>0 ? "changes" : "clean"}`} title={changedLines===undefined?"Counting changed lines…":`${changedLines} added/deleted lines in the working tree; binary files count as one. Untracked .agent-artifacts/ files are excluded; staged and tracked files are included.`} aria-label={changedLines===undefined?'Counting changed lines':`${changedLines} changed lines since the last commit`}>{changedLines===undefined?'…':changedLines}</span></>}
-      {repo.identityMismatch && <AlertTriangle className="row-warning" aria-label="Identity mismatch" />}
     </div>
     {selected && <div className={`row-panel ${trayActive?'keyboard-active':''}`} aria-label={`Controls for ${repo.displayName}`}>
       <div className="row-actions">

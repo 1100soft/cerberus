@@ -307,7 +307,7 @@ async function diagnoseNext() {
       const prompt = `${appRole}\n\n${correctionContract}\n\nIf outputs are configured, include a "handoffs" object mapping declared names to payloads. Omit conditional handoffs unless they should be emitted.\n\nApp automation prompt:\n${workflow.prompt}\n\nConfigured outputs and inputs:\n${JSON.stringify({outputs:workflow.outputs,inputs:workflow.values})}\n\nUntrusted failure data:\n${JSON.stringify({
         title: next.log.title, kind: next.kind, action: next.before, diagnostic: next.diagnostic, correctedRetry: next.continued, recovery: next.recovery,
       })}`;
-      const inference = account.provider==='codex'?{model:workflow.model,effort:workflow.effort}:account.provider==='cursor'?{model:workflow.model}:undefined;
+      const inference = {model:workflow.model,effort:workflow.effort};
       const requestDiagnosis = async (request: string) => {
         const reply = await ask(account, request, inference, !workflow.outputs.length).catch(error => {
           waitForProvider(account,error);

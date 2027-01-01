@@ -8,7 +8,23 @@ export type Capabilities={models:ModelOption[];runtime?:{executable:string;versi
 type Window={usedPercent:number;windowDurationMins?:number;resetsAt?:number};
 const cache=new Map<string,{time:number;value:Capabilities}>();
 const requests=new Map<string,Promise<Capabilities>>();
-function fetchCapabilities(id:string){let request=requests.get(id);if(!request){request=invoke<Capabilities>('chatgpt_capabilities',{profileId:id}).then(value=>{cache.set(id,{time:Date.now(),value});return value;}).catch(error=>{cache.delete(id);throw error;}).finally(()=>requests.delete(id));requests.set(id,request);}return request;}
+const attempted=new Map<string,number>();
+type CapabilityAccount={id:string;provider:string;subscription?:boolean;disconnected?:boolean};
+/** Identifies an account whose models can be listed. ChatGPT profiles use their plain id; other providers a tuple. */
+export function capabilityKey(account?:CapabilityAccount,connected=false){
+ if(!account||account.disconnected)return undefined;
+ if(account.provider==='codex')return account.subscription?account.id:undefined;
+ return JSON.stringify([account.provider,connected?'connected':'profile',account.id]);
+}
+const otherProvider=(key:string)=>key.startsWith('[');
+function queryCapabilities(key:string){
+ if(!otherProvider(key))return invoke<Capabilities>('chatgpt_capabilities',{profileId:key});
+ const [provider,accountKind,accountId]=JSON.parse(key) as string[];
+ return invoke<Capabilities>('provider_capabilities',{provider,accountId,accountKind});
+}
+// Other providers answer by starting their CLI, so ask them less often.
+const due=(key:string)=>Date.now()-(attempted.get(key)||0)>=(otherProvider(key)?300_000:0);
+function fetchCapabilities(id:string){let request=requests.get(id);if(!request){attempted.set(id,Date.now());request=queryCapabilities(id).then(value=>{cache.set(id,{time:Date.now(),value});return value;}).catch(error=>{cache.delete(id);throw error;}).finally(()=>requests.delete(id));requests.set(id,request);}return request;}
 export function commonCapabilities(values:Capabilities[]):Capabilities {
  const first=values[0];
  const errors=values.map(value=>value.modelsError).filter(Boolean);
@@ -21,9 +37,9 @@ export function useChatgptCapabilities(account?:string|string[]){
  useEffect(()=>{let live=true;const refresh=(force=false)=>{
   if(!ids.length || !inTauri())return;
   const saved=ids.map(id=>cache.get(id));
-  if(!force && saved.every(value=>value && Date.now()-value.time<60000)){setState({id,data:commonCapabilities(saved.map(value=>value!.value))});return;}
+  if(!force && saved.every((value,index)=>value && Date.now()-value.time<(otherProvider(ids[index])?300_000:60_000))){setState({id,data:commonCapabilities(saved.map(value=>value!.value))});return;}
   void Promise.all(ids.map(fetchCapabilities)).then(values=>{if(live)setState({id,data:commonCapabilities(values)});}).catch(error=>{if(live)setState({id,error:String(error)});});
- };const force=()=>refresh(true);refresh();const interval=setInterval(force,60000);window.addEventListener('chatgpt-usage-refresh',force);window.addEventListener('agent-configuration-changed',force);return()=>{live=false;clearInterval(interval);window.removeEventListener('chatgpt-usage-refresh',force);window.removeEventListener('agent-configuration-changed',force);};},[id]);
+ };const force=()=>refresh(true);const tick=()=>{if(ids.some(due))force();};const usage=()=>{if(!ids.some(otherProvider))force();};refresh();const interval=setInterval(tick,60000);window.addEventListener('chatgpt-usage-refresh',usage);window.addEventListener('agent-configuration-changed',force);return()=>{live=false;clearInterval(interval);window.removeEventListener('chatgpt-usage-refresh',usage);window.removeEventListener('agent-configuration-changed',force);};},[id]);
  return state.id===id ? state : {};
 }
 function snapshots(data?:Capabilities){

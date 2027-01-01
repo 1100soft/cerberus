@@ -19,12 +19,15 @@ const hookSource=complete.replace(/^import .*;\n/gm,'');
 const fixturePrefix=`
 let hookState={},effect,cleanup,refresh,fail=false;
 const localStorage={getItem:()=>null};
-const window={addEventListener:(name,fn)=>{refresh=fn;},removeEventListener:()=>{}};
+const events={};let tick;
+const setInterval=fn=>{tick=fn;return 0;};const clearInterval=()=>{};
+const window={addEventListener:(name,fn)=>{refresh=fn;events[name]=fn;},removeEventListener:()=>{}};
 const useState=()=>[hookState,value=>{hookState=value;}];
 const useEffect=fn=>{effect=fn;};
 const useSyncExternalStore=()=>undefined;
 const inTauri=()=>true;
-const invoke=async()=>{if(fail)throw Error('Catalog offline');return {models:[{model:'available-model'}],usageError:'Usage check unavailable'};};
+export const requests_=[];
+const invoke=async(command,args)=>{requests_.push([command,args]);if(fail)throw Error('Catalog offline');return {models:[{model:'available-model'}],usageError:'Usage check unavailable'};};
 `;
 const fixtureSuffix=`
 export async function verifyRefresh(){
@@ -35,6 +38,17 @@ export async function verifyRefresh(){
  cleanup();const other=useChatgptCapabilities('second');if(other.data)throw Error('Catalog leaked across accounts');
  cleanup=effect();await new Promise(resolve=>setTimeout(resolve,0));cleanup();
 }
+export async function verifyProvider(){
+ const settle=()=>new Promise(resolve=>setTimeout(resolve,0));fail=false;requests_.length=0;
+ const key=capabilityKey({id:'claude:one',provider:'claude'},true);
+ useChatgptCapabilities(key);cleanup=effect();await settle();
+ if(JSON.stringify(requests_)!==JSON.stringify([['provider_capabilities',{provider:'claude',accountId:'claude:one',accountKind:'connected'}]]))throw Error('Wrong provider query '+JSON.stringify(requests_));
+ tick();events['chatgpt-usage-refresh']();await settle();
+ if(requests_.length!==1)throw Error('Polling started the provider CLI again');
+ events['agent-configuration-changed']();await settle();
+ if(requests_.length!==2)throw Error('A configuration change kept the old catalog');
+ cleanup();
+}
 `;
 const fixtureCode=ts.transpileModule(fixturePrefix+hookSource+fixtureSuffix,{compilerOptions:{module:ts.ModuleKind.ESNext,target:ts.ScriptTarget.ES2022}}).outputText;
 const fixture=await import(`data:text/javascript;base64,${Buffer.from(fixtureCode).toString('base64')}`);
@@ -42,3 +56,9 @@ await fixture.verifyRefresh();
 assert.deepEqual(fixture.commonCapabilities([{models:[{model:'shared'},{model:'first-only'}]},{models:[{model:'shared'}]}]).models,[{model:'shared'}]);
 assert.deepEqual(fixture.commonCapabilities([{models:[{model:'shared'}]},{models:[],modelsError:'Unavailable'}]).models,[]);
 console.log('Codex runtime catalogs survive usage warnings and remain isolated by account; multiple accounts use their intersection');
+await fixture.verifyProvider();
+assert.equal(fixture.capabilityKey({id:'plan',provider:'codex',subscription:true}),'plan');
+assert.equal(fixture.capabilityKey({id:'api',provider:'codex'}),undefined);
+assert.equal(fixture.capabilityKey({id:'claude:one',provider:'claude',disconnected:true},true),undefined);
+assert.notEqual(fixture.capabilityKey({id:'same',provider:'cursor'},true),fixture.capabilityKey({id:'same',provider:'cursor'}));
+console.log('Other providers list models through their own account and are not polled every minute');

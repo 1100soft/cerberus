@@ -22,3 +22,9 @@ streamed writer-conflict diagnostic and generic exit rejection allow retry
 with the original session and without duplicating the prompt. When changing
 the adapter, verify that observed turn activity and unrelated diagnostics
 cannot grant retry through this fallback.
+
+## Architect coordinator ownership
+
+`ConversationStore` explicitly unlocks the Architect coordinator file on
+drop. Provider child processes can inherit a handle, so closing the parent's
+handle alone can leave a subsequent Cerberus process unable to claim the queue.

@@ -2,7 +2,7 @@ import { useImperativeHandle, useLayoutEffect, useRef, type ComponentProps, type
 import { matchesShortcut, shortcuts } from '../lib/shortcuts';
 import { ArrowUp, SquarePen } from 'lucide-react';
 import { Select } from './Select';
-import { chooseEffort, chooseModel, useChatgptCapabilities, useSelectedEffort, useSelectedModel } from '../lib/chatgptCapabilities';
+import { capabilityKey, chooseEffort, chooseModel, useChatgptCapabilities, useSelectedEffort, useSelectedModel, type ModelOption } from '../lib/chatgptCapabilities';
 import type { AgentProfile } from '../lib/agentChats';
 
 export function ConversationPermissions({ label, value, disabled, onChange, app }: {
@@ -22,30 +22,45 @@ export function ConversationSend({ disabled, fresh, title, onClick }: {
   </button>;
 }
 
-export function useConversationModel(profile?: AgentProfile) {
-  const capabilities = useChatgptCapabilities(profile?.subscription && !profile.disconnected ? profile.id : undefined);
-  const models = capabilities.data?.models || [];
-  const fallback = (models.find(model => model.isDefault) || models[0])?.model;
-  const preferred = useSelectedModel(profile?.subscription ? profile.id : undefined, fallback);
-  const model = models.find(item => item.model === preferred) || models.find(item => item.model === fallback);
-  const effort = useSelectedEffort(profile?.subscription ? profile.id : undefined, model);
-  return { capabilities, model: model?.model, effort };
+/** The saved choice is sent while a catalog is loading or unavailable, so the picker must show it too. */
+export function resolveModel(codex: boolean, models: ModelOption[], preferred?: string) {
+  if (!codex) return preferred && (!models.length || models.some(item => item.model === preferred)) ? preferred : undefined;
+  return (models.find(item => item.model === preferred) || models.find(item => item.isDefault) || models[0])?.model;
 }
 
-export function ConversationModelControls({ profile, model, effort, capabilities, disabled, onModelChange }: {
-  profile?: AgentProfile; model?: string; effort?: string; disabled?: boolean;
+export function useConversationModel(profile?: AgentProfile, connected = false) {
+  const key = capabilityKey(profile, connected);
+  const capabilities = useChatgptCapabilities(key);
+  const models = capabilities.data?.models || [];
+  const preferred = useSelectedModel(key);
+  const model = key ? resolveModel(profile?.provider === 'codex', models, preferred) : undefined;
+  const effort = useSelectedEffort(key, models.find(item => item.model === model)) || undefined;
+  return { capabilities, model, effort };
+}
+
+const providerNames: Record<string, string> = { codex: 'Codex', cursor: 'Cursor', claude: 'Claude', copilot: 'Copilot' };
+
+export function ConversationModelControls({ profile, connected = false, model, effort, capabilities, disabled, onModelChange }: {
+  profile?: AgentProfile; connected?: boolean; model?: string; effort?: string; disabled?: boolean;
   capabilities: ReturnType<typeof useChatgptCapabilities>; onModelChange?: (value: string) => void;
 }) {
+  const key = capabilityKey(profile, connected);
   const models = capabilities.data?.models || [];
-  const efforts = models.find(item => item.model === model)?.supportedReasoningEfforts || [];
-  if (!profile?.subscription || !model || !models.length) return null;
+  const selected = models.find(item => item.model === model);
+  const efforts = selected?.supportedReasoningEfforts || [];
+  const codex = profile?.provider === 'codex';
+  if (!profile || !key || (codex ? !model || !models.length : !model && !models.length)) return null;
+  const name = providerNames[profile.provider] || 'Agent';
   return <>
-    <Select label="Codex model" value={model} disabled={disabled}
-      onChange={onModelChange || (value => chooseModel(profile.id, value))}
-      options={models.map(item => ({value:item.model,label:item.displayName}))}/>
-    {efforts.length > 0 && <Select label="Codex reasoning effort" value={effort!} disabled={disabled}
-      onChange={value=>chooseEffort(profile.id,model,value)}
-      options={efforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))}/>}
+    <Select label={`${name} model`} value={model || ''} disabled={disabled}
+      onChange={onModelChange || (value => chooseModel(key, value))}
+      options={[...(codex ? [] : [{value:'',label:'Provider default'}]),
+        ...(model && !selected ? [{value:model,label:model}] : []),
+        ...models.map(item => ({value:item.model,label:item.displayName}))]}/>
+    {model && efforts.length > 0 && <Select label={`${name} reasoning effort`} value={effort || ''} disabled={disabled}
+      onChange={value=>chooseEffort(key,model,value)}
+      options={[...(selected?.defaultReasoningEffort ? [] : [{value:'',label:'Default effort'}]),
+        ...efforts.map(item=>({value:item.reasoningEffort,label:item.reasoningEffort}))]}/>}
   </>;
 }
 

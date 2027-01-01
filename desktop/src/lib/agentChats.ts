@@ -401,7 +401,7 @@ export async function sendAgentMessage(repositoryId: string, profile: AgentProfi
     void api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,task,target?.sessionId,externalRequestId,event=>{
       const current=getAgentChat(id);
       if(current)updateAgentChat(id,externalEventPatch(event,current));
-    },automationContext,trackingRunId||automationContext?.runId||id).then(result=>{
+    },automationContext,trackingRunId||automationContext?.runId||id,record.model,record.reasoningEffort).then(result=>{
       const current=getAgentChat(id);
       if(!current)return;
       updateAgentChat(id,{
@@ -465,7 +465,7 @@ export function waitForAgentChat(id:string,timeoutMs=960_000):Promise<string>{
   });
 }
 
-export async function runExternalAutomation(repositoryId:string,profile:AgentProfile,prompt:string,mode:'analyze'|'edit'|'full',conversationName?:string,automationContext?:AutomationAgentContext,onStarted?:(chatId:string)=>void,retryChatId?:string,trackingRunId?:string,model?:string):Promise<{text:string;chatId:string}>{
+export async function runExternalAutomation(repositoryId:string,profile:AgentProfile,prompt:string,mode:'analyze'|'edit'|'full',conversationName?:string,automationContext?:AutomationAgentContext,onStarted?:(chatId:string)=>void,retryChatId?:string,trackingRunId?:string,model?:string,reasoningEffort?:string):Promise<{text:string;chatId:string}>{
   const existing=retryChatId?getAgentChat(retryChatId):undefined;
   if(existing&&existing.profile.id!==profile.id)throw new Error("Retry requires the original agent account.");
   automationContext=automationContext||existing?.automationContext;
@@ -474,9 +474,9 @@ export async function runExternalAutomation(repositoryId:string,profile:AgentPro
   const architectTurn=turnMetadata(profile,mode,automationContext,trackingRunId,false);
   const messages:CodexMessage[]=[{architectTurn,id:crypto.randomUUID(),role:'user',createdAt:Date.now(),text:prompt},{architectTurn,id:crypto.randomUUID(),role:'assistant',createdAt:Date.now(),text:''}];
   const externalRequestId=crypto.randomUUID();
-  const record:AgentChat={architectTurn,externalRequestId,externalAutomation:true,automationContext,model,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
+  const record:AgentChat={architectTurn,externalRequestId,externalAutomation:true,automationContext,model,reasoningEffort,id,repositoryId,profile,mode,archived:existing?.archived,session:existing?.session,name:existing?.name||conversationName||prompt.slice(0,100),messages:existing?.session?[...existing.messages,...messages]:messages,status:'Working…',activity:'',running:true,updatedAt:Date.now()};chats=existing?chats.map(chat=>chat.id===id?record:chat):[record,...chats];persist(id);emit();onStarted?.(id);
   try{
-    const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,externalRequestId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id,model);
+    const result=await api.runNewAgentConversation(repositoryId,profile.provider,profile.id,mode,prompt,existing?.session?.sessionId,externalRequestId,event=>{const chat=getAgentChat(id);if(chat)updateAgentChat(id,{activity:(chat.activity+'\n'+JSON.stringify(event)).slice(-2_000_000),...externalEventPatch(event,chat)});},automationContext,trackingRunId||automationContext?.runId||id,model,reasoningEffort);
     updateAgentChat(id,{running:false,status:'Completed',automationRetry:false,session:result.sessionId?{sessionId:result.sessionId,provider:profile.provider,source:'app'}:existing?.session,messages:[...record.messages.slice(0,-1),{...messages[1],text:result.text||'Completed without a text response.'}]});
     window.dispatchEvent(new CustomEvent('saved-prompt-finished',{detail:{repositoryId,provider:profile.provider}}));
     return {text:result.text||'Completed',chatId:id};

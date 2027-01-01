@@ -70,7 +70,7 @@ versions are locked together. Remote images remain text placeholders.
 ## Data flow
 
 1. Rust lists local projects from SQLite and discovers hosted repositories through the GitHub and Azure DevOps adapters. `lib/repositories.ts` merges these into the visible project list.
-2. `components/RepositoryCard.tsx` renders project status, assigned provider badges, and available agent activity. Local app-run status comes from `lib/agentChats.ts`; loaded provider status comes from `lib/conversationCache.ts`.
+2. `components/RepositoryCard.tsx` renders project status, a warning when an assigned account needs attention, and available agent activity. Local app-run status comes from `lib/agentChats.ts`; loaded provider status comes from `lib/conversationCache.ts`.
 3. `components/CodexHistory.tsx` requests only enabled providers. `lib/conversationCache.ts` caches thread lists and messages, deduplicates requests, and refreshes the selected project on focus and a timer. `lib/conversationDisplay.ts` folds consecutive assistant updates under one final response; `components/AgentActivity.tsx` opens all updates with one disclosure.
 4. `components/IdentitiesPanel.tsx` renders connected hosting and agent identity cards. `components/IdentitySignIn.tsx` is the single sign-in control used there and in the Agent header. Account initials are chosen and persisted by `lib/identityInitials.ts`, with the editor in `components/IdentityCard.tsx`.
 5. UI colors should refer to `src/palette.css`. Dropdowns must use `components/Select.tsx` as specified in `AGENTS.md`.

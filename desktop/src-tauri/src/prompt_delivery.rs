@@ -104,6 +104,7 @@ pub fn new_cli_conversation(
     output: Option<tauri::ipc::Channel<Value>>,
     tracking: Option<std::collections::HashMap<String, String>>,
     model: Option<&str>,
+    reasoning_effort: Option<&str>,
 ) -> Result<Value, OperationFailure> {
     let result = new_cli_conversation_inner(
         root,
@@ -118,11 +119,18 @@ pub fn new_cli_conversation(
         output.clone(),
         tracking,
         model,
+        reasoning_effort,
     );
     if let (Err(failure), Some(output)) = (&result, &output) {
         let _ = output.send(failure.event());
     }
     result
+}
+
+fn model_args<'a>(model: Option<&'a str>, effort: Option<&'a str>) -> Vec<&'a str> {
+    [("--model", model), ("--effort", effort)].into_iter()
+        .filter_map(|(flag, value)| Some([flag, value.filter(|value| !value.is_empty())?]))
+        .flatten().collect()
 }
 
 fn new_cli_conversation_inner(
@@ -138,6 +146,7 @@ fn new_cli_conversation_inner(
     output: Option<tauri::ipc::Channel<Value>>,
     tracking: Option<std::collections::HashMap<String, String>>,
     model: Option<&str>,
+    reasoning_effort: Option<&str>,
 ) -> Result<Value, OperationFailure> {
     if !matches!(provider, "cursor" | "claude") || !matches!(mode, "analyze" | "edit" | "full") {
         return Err(OperationFailure::preflight(
@@ -206,9 +215,8 @@ fn new_cli_conversation_inner(
         .stderr(Stdio::piped());
     if provider == "cursor" {
         command.args(["--print", "--output-format", "json"]);
-        if let Some(model) = model.filter(|value| !value.is_empty()) {
-            command.args(["--model", model]);
-        }
+        // Cursor does not list which effort levels a model supports, so none is offered.
+        command.args(model_args(model, None));
         if repository_key.is_none() {
             // The App agent uses a fresh, empty Cerberus-owned directory.
             command
@@ -239,6 +247,7 @@ fn new_cli_conversation_inner(
                 "acceptEdits"
             },
         ]);
+        command.args(model_args(model, reasoning_effort));
         if let Some(id) = session_id {
             command.args(["--resume", id]);
         }
@@ -424,6 +433,11 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
     #[test] fn rejects_ambiguous_or_unsafe_session_ids() {
         assert!(valid_id("abc-123"));
         for id in ["", "editor:abc", "../other", "a/b", "--force"] {assert!(!valid_id(id),"{id}");}
+    }
+    #[test] fn only_chosen_models_reach_the_cli() {
+        assert_eq!(model_args(Some("opus"),Some("high")),["--model","opus","--effort","high"]);
+        assert_eq!(model_args(Some("opus"),Some("")),["--model","opus"]);
+        assert!(model_args(Some(""),None).is_empty());
     }
     #[test] fn copilot_editor_chat_is_handoff_only() {
         let service=CodexService::new("/missing".into());let cursor=CursorService::new("/missing".into());
