@@ -76,7 +76,10 @@ versions are locked together. Remote images remain text placeholders.
 5. UI colors should refer to `src/palette.css`. Dropdowns must use `components/Select.tsx` as specified in `AGENTS.md`.
 6. `lib/automationStore.ts` stores automation definitions. `lib/savedPrompts.ts` checks due triggers while the app is running. Agent jobs start new in-app conversations per selected project. Shell jobs run scripts through `shell_automation.rs`. Older fixed Git jobs remain runnable, and exact-session jobs are disabled migration candidates. See [automation](saved-prompts.md) for recovery behavior.
 
-Conversation storage is read in bounded pages, newest first. The Projects pane
+Conversation storage is read in bounded pages, newest first. A finished run's raw
+provider stream (`activity`) stays in the native store: pages and direct reads send
+it empty with `activityStored`, and saving such a record keeps the stored text. Run
+log listings reuse parsed summaries until a log file changes. The Projects pane
 also resolves missing conversations by ID from the selected project's automation
 history. Stored transcript delivery and provider visibility are independent.
 Running automation log checkpoints preserve routing metadata in the same cache

@@ -59,6 +59,7 @@ jobs:
         node scripts/check-chatgpt-capabilities.mjs
         node scripts/check-conversation-display.mjs
         node scripts/check-conversation-activity.mjs
+        node scripts/check-conversation-list.mjs
         node scripts/check-coalesced-refresh.mjs
         node scripts/check-mail-providers.mjs
         node scripts/check-feedback-folders.mjs

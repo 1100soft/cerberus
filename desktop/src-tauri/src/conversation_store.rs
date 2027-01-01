@@ -18,7 +18,19 @@ pub struct Page {
     next: Option<Cursor>,
 }
 const PAGE_BYTES: usize = 4_000_000;
-const PAGE_ROWS: usize = 32;
+const PAGE_ROWS: usize = 128;
+
+/// The raw provider stream of a finished run is almost all of a record. The WebView
+/// keeps every conversation in memory and never shows that stream, so mark it as
+/// stored here instead of sending it. `save` restores it from the same mark.
+const ACTIVITY_STORED: &str = "activityStored";
+fn without_activity(mut chat: Value) -> Value {
+    if chat["activity"].as_str().is_some_and(|text| !text.is_empty()) {
+        chat["activity"] = "".into();
+        chat[ACTIVITY_STORED] = true.into();
+    }
+    chat
+}
 
 pub struct ConversationStore(Mutex<Connection>, PathBuf, Mutex<Option<File>>);
 impl ConversationStore {
@@ -112,8 +124,15 @@ impl ConversationStore {
         transaction.commit().map_err(|e| e.to_string())?;
         Ok(next)
     }
-    pub fn save(&self, chat: Value) -> Result<(), String> {
-        let id = chat["id"].as_str().ok_or("Missing conversation ID")?;
+    pub fn save(&self, mut chat: Value) -> Result<(), String> {
+        let stored = chat
+            .as_object_mut()
+            .and_then(|record| record.remove(ACTIVITY_STORED))
+            == Some(Value::Bool(true));
+        let id = chat["id"]
+            .as_str()
+            .ok_or("Missing conversation ID")?
+            .to_owned();
         if id.is_empty()
             || id.len() > 128
             || !id
@@ -131,11 +150,23 @@ impl ConversationStore {
         let updated = chat["updatedAt"]
             .as_i64()
             .ok_or("Missing conversation timestamp")?;
+        let connection = self.0.lock().map_err(|e| e.to_string())?;
+        if stored && chat["activity"].as_str().is_none_or(str::is_empty) {
+            let activity: Option<Option<String>> = connection
+                .query_row(
+                    "SELECT json_extract(payload, '$.activity') FROM conversations WHERE id=?1",
+                    [&id],
+                    |row| row.get(0),
+                )
+                .optional()
+                .map_err(|e| e.to_string())?;
+            chat["activity"] = activity.flatten().unwrap_or_default().into();
+        }
         let payload = serde_json::to_string(&chat).map_err(|e| e.to_string())?;
         if payload.len() > 16_000_000 {
             return Err("Conversation exceeds the 16 MB record limit".into());
         }
-        self.0.lock().map_err(|e|e.to_string())?.execute("INSERT INTO conversations VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE excluded.updated >= conversations.updated",params![id,updated,payload]).map_err(|e|e.to_string())?;
+        connection.execute("INSERT INTO conversations VALUES (?1,?2,?3) ON CONFLICT(id) DO UPDATE SET updated=excluded.updated,payload=excluded.payload WHERE excluded.updated >= conversations.updated",params![id,updated,payload]).map_err(|e|e.to_string())?;
         Ok(())
     }
     pub fn page(&self, before: Option<Cursor>) -> Result<Page, String> {
@@ -159,9 +190,9 @@ impl ConversationStore {
         let mut bytes: usize = 0;
         while let Some(row) = rows.next().map_err(|e| e.to_string())? {
             let payload: String = row.get(2).map_err(|e| e.to_string())?;
-            if records.len() == PAGE_ROWS
-                || !records.is_empty() && bytes + payload.len() > PAGE_BYTES
-            {
+            let record = without_activity(serde_json::from_str(&payload).map_err(|e| e.to_string())?);
+            let size = serde_json::to_vec(&record).map_err(|e| e.to_string())?.len();
+            if records.len() == PAGE_ROWS || !records.is_empty() && bytes + size > PAGE_BYTES {
                 return Ok(Page {
                     records,
                     next: cursor,
@@ -171,8 +202,8 @@ impl ConversationStore {
                 id: row.get(0).map_err(|e| e.to_string())?,
                 updated: row.get(1).map_err(|e| e.to_string())?,
             });
-            bytes += payload.len();
-            records.push(serde_json::from_str(&payload).map_err(|e| e.to_string())?);
+            bytes += size;
+            records.push(record);
         }
         Ok(Page {
             records,
@@ -186,7 +217,11 @@ impl ConversationStore {
             params![id, repository_id], |row| row.get(0)
         ).optional().map_err(|e| e.to_string())?;
         payload
-            .map(|content| serde_json::from_str(&content).map_err(|e| e.to_string()))
+            .map(|content| {
+                serde_json::from_str(&content)
+                    .map(without_activity)
+                    .map_err(|e| e.to_string())
+            })
             .transpose()
     }
     pub fn list(&self) -> Result<Vec<Value>, String> {
@@ -232,8 +267,8 @@ mod tests {
         for id in ["published", "architect"] {
             store
                 .save(serde_json::json!({
-                    "id":id,"repositoryId":"repo","profile":{},"messages":[],
-                    "updatedAt":20,"activity":"a".repeat(3_000_000)
+                    "id":id,"repositoryId":"repo","profile":{},"updatedAt":20,
+                    "messages":[{"text":"a".repeat(3_000_000)}]
                 }))
                 .unwrap();
         }
@@ -244,6 +279,46 @@ mod tests {
         assert!(second.next.is_none());
         assert!(store.read("architect", "other").unwrap().is_none());
         assert!(store.read("architect", "repo").unwrap().is_some());
+    }
+
+    #[test]
+    fn history_omits_stored_activity_and_saving_it_back_keeps_the_text() {
+        let root = tempfile::tempdir().unwrap();
+        let store = ConversationStore::open(root.path()).unwrap();
+        for id in ["first", "second"] {
+            store
+                .save(serde_json::json!({
+                    "id":id,"repositoryId":"repo","profile":{},"messages":[],
+                    "updatedAt":20,"activity":"a".repeat(3_000_000)
+                }))
+                .unwrap();
+        }
+        // The omitted stream does not count toward the page size.
+        let page = store.page(None).unwrap();
+        assert_eq!(page.records.len(), 2);
+        assert!(page.next.is_none());
+        assert_eq!(page.records[0]["activity"], "");
+        let mut renamed = store.read("first", "repo").unwrap().unwrap();
+        assert_eq!(renamed["activityStored"], true);
+
+        renamed["name"] = "Renamed".into();
+        store.save(renamed.clone()).unwrap();
+        let saved = |id: &str| {
+            let records = store.list().unwrap();
+            records.into_iter().find(|chat| chat["id"] == id).unwrap()
+        };
+        assert_eq!(saved("first")["name"], "Renamed");
+        assert_eq!(saved("first")["activity"].as_str().unwrap().len(), 3_000_000);
+        assert!(saved("first").get("activityStored").is_none());
+
+        // New output replaces the stored text, and a new turn without the mark clears it.
+        renamed["activity"] = "new output".into();
+        store.save(renamed.clone()).unwrap();
+        assert_eq!(saved("first")["activity"], "new output");
+        renamed["activity"] = "".into();
+        renamed.as_object_mut().unwrap().remove("activityStored");
+        store.save(renamed).unwrap();
+        assert_eq!(saved("first")["activity"], "");
     }
 
     #[test]

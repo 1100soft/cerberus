@@ -46,7 +46,10 @@ const interrupted=conversationFromLog({...log,activity:log.activity+'\n'+JSON.st
 assert.match(interrupted.status,/Interrupted/);assert.equal(interrupted.running,false);
 const newerInterrupted={...record,updatedAt:200,status:'Interrupted'};
 const preserved=conversationFromLog({...log,activity:'Partial output'},record.profile,'Review',newerInterrupted);
-assert.equal(preserved.activity,record.activity);assert.deepEqual(preserved.messages,record.messages);assert.match(preserved.status,/Interrupted/);
+assert.equal(preserved.activity,record.activity);
+const omitted=conversationFromLog({...log,activity:'Partial output'},record.profile,'Review',{...newerInterrupted,activity:'',activityStored:true});
+assert.equal(omitted.activity,'','A shorter log replaced the activity kept by the native store');assert.equal(omitted.activityStored,true);
+assert.deepEqual(preserved.messages,record.messages);assert.match(preserved.status,/Interrupted/);
 assert.equal(conversationFromLog({...log,activity:'Partial output'},record.profile,'Review',{...newerInterrupted,status:'Completed'}).status,'Completed');
 console.log('Durable conversations survive browser quota, live sessions persist, suspend gaps preserve waits, and recovery uses exact run context');
 

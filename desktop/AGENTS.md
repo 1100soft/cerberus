@@ -110,7 +110,10 @@ wait for locks, query credentials, run Git/other processes or access the network
 must be async and dispatch blocking work to spawn_blocking (clone owned state
 before dispatch). Rendering and interaction handlers must not perform synchronous
 I/O or run CPU-intensive non-UI work. Run graph ranking, routing, and comparable
-computation in a Web Worker. Cancel superseded requests and discard stale results.
+computation in a Web Worker. The automation scheduler shares this thread: a slow
+render delays every commit, handoff and delivery. Projects hold thousands of runs
+and chats, so index lists once instead of scanning one inside another, subscribe
+to one project's records, and keep row identities stable. Cancel superseded requests and discard stale results.
 Retain expensive page views and reusable
 bounded session data, render cached results immediately, and revalidate in the
 background. Coalesce reads and parallelize independent pane loads; explicit

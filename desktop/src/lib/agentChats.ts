@@ -9,7 +9,10 @@ export type AgentProfile = {id: string; label: string; provider: string; subscri
 export type ResumeTarget = {sessionId:string; provider:string; source:'app'|'codex-history'|'cursor-history'};
 export type ResumeStatus = {available:boolean; reason:string};
 export type AutomationAgentContext={runId:string;commit?:string;automationId?:string;refreshCheckout?:boolean;architectOrigin?:"maintenance"|"repair"};
-export type AgentChat = {architectTurn?:ArchitectTurn;operationFailure?:StoredOperationFailure;externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string; updatedAt: number; originKey?:string};
+export type AgentChat = {architectTurn?:ArchitectTurn;operationFailure?:StoredOperationFailure;externalRequestId?:string;interactiveArchitect?:boolean;architectSessionKeys?:string[];initialInstruction?:string;automationContext?:AutomationAgentContext;externalAutomation?:boolean;id: string; repositoryId: string; profile: AgentProfile; name: string; archived?:boolean; session?:ResumeTarget; retryable?:boolean;automationRetry?:boolean;stopRequested?:boolean;mode?:string;model?:string;reasoningEffort?:string; messages: CodexMessage[]; status: string; running: boolean; activity: string;
+  /** The native store kept this finished run's `activity` and sent an empty string instead. */
+  activityStored?:boolean;
+  updatedAt: number; originKey?:string};
 export function isInteractiveArchitect(chat:AgentChat, architectId?:string|null) {
   // Earlier versions identified the Architect by its per-project preference
   // and by its hidden role instructions. Automated Architect runs use a checkout.
@@ -323,6 +326,20 @@ export function getAgentChat(id:string) { return chats.find(chat=>chat.id===id);
 export function currentAgentChats(){return chats;}
 export function latestAgentChat(repositoryId:string) { return chats.find(chat=>chat.repositoryId===repositoryId); }
 export function useAgentChats(active=true) { return useSyncExternalStore(listener => { if(!active)return()=>{};listeners.add(listener); return () => { listeners.delete(listener); }; }, () => chats); }
+// Chats in other projects update constantly. A project view keeps the same array,
+// and so skips rendering, until one of its own chats changes.
+const repositoryChats=new Map<string,{source:AgentChat[];chats:AgentChat[]}>();
+export function repositoryAgentChats(repositoryId:string){
+  const held=repositoryChats.get(repositoryId);
+  if(held?.source===chats)return held.chats;
+  const own=chats.filter(chat=>chat.repositoryId===repositoryId);
+  const unchanged=held?.chats.length===own.length&&own.every((chat,index)=>chat===held.chats[index]);
+  const next={source:chats,chats:unchanged?held!.chats:own};
+  repositoryChats.set(repositoryId,next);
+  return next.chats;
+}
+export function useRepositoryChats(repositoryId:string,active=true){return useSyncExternalStore(listener=>active?subscribeAgentChats(listener):()=>{},()=>repositoryAgentChats(repositoryId));}
+export function useArchitectProjectBusy(repositoryId:string){return useSyncExternalStore(subscribeAgentChats,()=>architectProjectBusy(repositoryId));}
 export function useAgentsRunning(){return useSyncExternalStore(subscribeAgentChats,()=>chats.some(chat=>chat.running));}
 export function useRepositoryAgentWorking(repositoryId:string){return useSyncExternalStore(listener=>{listeners.add(listener);return()=>{listeners.delete(listener);};},()=>chats.some(chat=>chat.repositoryId===repositoryId&&chat.running));}
 export function renameAgentChat(id:string, name:string) { const next=name.trim(); if(!next)return; chats=chats.map(chat=>chat.id===id?{...chat,name:next}:chat);persist(id);emit(); }

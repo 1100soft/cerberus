@@ -59,7 +59,7 @@ pub struct Entry {
 }
 #[derive(Clone,Serialize,Deserialize)]
 pub struct LogEvent { pub at:i64,pub stream:String,pub text:String }
-#[derive(Serialize)]
+#[derive(Clone,Serialize)]
 #[serde(rename_all="camelCase")]
 pub struct Summary {#[serde(skip_serializing_if="Option::is_none")] pub triage:Option<Triage>,pub automation_id:String,pub title:Option<String>,pub emitted_handoffs:Option<Vec<String>>,pub conversation_id:Option<String>, #[serde(flatten)] pub context:Context,pub repository_id:String,pub run_id:String,pub created_at:i64,pub kind:String,pub status:String }
 fn valid(value:&str)->bool{!value.is_empty()&&value.len()<=128&&value.bytes().all(|byte|byte.is_ascii_alphanumeric()||matches!(byte,b'-'|b'_'))}
@@ -82,9 +82,50 @@ pub fn write(root:&Path,entry:&Entry)->Result<(),String>{
     let mut output=tempfile::NamedTempFile::new_in(path.parent().ok_or("Invalid log path")?).map_err(|error|error.to_string())?;
     use std::io::Write;output.write_all(&bytes).map_err(|error|error.to_string())?;
     output.as_file().sync_all().map_err(|error|error.to_string())?;
-    output.persist(path).map_err(|error|error.to_string())?;
+    output.persist(&path).map_err(|error|error.to_string())?;
+    forget_summary(&path);
     mark_retry_started(root,entry)?;
     Ok(())
+}
+/// Listings return short summaries, but each log body can hold megabytes of output.
+/// Keep a parsed summary until its file changes, so polling does not reread every body.
+struct CachedSummary { modified: std::time::SystemTime, length: u64, summary: Summary }
+static SUMMARIES: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<PathBuf, CachedSummary>>> =
+    std::sync::LazyLock::new(Default::default);
+fn summaries() -> std::sync::MutexGuard<'static, std::collections::HashMap<PathBuf, CachedSummary>> {
+    SUMMARIES.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+fn forget_summary(path: &Path) { summaries().remove(path); }
+fn summarize(path: &Path, metadata: &fs::Metadata, automation_id: &str, repository_id: &str, run_id: &str) -> Option<Summary> {
+    let modified = metadata.modified().ok()?;
+    if let Some(cached) = summaries().get(path) {
+        if cached.modified == modified && cached.length == metadata.len() { return Some(cached.summary.clone()); }
+    }
+    let entry: Entry = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+    if entry.automation_id != automation_id || entry.repository_id != repository_id || entry.run_id != run_id { return None; }
+    let summary = Summary {
+        triage: entry.triage, automation_id: entry.automation_id, title: entry.title, emitted_handoffs: entry.emitted_handoffs,
+        conversation_id: entry.conversation.as_ref().and_then(|value| value["id"].as_str()).map(str::to_owned),
+        context: entry.context, repository_id: entry.repository_id, run_id: entry.run_id,
+        created_at: entry.created_at, kind: entry.kind, status: entry.status,
+    };
+    summaries().insert(path.to_owned(), CachedSummary { modified, length: metadata.len(), summary: summary.clone() });
+    Some(summary)
+}
+fn list_folder(root: &Path, automation_id: &str, repository_id: &str) -> Result<Vec<Summary>, String> {
+    let folder = folder(root, automation_id, repository_id)?;
+    if !folder.exists() { return Ok(Vec::new()); }
+    let mut results = Vec::new();
+    for item in fs::read_dir(folder).map_err(|error| error.to_string())? {
+        let item = item.map_err(|error| error.to_string())?;
+        let Some(run_id) = item.file_name().to_str().and_then(|name| name.strip_suffix(".json")).map(str::to_owned) else { continue };
+        if !valid(&run_id) { continue; }
+        // Atomic replacement or deletion can race the directory scan.
+        let Ok(metadata) = item.metadata() else { continue };
+        if !metadata.is_file() { continue; }
+        results.extend(summarize(&item.path(), &metadata, automation_id, repository_id, &run_id));
+    }
+    Ok(results)
 }
 pub fn list_repository(root:&Path,repository_id:&str)->Result<Vec<Summary>,String>{
     if !valid(repository_id){return Err("Invalid repository identifier".into());}
@@ -95,7 +136,7 @@ pub fn list_repository(root:&Path,repository_id:&str)->Result<Vec<Summary>,Strin
         let item=item.map_err(|e|e.to_string())?;
         if !item.file_type().map_err(|e|e.to_string())?.is_dir(){continue;}
         let id=item.file_name().to_string_lossy().to_string();
-        if valid(&id){results.extend(list(root,&id)?.into_iter().filter(|entry|entry.repository_id==repository_id));}
+        if valid(&id){results.extend(list_folder(root,&id,repository_id)?);}
     }
     results.sort_by(|a,b|b.created_at.cmp(&a.created_at));
     Ok(results)
@@ -110,17 +151,7 @@ pub fn list(root:&Path,automation_id:&str)->Result<Vec<Summary>,String>{
         if !repository.file_type().map_err(|error|error.to_string())?.is_dir(){continue;}
         let repository_id=repository.file_name().to_string_lossy().to_string();
         if !valid(&repository_id){continue;}
-        for item in fs::read_dir(repository.path()).map_err(|error|error.to_string())?{
-            let item=item.map_err(|error|error.to_string())?;
-            if !item.file_type().map_err(|error|error.to_string())?.is_file(){continue;}
-            let Some(run_id)=item.file_name().to_str().and_then(|name|name.strip_suffix(".json")).map(str::to_owned)else{continue};
-            if !valid(&run_id){continue;}
-            let Ok(bytes)=fs::read(item.path())else{continue};
-            let Ok(entry)=serde_json::from_slice::<Entry>(&bytes)else{continue};
-            if entry.automation_id==automation_id&&entry.repository_id==repository_id&&entry.run_id==run_id{
-                summaries.push(Summary{triage:entry.triage,automation_id:entry.automation_id,title:entry.title,emitted_handoffs:entry.emitted_handoffs,conversation_id:entry.conversation.as_ref().and_then(|v|v["id"].as_str()).map(str::to_owned),context:entry.context,repository_id:repository_id.clone(),run_id,created_at:entry.created_at,kind:entry.kind,status:entry.status});
-            }
-        }
+        summaries.extend(list_folder(root,automation_id,&repository_id)?);
     }
     summaries.sort_by(|a,b|b.created_at.cmp(&a.created_at));
     Ok(summaries)
@@ -504,6 +535,7 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
         }
     }
     fs::remove_file(&path).map_err(|e|e.to_string())?;
+    forget_summary(&path);
     let _=fs::remove_file(path.with_extension("auto-resume"));
     let _=fs::remove_file(retry_receipt);
     let _=fs::remove_file(retry_lock);
@@ -618,6 +650,25 @@ pub fn delete(root:&Path,automation_id:&str,repository_id:&str,run_id:&str)->Res
         assert!(read(root.path(),"live","repo","run").unwrap().retry.is_none());
         delete(root.path(),"live","repo","run").unwrap();assert!(list(root.path(),"live").unwrap().is_empty());
         delete(root.path(),"live","repo","run").unwrap();
+    }
+    #[test]fn listings_reuse_unchanged_logs_and_notice_every_change(){
+        let root=tempfile::tempdir().unwrap();
+        let mut entry:Entry=serde_json::from_value(serde_json::json!({"automationId":"job","repositoryId":"repo","runId":"run","createdAt":1,"kind":"shell","status":"running","command":"true","stdout":"","stderr":"","response":"","activity":""})).unwrap();
+        write(root.path(),&entry).unwrap();
+        let path=file(root.path(),"job","repo","run").unwrap();
+        assert_eq!(list(root.path(),"job").unwrap()[0].status,"running");
+        // An unchanged file is answered from its parsed summary, never its body.
+        let (body,times)=(fs::read(&path).unwrap(),fs::FileTimes::new().set_modified(path.metadata().unwrap().modified().unwrap()));
+        fs::write(&path,vec![b' ';body.len()]).unwrap();
+        fs::File::options().write(true).open(&path).unwrap().set_times(times).unwrap();
+        assert_eq!(list_repository(root.path(),"repo").unwrap()[0].run_id,"run");
+        // This process's writes, another process's writes and deletions all show at once.
+        entry.status="error".into();write(root.path(),&entry).unwrap();
+        assert_eq!(list(root.path(),"job").unwrap()[0].status,"error");
+        entry.status="completed".into();fs::write(&path,serde_json::to_vec(&entry).unwrap()).unwrap();
+        assert_eq!(list_repository(root.path(),"repo").unwrap()[0].status,"completed");
+        delete(root.path(),"job","repo","run").unwrap();
+        assert!(list_repository(root.path(),"repo").unwrap().is_empty());
     }
     #[test]fn entries_are_scoped_to_automation_and_repository(){
         let root=tempfile::tempdir().unwrap();
