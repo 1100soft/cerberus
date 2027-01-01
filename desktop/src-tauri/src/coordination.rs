@@ -553,7 +553,19 @@ fn project(db: &Database, workspace: &Path) -> Result<(String, PathBuf), String>
         .ok_or_else(|| format!("{} does not belong to a Cerberus project.", workspace.display()))
 }
 
-fn run_cli(root: &Path, input: &str) -> Result<serde_json::Value, String> {
+/// The agent conversation this command runs in. A nested agent inherits the
+/// outer one's variables, so two candidates say nothing reliable.
+fn calling_conversation(variable: impl Fn(&str) -> Option<String>) -> Option<Conversation> {
+    let mut found = [("codex", "CODEX_THREAD_ID"), ("claude", "CLAUDE_CODE_SESSION_ID")]
+        .into_iter()
+        .filter_map(|(provider, name)| {
+            let id = variable(name).filter(|id| !id.is_empty())?;
+            Some(Conversation { provider: provider.into(), id })
+        });
+    found.next().filter(|_| found.next().is_none())
+}
+
+fn run_cli(root: &Path, input: &str, caller: Option<Conversation>) -> Result<serde_json::Value, String> {
     let request: CliRequest =
         serde_json::from_str(input).map_err(|error| format!("Invalid checkpoint command: {error}"))?;
     let database = root.join("gitcerberus.db");
@@ -564,6 +576,7 @@ fn run_cli(root: &Path, input: &str) -> Result<serde_json::Value, String> {
     match request {
         CliRequest::Submit { workspace, mut checkpoint } => {
             let workspace = folder(workspace)?;
+            checkpoint.conversation = checkpoint.conversation.or(caller);
             checkpoint.patch = checkpoint.patch.map(|patch| workspace.join(patch));
             let (id, path) = project(&db, &workspace)?;
             serde_json::to_value(submit(root, &path, &workspace, &id, checkpoint)?)
@@ -605,7 +618,7 @@ pub fn cli_main() -> Option<i32> {
         if input.len() > 65_536 {
             return Err("The checkpoint command is too large.".into());
         }
-        run_cli(Path::new(&root), &input)
+        run_cli(Path::new(&root), &input, calling_conversation(|name| std::env::var(name).ok()))
     })();
     Some(match result {
         Ok(value) => {

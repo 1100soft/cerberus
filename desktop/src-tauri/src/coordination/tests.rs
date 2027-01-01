@@ -227,7 +227,7 @@ fn the_command_line_finds_the_project_from_a_linked_worktree() {
     run(fixture.repo.path(), &["worktree", "add", "-q", "-b", "work", &worktree.to_string_lossy()]);
     fs::write(worktree.join("file.txt"), "two\n").unwrap();
     fs::write(worktree.join("work.diff"), git(&worktree, &["diff"], None).unwrap()).unwrap();
-    let request = |value: serde_json::Value| run_cli(root, &value.to_string());
+    let request = |value: serde_json::Value| run_cli(root, &value.to_string(), calling_conversation(|name| (name == "CODEX_THREAD_ID").then(|| "caller".into())));
     let submitted = request(serde_json::json!({"action":"submit","workspace":worktree,"checkpoint":{
         "id":"work","base":fixture.base,"patch":"work.diff","brief":"Work","checks":"None",
         "conversation":{"provider":"codex","id":"thread"}}})).unwrap();
@@ -239,6 +239,8 @@ fn the_command_line_finds_the_project_from_a_linked_worktree() {
     let committed = request(serde_json::json!({"action":"submit","workspace":worktree,"checkpoint":{
         "id":"head","base":"main","commit":"HEAD","brief":"Work","checks":"None"}})).unwrap();
     assert_eq!(committed["revisions"][0]["commit"], run(&worktree, &["rev-parse", "HEAD"]).as_str());
+    assert_eq!(committed["revisions"][0]["conversation"], serde_json::json!({"provider":"codex","id":"caller"}));
+    assert_eq!(calling_conversation(|_| Some("both".into())), None);
     let listed = request(serde_json::json!({"action":"list","workspace":worktree})).unwrap();
     assert_eq!(listed[1]["revisions"][0]["conversation"]["id"], "thread");
     assert!(request(serde_json::json!({"action":"show","workspace":other.repo.path(),"id":"work"})).is_err());

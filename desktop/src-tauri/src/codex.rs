@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use crate::project_checkouts::Checkouts;
 use serde_json::{json, Value};
 use std::{
     io::{BufRead, BufReader, Write},
@@ -241,7 +242,7 @@ impl CodexService {
     }
     pub fn resume_path(&self,repository:&Path,id:&str)->Result<PathBuf,String>{
         let value=self.request("thread/read",json!({"threadId":id,"includeTurns":false}))?;
-        if !value["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This conversation belongs to another repository".into());}
+        if !value["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This conversation belongs to another folder. Continue it there.".into());}
         let file=PathBuf::from(value["thread"]["path"].as_str().ok_or("This conversation has no local resumable session file")?);
         crate::agent_sessions::validate_rollout(&file,id,repository)?;
         Ok(file)
@@ -254,7 +255,7 @@ impl CodexService {
 
     pub fn can_append(&self, repository:&Path, id:&str) -> Result<bool,String> {
         let value=self.request("thread/read",json!({"threadId":id,"includeTurns":false}))?;
-        if !value["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This Codex conversation belongs to another repository".into());}
+        if !value["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This Codex conversation belongs to another folder. Continue it there.".into());}
         Ok(value["thread"]["status"]["type"]=="active")
     }
 
@@ -263,7 +264,7 @@ impl CodexService {
         let mut client=Client::start(executable.as_os_str(),self.home.as_deref())?;
         client.capture_events();
         let info=client.request("thread/read",json!({"threadId":id,"includeTurns":false}))?;
-        if !info["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This Codex conversation belongs to another repository".into());}
+        if !info["thread"]["cwd"].as_str().is_some_and(|cwd|same_directory(repository,Path::new(cwd))){return Err("This Codex conversation belongs to another folder. Continue it there.".into());}
         if info["thread"]["status"]["type"]=="active" {return Err("This Codex thread is still working".into());}
         let resumed=client.request("thread/resume",json!({"threadId":id,"excludeTurns":true,"cwd":repository,"approvalPolicy":"never","sandbox":"workspace-write"}))?;
         if resumed["thread"]["id"].as_str()!=Some(id){return Err("Codex resumed a different conversation; nothing was sent".into());}
@@ -284,9 +285,9 @@ impl CodexService {
         }
     }
 
-    pub fn update_thread(&self, repository: &Path, id: &str, action: &str, name: Option<&str>) -> Result<(), String> {
+    pub fn update_thread(&self, checkouts: &Checkouts, id: &str, action: &str, name: Option<&str>) -> Result<(), String> {
         let value = self.request("thread/read", json!({"threadId":id,"includeTurns":false}))?;
-        if !value["thread"]["cwd"].as_str().is_some_and(|cwd| same_directory(repository, Path::new(cwd))) {
+        if !value["thread"]["cwd"].as_str().is_some_and(|cwd| checkouts.contains(Path::new(cwd))) {
             return Err("This conversation belongs to another repository".into());
         }
         let (method, params) = match action {
@@ -303,22 +304,28 @@ impl CodexService {
 
     pub fn threads(
         &self,
-        path: &Path,
+        checkouts: &Checkouts,
         cursor: Option<String>,
         archived: bool,
     ) -> Result<ThreadPage, String> {
-        let value = self.request("thread/list", json!({
-            "cwd": path, "cursor":cursor, "limit":30, "sortKey":"updated_at", "archived":archived,
+        let list = |folders: Value| self.request("thread/list", json!({
+            "cwd": folders, "cursor":cursor, "limit":30, "sortKey":"updated_at", "archived":archived,
             "sourceKinds":["cli","vscode","appServer"]
-        }))?;
+        }));
+        let project = || list(json!(checkouts.project()));
+        let value = if checkouts.linked().is_empty() { project()? } else {
+            // Older Codex versions accept one folder only.
+            list(json!(checkouts.all())).or_else(|error| if error.contains("did not respond") { Err(error) } else { project() })?
+        };
         let page: ThreadPage = serde_json::from_value(value.clone())
             .map_err(|e| format!("Unsupported Codex thread response: {e}"))?;
         Ok(ThreadPage {
             data: page
                 .data
                 .into_iter()
-                .filter(|thread| same_directory(path, Path::new(&thread.cwd)))
+                .filter(|thread| checkouts.contains(Path::new(&thread.cwd)))
                 .map(|mut thread| {
+                    thread.linked_checkout = !checkouts.is_project(Path::new(&thread.cwd));
                     if let Some(source) = value["data"].as_array().and_then(|items| items.iter().find(|item| item["id"] == thread.id)) {
                         thread.working = source["status"]["type"] == "active"
                             || source["path"].as_str().is_some_and(|file| rollout_working(Path::new(file)));
@@ -339,7 +346,7 @@ impl CodexService {
 
     pub fn messages(
         &self,
-        path: &Path,
+        checkouts: &Checkouts,
         thread_id: String,
         cursor: Option<String>,
     ) -> Result<MessagePage, String> {
@@ -349,7 +356,7 @@ impl CodexService {
         )?;
         if !value["thread"]["cwd"]
             .as_str()
-            .is_some_and(|cwd| same_directory(path, Path::new(cwd)))
+            .is_some_and(|cwd| checkouts.contains(Path::new(cwd)))
         {
             return Err("This conversation belongs to a different repository.".into());
         }
@@ -359,7 +366,7 @@ impl CodexService {
                 data: page_messages(&page),
                 next_cursor: page["nextCursor"].as_str().map(str::to_owned),
             }),
-            Err(error) if error.contains("cannot list this conversation") => local_file.ok_or(error.clone()).and_then(|file| rollout_messages(file, &thread_id, path)),
+            Err(error) if error.contains("cannot list this conversation") => local_file.ok_or(error.clone()).and_then(|file| rollout_messages(file, &thread_id, checkouts)),
             Err(error) if cursor.is_none() && (error.to_lowercase().contains("unsupported") || error.to_lowercase().contains("not support") || error.to_lowercase().contains("unknown") || error.to_lowercase().contains("not found")) => {
                 match self.request("thread/read", json!({"threadId":thread_id,"includeTurns":true})) {
                     Ok(value) => Ok(MessagePage { data: messages(&value["thread"]), next_cursor: None }),
@@ -383,13 +390,13 @@ pub fn message_timestamp(value:&Value)->Option<i64>{
     if let Some(number)=value.as_i64().filter(|n|*n>0){return if number<100_000_000_000{number.checked_mul(1000)}else{Some(number)};}
     value.as_str().and_then(|s|chrono::DateTime::parse_from_rfc3339(s).ok()).map(|time|time.timestamp_millis())
 }
-fn rollout_messages(file: &Path, id: &str, repository: &Path) -> Result<MessagePage, String> {
+fn rollout_messages(file: &Path, id: &str, checkouts: &Checkouts) -> Result<MessagePage, String> {
     let reader = BufReader::new(std::fs::File::open(file).map_err(|e| format!("Could not read stored Codex conversation: {e}"))?);
     let mut lines = reader.lines();
     let first: Value = serde_json::from_str(&lines.next().ok_or("Empty Codex conversation")?.map_err(|e| e.to_string())?)
         .map_err(|_| "Unreadable Codex conversation metadata")?;
     if first["type"] != "session_meta" || first["payload"]["id"] != id
-        || !first["payload"]["cwd"].as_str().is_some_and(|cwd| same_directory(repository, Path::new(cwd))) {
+        || !first["payload"]["cwd"].as_str().is_some_and(|cwd| checkouts.contains(Path::new(cwd))) {
         return Err("The stored Codex conversation does not belong to this repository".into());
     }
     let mut data = Vec::new();
@@ -481,6 +488,9 @@ pub struct ThreadSummary {
     pub git_info: Option<Value>,
     #[serde(default)]
     pub working: bool,
+    /// The conversation works in a linked worktree, not in the project folder.
+    #[serde(default)]
+    pub linked_checkout: bool,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -609,9 +619,9 @@ mod tests {
             json!({"type":"response_item","ordinal":3,"payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"Recent answer"}]}}),
         ];
         std::fs::write(&file, rows.iter().map(ToString::to_string).collect::<Vec<_>>().join("\n")).unwrap();
-        let result = rollout_messages(&file, "thread-1", &root).unwrap();
+        let result = rollout_messages(&file, "thread-1", &Checkouts::only(&root)).unwrap();
         assert_eq!(result.data.iter().map(|message| message.text.as_str()).collect::<Vec<_>>(), ["Recent prompt", "Recent answer"]);
-        assert!(rollout_messages(&file, "other-thread", &root).is_err());
+        assert!(rollout_messages(&file, "other-thread", &Checkouts::only(&root)).is_err());
         std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(b"\n{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\"}}\n").unwrap();
         assert!(rollout_working(&file));
         std::fs::OpenOptions::new().append(true).open(&file).unwrap().write_all(format!("{}\n", json!({"type":"event_msg","payload":{"type":"item_completed","text":"x".repeat(150_000)}})).as_bytes()).unwrap();
@@ -707,14 +717,15 @@ for line in sys.stdin:
             connection: Mutex::new(Some(Client::start_command(command).unwrap())),
             executable_file: PathBuf::new(), home:None, pinned_executable:None,
         };
-        let page = service.threads(dir.path(), None, false).unwrap();
+        let checkouts = Checkouts::only(dir.path());
+        let page = service.threads(&checkouts, None, false).unwrap();
         assert_eq!(page.data.len(), 1);
         assert_eq!(page.data[0].id, "ours");
         assert_eq!(page.next_cursor.as_deref(), Some("next"));
-        let page = service.messages(dir.path(), "ours".into(), None).unwrap();
+        let page = service.messages(&checkouts, "ours".into(), None).unwrap();
         assert_eq!(page.data[0].text, "Hello");
         assert_eq!(page.next_cursor.as_deref(), Some("older"));
-        assert!(service.messages(dir.path(), "other".into(), None).is_err());
+        assert!(service.messages(&checkouts, "other".into(), None).is_err());
         assert_eq!(service.resume_home(dir.path(), "ours").unwrap(), dir.path());
         assert!(service.resume_home(dir.path(), "other").is_err());
         std::fs::remove_file(session).unwrap();

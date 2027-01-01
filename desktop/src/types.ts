@@ -64,7 +64,7 @@ export type RepositoryUpdate = {
 export type Commit = { tags?: string[]; hash: string; author: string; email: string; committedAt: string; summary: string };
 
 export type CodexAccount = { account: { type: string; email?: string; planType?: string } | null };
-export type CodexThread = { id: string; name?: string; preview: string; cwd: string; updatedAt: number; working?: boolean; gitInfo?: { branch?: string } };
+export type CodexThread = { id: string; name?: string; preview: string; cwd: string; updatedAt: number; working?: boolean; linkedCheckout?: boolean; gitInfo?: { branch?: string } };
 export type CodexThreadPage = { data: CodexThread[]; nextCursor?: string | null };
 export type FileEdit = {path:string; kind:string; diff?:string; source?:string};
 export type AgentStep={createdAt?:number;id?:string;kind:string;title:string;text:string;status?:string};

@@ -366,7 +366,7 @@ pub fn capability(root: &Path, repo: &Path, repository_key:&str, provider: &str,
             "codex" => { codex.can_append(repo, id)?; Ok("Codex App Server can append a turn to this thread.") }
             "claude" => {
                 assigned_cli_identity(root,provider,repository_key)?;
-                crate::claude_history::messages(repo, id)?;
+                crate::claude_history::messages(&crate::project_checkouts::Checkouts::only(repo), id)?;
                 provider_paths::resolve(root, "claude")?.ok_or("Claude Code CLI is unavailable")?;
                 Ok("Claude Code CLI can resume this session by ID.")
             }

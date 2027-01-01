@@ -40,7 +40,8 @@ In progress since January 2027, after the
 
 - [x] Durable checkpoints, the submit command, and verdicts bound to the exact
   change. See [Agent coordination](../desktop/docs/coordination.md).
-- [ ] Verdicts from read-only reviewers, which cannot write a handoff file
+- [x] Implementers in linked worktrees shown in conversation history, with
+  their working status
 - [ ] Coordination timeline with links to each conversation
 - [ ] Submitting from the GUI, and setting up roles in one step
 - [ ] Holding new assignments while an account is at its usage limit

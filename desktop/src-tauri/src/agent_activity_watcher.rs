@@ -47,6 +47,9 @@ fn roots(data: &Path) -> Vec<(PathBuf, RecursiveMode)> {
     if let Ok(history) = crate::agent_sessions::shared_history_home() {
         paths.push((history, RecursiveMode::NonRecursive));
     }
+    if let Some(projects) = crate::claude_history::projects_folder() {
+        paths.push((projects, RecursiveMode::Recursive));
+    }
     if let Some(home) = std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }) {
         let home = PathBuf::from(home);
         let config = if cfg!(target_os = "macos") {
@@ -85,6 +88,7 @@ pub fn start(app: tauri::AppHandle, data: PathBuf) {
         }) else {
             return;
         };
+        let claude = crate::claude_history::projects_folder();
         let mut watched = HashSet::new();
         let mut pending = HashSet::new();
         let mut last = Instant::now();
@@ -120,6 +124,25 @@ pub fn start(app: tauri::AppHandle, data: PathBuf) {
                         cursor = true;
                         continue;
                     }
+                    // A linked worktree's activity belongs to the project that owns it.
+                    let project = |folder: &str| {
+                        crate::project_checkouts::project_of(Path::new(folder), &data)
+                            .map_or_else(|| folder.to_owned(), |path| path.to_string_lossy().into_owned())
+                    };
+                    if claude.as_ref().is_some_and(|projects| path.starts_with(projects)) {
+                        let Some((id, folder, working)) = crate::claude_history::activity(&path) else {
+                            continue;
+                        };
+                        if states.insert(path, working) != Some(working) {
+                            let _ = app.emit("agent-history-changed", Hint {
+                                provider: "claude",
+                                repository_path: Some(project(&folder)),
+                                thread_id: Some(id),
+                                working: Some(working),
+                            });
+                        }
+                        continue;
+                    }
                     use std::io::{BufRead, BufReader};
                     let meta = std::fs::File::open(&path)
                         .ok()
@@ -134,7 +157,7 @@ pub fn start(app: tauri::AppHandle, data: PathBuf) {
                     }
                     let hint = Hint {
                         provider,
-                        repository_path: meta["payload"]["cwd"].as_str().map(str::to_owned),
+                        repository_path: meta["payload"]["cwd"].as_str().map(project),
                         thread_id: meta["payload"]["id"].as_str().map(str::to_owned),
                         working: Some(working),
                     };

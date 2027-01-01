@@ -70,6 +70,15 @@ export function repositoryHistoryWorking(repositoryId:string){
  for(const [key,list] of lists)if(parseListKey(key)?.repositoryId === repositoryId && list.threads.some(thread=>thread.working))return true;
  return false;
 }
+/** An agent is working in the project's own folder. Work in a linked worktree is
+ * visible in the history but must not hold automations that need this folder. */
+export function projectFolderWorking(repositoryId:string){
+ for(const [key,list] of lists)if(parseListKey(key)?.repositoryId === repositoryId && list.threads.some(holdsProjectFolder))return true;
+ return false;
+}
+export function holdsProjectFolder(thread:{working?:boolean;linkedCheckout?:boolean;provider?:Provider}){
+ return !!thread.working&&!thread.linkedCheckout&&thread.provider!=='claude'&&thread.provider!=='copilot';
+}
 export function peekMessages(key: string) { return messageStore.get(key); }
 
 function threadListRequest(provider: Provider, repositoryId: string, archived: boolean, cursor?: string | null) {

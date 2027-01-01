@@ -33,7 +33,7 @@ Run it from the worktree that holds the change, or name that folder in
 | `base` | The commit the change starts from |
 | `commit` or `patch` | The commit that holds the change, or a patch file for uncommitted work. A patch must apply to `base`. |
 | `brief`, `checks` | What to review, and the checks that were run with their results |
-| `conversation` | Optional implementer conversation, as `{"provider", "id"}` |
+| `conversation` | The implementer's conversation, as `{"provider", "id"}`. Filled in when the command runs inside Codex or Claude Code. |
 | `runId` | Optional implementer automation run |
 
 `{"action": "show", "id": "a4-routing"}` prints one checkpoint and
@@ -54,8 +54,24 @@ account that suits its role:
 Set `reuseSession` to keep one conversation per project for a role. Those
 conversations appear in conversation history.
 
-The reviewer must be able to write its handoff file, so read-only reviewers are
-not supported yet.
+The reviewer writes its verdict to a handoff file, so its automation needs edit
+access. Grok works as a reviewer through Cursor in edit mode. Cursor's read-only
+mode cannot write the file.
+
+## Follow the implementers
+
+An implementer that works in a linked worktree appears in the project's
+conversation history, and the project shows as working while it is active. Its
+conversation stays there after the worktree is removed, if Cerberus listed it
+while the worktree existed.
+
+- Work in a linked worktree does not hold automations that wait for the project
+  folder to be idle, so the reviewer can start while implementers continue.
+- To reply to an implementer, continue its conversation in the worktree.
+- Conversations started in the Cursor editor are included. Cursor agents started
+  outside the editor and Cerberus are listed for the project folder only.
+- A Codex or Claude session that writes nothing for 10 minutes stops showing as
+  working until its next message.
 
 ## Guarantees
 

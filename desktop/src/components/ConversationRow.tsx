@@ -32,7 +32,7 @@ export const ConversationRow=memo(function ConversationRow({entry,selected,searc
     <ActivityTime timestamp={entry.time}/>{working&&<LoaderCircle className="conversation-working" size={13} aria-label="Script running"/>}
   </button>;
   const provider=(chat?.profile.provider||thread?.provider) as Provider;
-  const details=thread&&`${providerName(thread.provider)} · ${fullTime(new Date(updatedMillis(thread.updatedAt)))}${thread.gitInfo?.branch?` · ${thread.gitInfo.branch}`:''}${thread.provider==='copilot'||thread.provider==='claude'?' · Live activity unavailable':''}\n${thread.name||thread.preview}`;
+  const details=thread&&`${providerName(thread.provider)} · ${fullTime(new Date(updatedMillis(thread.updatedAt)))}${thread.gitInfo?.branch?` · ${thread.gitInfo.branch}`:''}${thread.linkedCheckout?` · In ${thread.cwd}`:''}${thread.provider==='copilot'?' · Live activity unavailable':''}\n${thread.name||thread.preview}`;
   return <button type="button" className={`${searchHit?'search-hit':''} provider-${provider} ${selected?'active':''}`} aria-pressed={selected}
     title={chat&&`${chat.profile.provider} · ${chat.profile.label} · ${fullTime(new Date(entry.time))} · ${chat.status}`}
     onClick={()=>onChoose(entry.key)} onContextMenu={event=>onMenu(event,entry)}>

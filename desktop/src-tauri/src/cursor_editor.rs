@@ -77,7 +77,7 @@ fn headers(root: &Path, path: &Path, archived: bool) -> Result<Vec<ThreadSummary
                 preview: "Cursor editor conversation".into(),
                 cwd: path.to_string_lossy().into_owned(),
                 updated_at: checkpoint.max(composer_clock).max(updated.or(created).unwrap_or(0)) / 1000,
-                git_info: None,
+                linked_checkout: false, git_info: None,
                 working,
             });
         }

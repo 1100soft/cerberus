@@ -332,7 +332,7 @@ impl CursorService {
                     .and_then(|s| chrono::DateTime::parse_from_rfc3339(s).ok())
                     .map(|d| d.timestamp())
                     .unwrap_or(0),
-                git_info: None,
+                linked_checkout: false, git_info: None,
                 working: v["status"].as_str().is_some_and(|status| status.eq_ignore_ascii_case("running"))
                     || v["status"]["type"].as_str().is_some_and(|status| status.eq_ignore_ascii_case("running")),
             })
