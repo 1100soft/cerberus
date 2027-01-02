@@ -95,6 +95,16 @@ full uses its force execution mode; Claude full uses bypassPermissions. These ar
 provider-specific policies, not Codex's sandbox names. Codex full continues using
 danger-full-access. Logs stream only the progress a provider actually emits.
 
+An agent turn can run for up to 2 hours of active time. The limit only ends turns
+that hang; **Stop** ends a run at any time. Time the computer spends asleep does
+not count.
+
+When the configured Cursor executable is Grok Build and supports
+`--background-wait-timeout`, Cerberus sets the wait to the same limit so Grok can
+resume the same run when background work finishes. Cerberus also asks Grok to
+run `unset CLICOLOR_FORCE` before commands whose output it parses, including in
+scripts. Cursor's CLI receives the original prompt and arguments.
+
 Run once bypasses event timing and runs in the selected project’s current checkout; it does not switch branches. Its input dialog offers matching branches and recent commits, matching pending or retained handoffs with required flags, completed CI runs, or GitHub events. For OR triggers, choose a condition set. The selected context is passed to the agent or shell. Automatic runs retain their branch filters. Run once preselects the first available in-scope local project. The displayed
 selection and execution target use the same value; changing the project keeps
 that choice while it remains available. With no eligible projects, running
@@ -124,6 +134,26 @@ The in-app handoff popover gives a brief summary and Agent/Shell examples. The s
 Codex model discovery uses the configured CLI’s model/list catalog, independently of its account/usage check. Usage or sign-in warnings do not erase the model catalog. Hidden models and explicit model rejections are excluded for the affected account/configuration. A catalog RPC failure is reported through the model-availability info button. Provider default remains available.
 
 Right-click an automation card, or focus it and press Shift+F10, for Open log, Edit, Run once, Enable/Disable, and Remove. Opening its log clears the card’s unread error indicator while retaining the error details. Previous/Next buttons in Edit, or Alt+Left/Alt+Right, save before switching to the adjacent automation without closing the dialog; validation errors block navigation. Only explicit user actions disable automations, including after migration or clearing pending state. Handoff retention defaults to 24 hours and is configurable in the Automation header; see [handoffs.md](handoffs.md).
+
+## Agents that keep one conversation
+
+An agent automation starts a new conversation for each run. Turn on **Keep one
+conversation** to continue the same one instead. Each project keeps its own.
+
+- The first run sends the prompt. Later runs send **Follow-up prompt**, or a
+  short default if it is empty. Event details and handoffs accompany both.
+- After you edit the prompt, the next run sends it once in the same conversation.
+- Runs in the same project wait for each other. Different projects run side by side.
+- A different account starts a new conversation with the prompt, since a provider
+  session belongs to its account.
+- To begin again, choose the project under **Graph project**, open the
+  automation's context menu and choose **Start over in** that project. The
+  earlier conversation stays in history.
+
+App automations always start fresh. They diagnose one failure at a time, and
+text from one failure must not influence the next.
+
+In workflow files the settings are `reuseSession` and `followUpPrompt`.
 
 ## Concurrent execution contexts
 
@@ -296,7 +326,7 @@ handoff paths. Read variables using Bash `$CERBERUS_BRANCH`, PowerShell
 `process.env.CERBERUS_BRANCH`. To emit an optional handoff in Python, write JSON
 with `Path(os.environ["CERBERUS_HANDOFF_RELEASE"]).write_text(json.dumps(payload))`;
 leave the path absent to skip emission. Output streaming, logs, failure notices,
-and the 15-minute execution limit apply to every runtime. Native Windows/macOS
+and the 15-minute script limit apply to every runtime. Native Windows/macOS
 runtime execution requires validation on those platforms; mobile execution is
 not provided by this feature.
 

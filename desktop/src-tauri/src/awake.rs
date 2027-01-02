@@ -199,6 +199,14 @@ mod platform {
 }
 
 /// Count elapsed active time, excluding long gaps caused by system suspend.
+/// A safety stop for an agent turn that hangs, not a target for normal work:
+/// high-effort turns can run for a long time, and Stop ends any run sooner.
+pub const AGENT_TURN_LIMIT: Duration = Duration::from_secs(2 * 60 * 60);
+pub const AGENT_TURN_LIMIT_TEXT: &str = "2 hours";
+/// Whether this process is running an agent, script or Git job.
+pub fn jobs_running() -> bool {
+    activity().0.lock().is_ok_and(|state| state.jobs > 0)
+}
 pub struct ActiveDeadline {
     remaining: Duration,
     last: Instant,

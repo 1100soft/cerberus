@@ -156,9 +156,9 @@ pub fn run(
         .ok_or("Codex returned no turn identifier")?
         .to_owned();
     emit(&output, json!({"type":"turn.started"}))?;
-    let mut deadline=crate::awake::ActiveDeadline::new(std::time::Duration::from_secs(900));
+    let mut deadline=crate::awake::ActiveDeadline::new(crate::awake::AGENT_TURN_LIMIT);
     loop {
-        if deadline.expired(){client.interrupt(&thread,&turn);let failure=OperationFailure::new("interruption","Codex timed out after 15 minutes of active execution. The conversation is preserved.",Phase::Accepted).with_session(Some(&thread));failure.emit_profile(&output);return Err(failure);}
+        if deadline.expired(){client.interrupt(&thread,&turn);let failure=OperationFailure::new("interruption",format!("Codex timed out after {} of active execution. The conversation is preserved.",crate::awake::AGENT_TURN_LIMIT_TEXT),Phase::Accepted).with_session(Some(&thread));failure.emit_profile(&output);return Err(failure);}
         if cancel.load(Ordering::SeqCst) {
             client.interrupt(&thread, &turn);
             let failure=OperationFailure::new("interruption","Run stopped. Any edits already made remain in the checkout.",Phase::Accepted).cancelled().with_session(Some(&thread));failure.emit_profile(&output);return Err(failure);

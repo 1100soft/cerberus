@@ -213,7 +213,8 @@ fn new_cli_conversation_inner(
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped());
-    if provider == "cursor" {
+    let prompt = if provider == "cursor" {
+        let prompt = provider_paths::configure_cursor_print(&mut command, prompt);
         command.args(["--print", "--output-format", "json"]);
         // Cursor does not list which effort levels a model supports, so none is offered.
         command.args(model_args(model, None));
@@ -231,6 +232,7 @@ fn new_cli_conversation_inner(
         if let Some(id) = session_id {
             command.args(["--resume", id]);
         }
+        prompt
     } else {
         command.args([
             "--print",
@@ -251,8 +253,9 @@ fn new_cli_conversation_inner(
         if let Some(id) = session_id {
             command.args(["--resume", id]);
         }
-    }
-    command.arg(prompt);
+        prompt.into()
+    };
+    command.arg(prompt.as_ref());
     if let Some(env) = tracking {
         crate::commit_provenance::configure(&mut command, &env, false);
     }
@@ -280,7 +283,7 @@ fn new_cli_conversation_inner(
         output,
         "stderr",
     );
-    let mut deadline = crate::awake::ActiveDeadline::new(Duration::from_secs(900));
+    let mut deadline = crate::awake::ActiveDeadline::new(crate::awake::AGENT_TURN_LIMIT);
     let status = loop {
         if cancelled
             .as_ref()
@@ -304,7 +307,7 @@ fn new_cli_conversation_inner(
             let _ = child.wait();
             let _ = stdout.join();
             let _ = stderr.join();
-            return Err(OperationFailure::new("interruption",format!("{tool} timed out after 15 minutes. Check the app conversation before retrying."),Phase::Uncertain).with_session(session_id));
+            return Err(OperationFailure::new("interruption",format!("{tool} timed out after {}. Check the app conversation before retrying.",crate::awake::AGENT_TURN_LIMIT_TEXT),Phase::Uncertain).with_session(session_id));
         }
         std::thread::sleep(Duration::from_millis(250));
     };
@@ -402,7 +405,8 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
             let executable=provider_paths::resolve(root,tool)?.ok_or_else(||format!("{tool} is unavailable"))?;
             let mut command=Command::new(executable);
             command.current_dir(repo).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped());
-            command.args(cli_args(provider,id,prompt));
+            let prompt = if provider == "cursor" { provider_paths::configure_cursor_print(&mut command, prompt) } else { prompt.into() };
+            command.args(cli_args(provider,id,prompt.as_ref()));
             let mut child=command.spawn().map_err(|e|format!("Could not start {tool}: {e}"))?;
             let mut stderr=child.stderr.take().ok_or("Agent diagnostic stream is unavailable")?;
             let diagnostic=std::thread::spawn(move||{
@@ -410,7 +414,7 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
                 while let Ok(size)=stderr.read(&mut buffer){if size==0{break;}let remaining=1024usize.saturating_sub(retained.len());retained.extend_from_slice(&buffer[..size.min(remaining)]);}
                 String::from_utf8_lossy(&retained).trim().to_owned()
             });
-            let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(900));
+            let mut deadline=crate::awake::ActiveDeadline::new(crate::awake::AGENT_TURN_LIMIT);
             loop {
                 if let Some(status)=child.try_wait().map_err(|e|e.to_string())? {
                     let detail=diagnostic.join().unwrap_or_default();
@@ -420,7 +424,7 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
                     }
                     return Err(format!("{tool} exited with {status}. {}",if detail.is_empty(){"Inspect the selected conversation before retrying.".into()}else{detail}));
                 }
-                if deadline.expired() {let _=child.kill();let _=child.wait();let _=diagnostic.join();return Err(format!("{tool} timed out after 15 minutes; inspect the conversation before retrying."));}
+                if deadline.expired() {let _=child.kill();let _=child.wait();let _=diagnostic.join();return Err(format!("{tool} timed out after {}; inspect the conversation before retrying.",crate::awake::AGENT_TURN_LIMIT_TEXT));}
                 std::thread::sleep(Duration::from_millis(250));
             }
         }
@@ -471,6 +475,60 @@ pub fn submit(root:&Path,repo:&Path,repository_key:&str,provider:&str,id:&str,pr
         assert_eq!(response_text(&json!({"message":{"content":[{"type":"text","text":"prompt"}]}})),Some("prompt"));
         assert_eq!(response_text(&json!({"result":"  ","text":"fallback"})),Some("fallback"));
         assert_eq!(response_text(&json!({"result":{}})),None);
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn cursor_print_extends_background_wait_only_on_supported_grok() {
+        use std::{fs, os::unix::fs::PermissionsExt};
+
+        for (heading, supported) in [
+            ("Grok Build TUI", true),
+            ("Grok Build TUI", false),
+            ("Cursor Agent", false),
+        ] {
+            let root = tempfile::tempdir().unwrap();
+            let agent = root.path().join("agent");
+            fs::write(&agent, format!(r#"#!/bin/sh
+case "$*" in
+    'status --format json') echo '{{"isAuthenticated":true,"email":"test@example.com"}}'; exit ;;
+    '--help') echo '{heading}'; exit ;;
+    '--background-wait-timeout 7200 --print --help')
+        touch "$0.probed"
+        [ '{supported}' = true ] || exit 2
+        echo '{heading}'; exit ;;
+esac
+case " $* " in
+    *' --background-wait-timeout 7200 '*) [ '{supported}' = true ] || exit 2 ;;
+    *) [ '{supported}' = false ] || exit 1 ;;
+esac
+for prompt do :; done
+if [ '{heading}' = 'Grok Build TUI' ]; then
+    case "$prompt" in *'unset CLICOLOR_FORCE'*'
+finish'|*'unset CLICOLOR_FORCE'*'
+fail') ;; *) exit 3 ;; esac
+else
+    [ "$prompt" = finish ] || exit 3
+fi
+echo '{{"type":"result","is_error":false,"result":"finished","session_id":"session-42"}}'
+if [ "${{prompt##*"
+"}}" = fail ]; then echo 'real failure' >&2; exit 7; fi
+"#)).unwrap();
+            fs::set_permissions(&agent, fs::Permissions::from_mode(0o700)).unwrap();
+            provider_paths::save(root.path(), "cursor-agent", &agent).unwrap();
+            fs::write(root.path().join("claude-executable.txt"), "/missing-claude").unwrap();
+            let run = |prompt| new_cli_conversation(
+                root.path(), root.path(), None, "cursor", "cursor:test@example.com", "edit",
+                prompt, Some("session-42"), None, None, None, None, None,
+            );
+            assert_eq!(run("finish").unwrap(), json!({"text":"finished","sessionId":"session-42"}));
+            assert_eq!(root.path().join("agent.probed").exists(), heading == "Grok Build TUI");
+            if supported {
+                let failure = run("fail").unwrap_err();
+                assert!(failure.diagnostic.contains("exit status: 7"));
+                assert!(failure.diagnostic.contains("real failure"));
+            }
+        }
     }
 }
 

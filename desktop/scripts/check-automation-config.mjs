@@ -39,6 +39,14 @@ try{
  const legacyOutputJob={...job,kind:'shell',emitsHandoffs:['(Review)']};
  const legacyOutputDoc={...current,automations:exported([legacyOutputJob])};
  const declared={kind:'commit'};
+ const agentRow={...current.automations[0],kind:'prompt',conditions:['commit'],conditionSets:undefined,repositoryIds:['p1'],scope:undefined};
+ const parseAgent=changes=>parse(JSON.stringify({...current,automations:[{...agentRow,...changes}]}),current,[job],['p1'],[profile]);
+ const [persistentAgent]=parseAgent({reuseSession:true,followUpPrompt:'Next event'});
+ assert.equal(persistentAgent.followUpPrompt,'Next event');
+ assert.equal(exported([persistentAgent])[0].followUpPrompt,'Next event','export keeps the follow-up prompt');
+ assert.equal(parseAgent({reuseSession:true})[0].followUpPrompt,undefined);
+ for(const changes of [{followUpPrompt:'Next event'},{reuseSession:true,followUpPrompt:' '},{reuseSession:true,followUpPrompt:1},{kind:'shell',reuseSession:true,followUpPrompt:'Next event'}])
+   assert.throws(()=>parseAgent(changes),/followUpPrompt/);
  const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
  const parseOutputs=(doc,prior=legacyOutputDoc,jobs=[legacyOutputJob])=>parse(JSON.stringify(doc),prior,jobs,['p1'],[profile]);
  const [withOutput]=parseOutputs(version2);

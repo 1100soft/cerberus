@@ -92,8 +92,10 @@ assert(!eligible(chatOnly));
 assert(eligible(chatOnly,resumeJob,{session}));
 const legacy={...interrupted,retry:{...interrupted.retry,interrupted:false},stderr:interruptedMessage};
 assert(eligible(legacy));
-const timeout={...legacy,stderr:'Copilot timed out after 15 minutes of active execution. The conversation is preserved.'};
-assert(canResumeInterruptedAutomation(timeout));
+const timedOut=limit=>({...legacy,stderr:`Copilot timed out after ${limit} of active execution. The conversation is preserved.`});
+const timeout=timedOut('2 hours');
+// Logs from before the limit was raised keep their original wording.
+for(const limit of ['2 hours','15 minutes'])assert(canResumeInterruptedAutomation(timedOut(limit)));
 assert(!eligible(timeout));
 assert(eligible({...interrupted,retry:{...interrupted.retry,autoResumeAttempted:true}}));
 console.log('Interrupted resume eligibility: session evidence, retention, current and saved modes, cancellation, legacy markers and attempt ordering boundary passed.');

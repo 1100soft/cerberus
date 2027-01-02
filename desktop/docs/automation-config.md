@@ -211,7 +211,8 @@ The following workflow fields are available in the JSON editor:
   Give this agent instructions to keep architecture notes and AGENTS.md
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
-  configured account with a resumable provider session. Optional `sessionGroup` lets the architect and
+  configured account with a resumable provider session. Later runs send the
+  optional `followUpPrompt` instead of `prompt`. Optional `sessionGroup` lets the architect and
   repair rule use the same conversation. Maintenance and repair roles also
   share the project's durable Architect queue and turn lease with interactive messages. Existing
   account assignments and isolated checkout guards still determine execution.

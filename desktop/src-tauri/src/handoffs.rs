@@ -608,11 +608,19 @@ fn pending(repository:&Path,name:&str)->Result<Vec<PathBuf>,String>{
     files.sort();Ok(files)
 }
 #[cfg(test)]
-pub fn cleanup_stale(repository:&Path)->Result<usize,String>{cleanup_with_retention(repository,24)}
+pub fn cleanup_stale(repository:&Path)->Result<usize,String>{cleanup(repository,24,abandoned_claim_age(false))}
+/// How old a claim must be before the run that took it is considered gone.
+/// While any job runs, the claim may be its own, so allow for the longest turn.
+fn abandoned_claim_age(jobs_running:bool)->Duration{
+    if jobs_running{crate::awake::AGENT_TURN_LIMIT+Duration::from_secs(900)}else{Duration::from_secs(1800)}
+}
 pub fn cleanup_with_retention(repository:&Path,hours:u64)->Result<usize,String>{
+    cleanup(repository,hours,abandoned_claim_age(crate::awake::jobs_running()))
+}
+fn cleanup(repository:&Path,hours:u64,abandoned:Duration)->Result<usize,String>{
     // A process interruption cannot cause another run of the same emission.
-    // Claims older than the 15-minute runner limit plus a safety margin are
-    // archived without automatically retriggering, even when the automation is disabled.
+    // Abandoned claims are archived without automatically retriggering, even
+    // when the automation is disabled.
     let claimed_root=root(repository)?.join("claimed");
     let mut removed=0;
     if claimed_root.exists(){for namespace in fs::read_dir(claimed_root).map_err(|error|error.to_string())?.filter_map(Result::ok){
@@ -621,7 +629,7 @@ pub fn cleanup_with_retention(repository:&Path,hours:u64)->Result<usize,String>{
         for item in fs::read_dir(namespace.path()).map_err(|error|error.to_string())?.filter_map(Result::ok){
             let path=item.path();
             if !path.symlink_metadata().is_ok_and(|meta|meta.file_type().is_file()){continue;}
-            let old=path.metadata().and_then(|meta|meta.modified()).ok().and_then(|time|SystemTime::now().duration_since(time).ok()).is_some_and(|age|age>Duration::from_secs(1800));
+            let old=path.metadata().and_then(|meta|meta.modified()).ok().and_then(|time|SystemTime::now().duration_since(time).ok()).is_some_and(|age|age>abandoned);
             if !old{continue;}
             let Some(id)=path.file_stem().and_then(|stem|stem.to_str())else{continue};
             if !valid_id(id){continue;}
@@ -1069,6 +1077,19 @@ pub fn release(repository:&Path,name:&str,id:&str)->Result<(),String>{
         for root in [&left,&right]{assert!(Command::new("git").args(["init","-q"]).current_dir(root.path()).status().unwrap().success());}
         fs::write(output_path(left.path(),"review","one").unwrap(),"left only").unwrap();publish(left.path(),"review","one").unwrap();
         assert!(has_pending(left.path(),"review").unwrap());assert!(!has_pending(right.path(),"review").unwrap());
+    }
+    #[test]fn a_long_running_turn_keeps_its_claim(){
+        let root=tempfile::tempdir().unwrap();assert!(Command::new("git").args(["init","-q"]).current_dir(root.path()).status().unwrap().success());
+        fs::write(output_path(root.path(),"review","one").unwrap(),"payload").unwrap();publish(root.path(),"review","one").unwrap();
+        let claimed=claim(root.path(),"review").unwrap().unwrap();
+        let aged=|age|fs::File::open(&claimed.path).unwrap().set_modified(SystemTime::now()-age).unwrap();
+        aged(crate::awake::AGENT_TURN_LIMIT);
+        assert_eq!(cleanup(root.path(),24,abandoned_claim_age(true)).unwrap(),0);
+        release(root.path(),"review","one").unwrap();
+        assert!(has_pending(root.path(),"review").unwrap(),"a failed long turn can still return its handoff");
+        claim(root.path(),"review").unwrap().unwrap();
+        aged(crate::awake::AGENT_TURN_LIMIT+Duration::from_secs(1800));
+        assert_eq!(cleanup(root.path(),24,abandoned_claim_age(true)).unwrap(),1);
     }
     #[test]fn interrupted_claim_is_discarded_without_retriggering(){
         let root=tempfile::tempdir().unwrap();assert!(Command::new("git").args(["init","-q"]).current_dir(root.path()).status().unwrap().success());

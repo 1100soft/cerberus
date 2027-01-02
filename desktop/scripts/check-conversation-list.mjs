@@ -89,4 +89,10 @@ assert.equal(store.repositoryAgentChats('here'),mine,'Another project re-rendere
 store.updateAgentChat('mine',{status:'Working'});
 assert.notEqual(store.repositoryAgentChats('here'),mine);
 assert.equal(store.repositoryAgentChats('here')[0].status,'Working');
+// A run with its own checkout is visible but does not hold work in the project folder.
+store.restoreAgentConversation({...chat('reviewer','here'),running:true,automationContext:{runId:'review-run'}});
+assert.equal(store.projectFolderChatRunning('here'),false);
+store.updateAgentChat('mine',{running:true});
+assert.equal(store.projectFolderChatRunning('here'),true);
+assert.equal(store.projectFolderChatRunning('there'),false);
 console.log('Indexed conversation lists match direct scans, stay linear, and ignore other projects');

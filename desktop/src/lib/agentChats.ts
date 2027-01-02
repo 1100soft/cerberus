@@ -85,6 +85,25 @@ export function prepareAutomationSession(input:AutomationSessionInput) {
   };
 }
 
+/** Sent to a continued conversation when the automation has no follow-up prompt. */
+export const defaultFollowUpPrompt='Continue the established automation using this event.';
+
+function continuedBy(chat:AgentChat,repositoryId:string,sessionGroup:string) {
+  return chat.repositoryId===repositoryId&&chat.automationContext?.automationId===sessionGroup;
+}
+export function hasAutomationConversation(repositoryId:string,sessionGroup:string) {
+  return chats.some(chat=>continuedBy(chat,repositoryId,sessionGroup)&&chat.session);
+}
+/** Let the next run start a new conversation. The earlier one stays in history. */
+export function endAutomationConversation(repositoryId:string,sessionGroup:string) {
+  const ending=chats.filter(chat=>continuedBy(chat,repositoryId,sessionGroup));
+  if(ending.some(chat=>chat.running))throw Error('Wait for the current run to finish before starting over.');
+  const ids=new Set(ending.map(chat=>chat.id));
+  chats=chats.map(chat=>ids.has(chat.id)?{...chat,automationContext:{...chat.automationContext!,automationId:undefined}}:chat);
+  for(const id of ids)persist(id);
+  if(ids.size)emit();
+}
+
 const architectAutomation = new Set<string>();
 export function architectProjectBusy(repositoryId:string) {
   return architectAutomation.has(repositoryId)||chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&
@@ -324,7 +343,9 @@ const emit = () => listeners.forEach(listener => listener());
 export function subscribeAgentChats(listener:()=>void){listeners.add(listener);return()=>{listeners.delete(listener);};}
 export function getAgentChat(id:string) { return chats.find(chat=>chat.id===id); }
 export function currentAgentChats(){return chats;}
-export function latestAgentChat(repositoryId:string) { return chats.find(chat=>chat.repositoryId===repositoryId); }
+/** An agent is running in the project's own folder. Runs with an automation
+ * context have their own checkout and do not hold work that needs this folder. */
+export function projectFolderChatRunning(repositoryId:string) { return chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&!chat.automationContext?.runId); }
 export function useAgentChats(active=true) { return useSyncExternalStore(listener => { if(!active)return()=>{};listeners.add(listener); return () => { listeners.delete(listener); }; }, () => chats); }
 // Chats in other projects update constantly. A project view keeps the same array,
 // and so skips rendering, until one of its own chats changes.

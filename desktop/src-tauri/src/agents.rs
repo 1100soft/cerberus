@@ -406,6 +406,7 @@ fn command(
             command.arg("-");
         }
         "cursor" => {
+            let prompt = crate::provider_paths::configure_cursor_print(&mut command, prompt);
             // App runs use a fresh, empty directory created by Cerberus.
             if app_workspace { command.arg("--trust"); }
             if let Some(model) = model.filter(|value| !value.is_empty()) { command.args(["--model", model]); }
@@ -427,7 +428,7 @@ fn command(
                 ])
                 .arg(path)
                 .arg("--")
-                .arg(prompt);
+                .arg(prompt.as_ref());
         }
         _ => return Err("Unknown provider".into()),
     }

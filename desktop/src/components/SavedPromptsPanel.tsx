@@ -22,7 +22,7 @@ import { useCardReorder } from '../lib/cardReorder';
 import { splitLayouts, usePaneLayout } from '../lib/paneLayout';
 import type { AccountSettings } from '../lib/chatgptAccounts';
 import type { ExternalIdentity, Settings } from '../lib/externalIdentities';
-import type { AgentProfile } from '../lib/agentChats';
+import { endAutomationConversation, hasAutomationConversation, type AgentProfile } from '../lib/agentChats';
 import type { Identity, Repository } from '../types';
 
 type Props={scope?:'app'|'project';graphCache:AutomationGraphCache;selectedAutomation:string;setSelectedAutomation:(selection:string|((current:string)=>string))=>void;onProjectChange:(id:string)=>void;initialRepositoryId?:string;repositories:Repository[];profiles:AgentProfile[];chatgptSettings:AccountSettings;external:{identities:ExternalIdentity[];settings:Settings};identities:Identity[];draft?:AutomationDraft};
@@ -51,6 +51,7 @@ export function SavedPromptsPanel({scope='project',graphCache,repositories,profi
   const savedPairWarnings=useMemo(()=>handoffPairWarnings(jobs,localRepositories),[jobs,localRepositories]);
   const conflictingJobs=useMemo(()=>new Set(jobs.filter(job=>triggerConflict(job,jobs)).map(job=>job.id)),[jobs]);
   const graphProject=repositories.find(project=>project.id===initialRepositoryId);
+  const startOverIn=(job:SavedPrompt)=>graphProject&&job.reuseSession&&!job.architectureRole&&hasAutomationConversation(graphProject.id,job.sessionGroup||job.id)?graphProject.displayName:undefined;
   const reorderCards=useCardReorder(jobs.map(job=>job.id),ids=>{try{const moving=[...ids];reorderSavedPrompts(allJobs.map(job=>(job.scope||'project')===scope?moving.shift()!:job.id));setNotice('');}catch(error){setNotice(`Could not reorder automations: ${String(error)}`);}});
   const trySave=(job:SavedPrompt)=>{try{savePrompt(job);setNotice('');return true;}catch(error){setNotice(`Automation was not saved: ${String(error)}`);return false;}};
   const openGraphRun=useCallback((id:string,run:{repositoryId:string;runId:string})=>{
@@ -105,7 +106,7 @@ export function SavedPromptsPanel({scope='project',graphCache,repositories,profi
     {detailJobId&&jobs.find(item=>item.id===detailJobId)&&<Suspense fallback={<div className="automation-dialog-backdrop" role="status">Loading details…</div>}><AutomationLogDialog job={jobs.find(item=>item.id===detailJobId)!} repositories={repositories} initialRun={detailRun} onClose={()=>{setDetailJobId('');setDetailRun(undefined);}}/></Suspense>}
     {configurationOpen&&<AutomationConfigDialog initialRepositoryId={initialRepositoryId} repositories={localRepositories} profiles={profiles} onClose={()=>setConfigurationOpen(false)}/>}
     {retentionOpen&&<AutomationSettingsDialog repositoryIds={localRepositories.map(repo=>repo.id)} onClose={()=>setRetentionOpen(false)} onConfiguration={()=>{setRetentionOpen(false);setConfigurationOpen(true);}}/> }
-    {context&&jobs.find(job=>job.id===context.id)&&<AutomationContextMenu {...context} job={jobs.find(job=>job.id===context.id)!} onClose={()=>setContext(null)} onAction={action=>{const job=jobs.find(job=>job.id===context.id)!;setContext(null);if(action==='edit')setEditorRequest({kind:'edit',job});else if(action==='run')setRuntimeJob(job);else if(action==='log'){setDetailRun(undefined);setDetailJobId(job.id);}else if(action==='toggle')trySave({...job,enabled:!job.enabled});else{try{removePrompt(job.id);}catch(error){setNotice(String(error));}}}}/>}
+    {context&&jobs.find(job=>job.id===context.id)&&<AutomationContextMenu {...context} job={jobs.find(job=>job.id===context.id)!} startOverIn={startOverIn(jobs.find(job=>job.id===context.id)!)} onClose={()=>setContext(null)} onAction={action=>{const job=jobs.find(job=>job.id===context.id)!;setContext(null);if(action==='edit')setEditorRequest({kind:'edit',job});else if(action==='run')setRuntimeJob(job);else if(action==='startOver'&&graphProject){try{endAutomationConversation(graphProject.id,job.sessionGroup||job.id);setNotice(`The next run in ${graphProject.displayName} starts a new conversation.`);}catch(error){setNotice(String(error));}}else if(action==='log'){setDetailRun(undefined);setDetailJobId(job.id);}else if(action==='toggle')trySave({...job,enabled:!job.enabled});else{try{removePrompt(job.id);}catch(error){setNotice(String(error));}}}}/>}
     {runtimeJob&&<AutomationRunDialog initialRepositoryId={initialRepositoryId} job={runtimeJob} repositories={localRepositories} onAppRun={(failures, values)=>{
       void runAppAutomationOnFailures(runtimeJob.id,failures,values).catch(error=>setNotice(String(error)));
       setDetailRun(undefined);setDetailJobId(runtimeJob.id);setRuntimeJob(null);
