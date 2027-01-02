@@ -1,3 +1,4 @@
+import { planDefinitionError } from './planAutomation';
 import {automationConditionSets,validConditionSets, validCommitBranchPatterns, validHandoffName, validHandoffFlag, handoffOutputsError, nativeDeliveryDefinitionError, nativeReleaseSubscriptionError, normalizeHandoffName, validDeclaredOutputs, ciInfrastructureDefinitionError,emailRoleDefinitionError,nativeMailMoveDefinitionError} from './automationDefinition';
 import {triggerConflict,validEmailRecipient} from './emailPrecedence';
 import type { SavedPrompt } from './automationTypes';
@@ -6,7 +7,7 @@ import {inputDefinitionsError,type AutomationInput} from './automationInputs';
 import {runtimeError,type ScriptRuntime} from './scriptRuntime';
 export type WorkflowDocument={schemaVersion:1|2|3|4|5;revision:string;automations:Record<string,unknown>[]};
 export type WorkflowWorkspace={path:string;current:WorkflowDocument;draft:string;guide:string;schema:unknown;validationErrors?:string[]};
-const fields=['emailState','nativeMailMove','emailRole','retryCiInfrastructure','scope','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','followUpPrompt','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
+const fields=['emailState','nativeMailMove','emailRole','retryCiInfrastructure','scope','planRole','approval','architectureRole','architectureProjectIds','architectureProducerId','sessionGroup','architectureReview','reuseSession','followUpPrompt','resumeInterrupted','architecturePaths','commitContent','emailRecipient','emailPriority','id','title','kind','provider','prompt','enabled','repositoryIds','includeFutureRepositories','runtimeTarget','conditions','conditionSets','minutes','debounceSeconds','changeThreshold','commitBranch','commitAllExcept','handoffName','handoffVariables','emitsHandoffs','declaredOutputs','model','reasoningEffort','mode','scriptRuntime','manualInputs','requiresMailbox','feedbackPath','feedbackFolder','inboxBatch','handoffOnly','gitAction','deliveryMerge'] as const;
 function canonical(value:unknown):string{return JSON.stringify(value,(_key,item)=>object(item)?Object.fromEntries(Object.keys(item).sort().map(key=>[key,item[key]])):item);}
 export function automationConfigurationRevision(jobs:SavedPrompt[]):string {
  return canonical(exportAutomationDefinitions(jobs));
@@ -74,7 +75,8 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(!['prompt','shell','notification','git'].includes(String(row.kind)))fail('unsupported kind.');
  if(!['codex','cursor','copilot','claude'].includes(String(row.provider)))fail('unsupported provider.');
  const app = row.scope === 'app';
- if(row.scope!==undefined&&row.scope!=='project'&&!app)fail('unsupported scope.');
+ const plan = row.scope === 'plan';
+ if(row.scope!==undefined&&row.scope!=='project'&&!app&&!plan)fail('unsupported scope.');
  if(row.approval!==undefined&&(!app||!['required','unattended'].includes(String(row.approval))))fail('invalid app approval policy.');
  if(row.approval==='unattended'&&!unchanged('approval'))fail('enable unattended mode in the automation editor.');
  if(app&&(row.kind==='git'||row.includeFutureRepositories||row.runtimeTarget))fail('app workflows require a supported action and no project targets.');
@@ -84,9 +86,10 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(!Array.isArray(row.repositoryIds))fail('repositoryIds is required.');
  if(!unchanged('repositoryIds')&&(row.repositoryIds as string[]).some(id=>!repositoryIds.includes(id)))fail('unknown project ID. Use catalog.json.');
  if(app&&(row.repositoryIds as string[]).length)fail('app workflows do not select projects.');
- if(!app&&!(row.repositoryIds as string[]).length&&!row.includeFutureRepositories)fail('select projects or include future projects.');
+ if(!app&&!plan&&!(row.repositoryIds as string[]).length&&!row.includeFutureRepositories)fail('select projects or include future projects.');
  const conditionSets=row.conditionSets===undefined?[row.conditions]:row.conditionSets;
  const sets=validConditionSets(conditionSets,unchanged('conditionSets')&&unchanged('conditions'))?conditionSets:fail('invalid condition sets; use AND inside each set and OR between sets. Manual must stand alone.');
+ const planError=planDefinitionError(row as SavedPrompt,sets,(doc.automations as unknown[]).filter(object) as unknown as SavedPrompt[]);if(planError)fail(planError);
  const ciError=ciInfrastructureDefinitionError(row as SavedPrompt,sets);if(ciError)fail(ciError);
  if(row.retryCiInfrastructure===true&&!unchanged('retryCiInfrastructure'))fail('Enable infrastructure retry in the automation editor.');
  if(app ? sets.length!==1||sets[0].length!==1||sets[0][0]!=='automationFailed' : sets.flat().includes('automationFailed'))fail('choose a trigger for the workflow scope.');

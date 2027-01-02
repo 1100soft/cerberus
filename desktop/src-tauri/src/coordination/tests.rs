@@ -246,3 +246,121 @@ fn the_command_line_finds_the_project_from_a_linked_worktree() {
     assert!(request(serde_json::json!({"action":"show","workspace":other.repo.path(),"id":"work"})).is_err());
     assert!(request(serde_json::json!({"action":"list","workspace":root})).is_err());
 }
+
+mod plans {
+    use super::*;
+    use crate::coordination::plans::{self, Author, PlanInput, PlanStatus, RoleModel};
+
+    fn role(model: &str) -> Option<RoleModel> {
+        Some(RoleModel { provider: "codex".into(), model: Some(model.into()), effort: None })
+    }
+    fn input(id: Option<&str>, title: &str) -> PlanInput {
+        PlanInput {
+            id: id.map(str::to_owned),
+            title: title.into(),
+            text: "Split routing, then tests.".into(),
+            coordinator: role("planner"),
+            reviewer: role("critic"),
+        }
+    }
+    impl Fixture {
+        fn plan(&self, title: &str) -> String {
+            plans::save(self.data.path(), "project", input(None, title), Author::User).unwrap().id
+        }
+        fn status(&self, id: &str, status: PlanStatus) -> Result<plans::Plan, String> {
+            plans::set_status(self.data.path(), self.repo.path(), "project", id, status)
+        }
+        fn pending(&self, name: &str, flag: &str) -> bool {
+            handoffs::has_pending_matching(self.repo.path(), name, &[flag.to_owned()]).unwrap()
+        }
+    }
+
+    #[test]
+    fn a_checkpoint_stays_with_the_plan_it_was_submitted_under() {
+        let fixture = Fixture::new();
+        let (first, second) = (fixture.plan("Split routing"), fixture.plan("Split routing"));
+        assert_eq!((first.as_str(), second.as_str()), ("split-routing", "split-routing-2"));
+        fixture.status(&first, PlanStatus::Active).unwrap();
+        assert!(fixture.status(&second, PlanStatus::Active).unwrap_err().contains("one plan at a time"));
+        let checkpoint = fixture.submit(&fixture.change("two\n"));
+        assert_eq!(checkpoint.plan.as_deref(), Some("split-routing"));
+
+        // Another plan's roles must not pick up a waiting checkpoint.
+        fixture.status(&first, PlanStatus::Paused).unwrap();
+        fixture.status(&second, PlanStatus::Active).unwrap();
+        assert!(fixture.pending(READY, "plan_split_routing"));
+        assert!(!fixture.pending(READY, "plan_split_routing_2"));
+        assert!(fixture.review("run", &checkpoint, 1, "accept").unwrap());
+        assert!(fixture.pending(REVIEWED, "plan_split_routing") && fixture.pending(REVIEWED, "accepted"));
+        assert!(!fixture.pending(REVIEWED, "plan_split_routing_2"));
+
+        let shown = plans::list(fixture.data.path(), "project").unwrap();
+        let first = shown.iter().find(|view| view.plan.id == first).unwrap();
+        assert_eq!((first.flag.as_str(), first.checkpoints.len()), ("plan_split_routing", 1));
+        assert_eq!(first.checkpoints[0].verdict, Some(Verdict::Accept));
+        let active = plans::active(fixture.data.path()).unwrap();
+        assert_eq!(active.iter().map(|view| view.plan.id.as_str()).collect::<Vec<_>>(), ["split-routing-2"]);
+    }
+
+    #[test]
+    fn work_finished_during_a_pause_waits_for_its_plan() {
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Split routing");
+        fixture.status(&plan, PlanStatus::Active).unwrap();
+        fixture.status(&plan, PlanStatus::Paused).unwrap();
+        assert_eq!(fixture.submit(&fixture.change("two\n")).plan, Some(plan.clone()));
+        assert!(fixture.pending(READY, "plan_split_routing"));
+
+        // With two paused plans, Cerberus does not guess.
+        let other = fixture.plan("Other");
+        fixture.status(&other, PlanStatus::Active).unwrap();
+        assert_eq!(plans::current(fixture.data.path(), "project").unwrap().map(|plan| plan.id), Some(other.clone()));
+        fixture.status(&other, PlanStatus::Paused).unwrap();
+        assert!(plans::current(fixture.data.path(), "project").unwrap().is_none());
+    }
+
+    #[test]
+    fn a_finished_plan_starts_nothing_more() {
+        let fixture = Fixture::new();
+        let plan = fixture.plan("Split routing");
+        fixture.status(&plan, PlanStatus::Active).unwrap();
+        let checkpoint = fixture.submit(&fixture.change("two\n"));
+        fixture.status(&plan, PlanStatus::Finished).unwrap();
+        assert!(!fixture.pending(READY, "plan_split_routing"));
+        reconcile(fixture.data.path(), fixture.repo.path(), "project").unwrap();
+        assert!(!fixture.pending(READY, "plan_split_routing"));
+        // A review that was already running is recorded, and goes no further.
+        assert!(!fixture.review("late", &checkpoint, 1, "accept").unwrap());
+        assert!(fixture.stored().revisions[0].review.is_some() && !fixture.pending(REVIEWED, "accepted"));
+        let change = fixture.change("three\n");
+        assert!(submit(fixture.data.path(), fixture.repo.path(), fixture.repo.path(), "project", fixture.submission(&change))
+            .unwrap_err().contains("finished plan"));
+        assert!(fixture.status(&plan, PlanStatus::Active).is_err());
+        assert!(plans::delete(fixture.data.path(), "project", &plan).is_err());
+    }
+
+    #[test]
+    fn agents_draft_and_the_user_decides() {
+        let fixture = Fixture::new();
+        let save = |input, author| plans::save(fixture.data.path(), "project", input, author);
+        let bare = PlanInput { coordinator: None, reviewer: None, ..input(None, "Drafted") };
+        let draft = save(bare, Author::Agent).unwrap();
+        assert!(fixture.status(&draft.id, PlanStatus::Active).unwrap_err().contains("Choose a coordinator"));
+        save(input(Some(&draft.id), "Drafted"), Author::User).unwrap();
+        let other = PlanInput { reviewer: role("other"), ..input(Some(&draft.id), "Drafted again") };
+        let revised = save(other, Author::Agent).unwrap();
+        assert_eq!((revised.title.as_str(), revised.reviewer), ("Drafted again", role("critic")));
+
+        fixture.status(&draft.id, PlanStatus::Active).unwrap();
+        assert!(save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
+        assert!(save(input(Some(&draft.id), "Changed"), Author::User).unwrap_err().contains("Pause"));
+        fixture.status(&draft.id, PlanStatus::Paused).unwrap();
+        assert!(save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
+        save(input(Some(&draft.id), "Changed"), Author::User).unwrap();
+        let unused = fixture.plan("Unused");
+        plans::delete(fixture.data.path(), "project", &unused).unwrap();
+        assert_eq!(plans::list(fixture.data.path(), "project").unwrap().len(), 1);
+        assert!(plans::list(fixture.data.path(), "untouched").unwrap().is_empty());
+        assert!(!fixture.data.path().join("coordination/untouched").exists());
+    }
+}

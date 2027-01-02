@@ -6,10 +6,10 @@ import {pathToFileURL} from 'node:url';
 import assert from 'node:assert/strict';
 const dir=await mkdtemp(join(tmpdir(),'cerberus-workflow-'));
 try{
- for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph','automationGraphCache']){
+ for(const name of ['mailboxPath','feedbackFolderPaths','feedbackFolders','automationInputs','scriptRuntime','emailPrecedence','architectureWorkflow','automationDefinition','handoffNames','planAutomation','automationConfig','automationTopology','focusedAutomationGraph','automationGraphRouting','automationGraphOrdering','automationGraphStrokes','automationGraph','automationGraphCache']){
  let source=await readFile(new URL(`../src/lib/${name}.ts`,import.meta.url),'utf8');
  if(name==='feedbackFolders')source=source.replace(/^import .* from '\.\/feedback';/m,'const feedback=undefined;');
- source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes|automationGraph|automationTopology)'/g,"from './$1.mjs'");
+ source=ts.transpileModule(source,{compilerOptions:{target:ts.ScriptTarget.ES2022,module:ts.ModuleKind.ES2022}}).outputText.replace(/from '\.\/(automationInputs|planAutomation|scriptRuntime|emailPrecedence|automationDefinition|handoffNames|mailboxPath|feedbackFolders|feedbackFolderPaths|focusedAutomationGraph|automationGraphRouting|automationGraphOrdering|automationGraphStrokes|automationGraph|automationTopology)'/g,"from './$1.mjs'");
  await writeFile(join(dir,`${name}.mjs`),source);
  }
  const {exportAutomationDefinitions:exported,parseWorkflowProposal:parse,workflowDiff,automationConfigurationRevision,mergeValidatedAutomationRuntime,prepareSubmittedWorkflowUpdate}=await import(pathToFileURL(join(dir,'automationConfig.mjs')));
@@ -50,7 +50,9 @@ try{
  const appAgent={scope:'app',conditions:['automationFailed'],repositoryIds:[],mode:'edit',commitBranch:undefined,includeFutureRepositories:undefined,runtimeTarget:undefined};
  assert.equal(parseAgent({...appAgent,reuseSession:true,followUpPrompt:'Next failure'})[0].followUpPrompt,'Next failure','App agents can keep a conversation');
  const persistentGuide=await readFile(new URL('../docs/persistent-agents.md',import.meta.url),'utf8');
- const guideExample=JSON.parse(persistentGuide.match(/```json\n([\s\S]*?)```/)[1]);
+ const guideFence=persistentGuide.match(/```json\r?\n([\s\S]*?)```/);
+ assert(guideFence,'the persistent agent guide has a JSON example');
+ const guideExample=JSON.parse(guideFence[1]);
  const [guided]=run([{...guideExample,repositoryIds:['p1']}]);
  assert(guided.reuseSession&&guided.followUpPrompt&&!guided.enabled,'the persistent agent guide has a valid, disabled example');
  const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
@@ -594,5 +596,32 @@ try{
  assert.deepEqual(planArchitectureReviewChunks('small',()=>100),['small']);
  assert.throws(()=>architectureReviewChunkBudget(99_000),/no room/);
  assert.throws(()=>planArchitectureReviewChunks(largeDiff,()=>99_001),/no room/);
+ // The Plan scope: reusable roles that receive their project, models and text from a running plan.
+ const {defaultPlanRoles,planAutomation,planDefinitionError,withCorrectedAction}=await import(pathToFileURL(join(dir,'planAutomation.mjs')));
+ const roles=defaultPlanRoles.map(role=>({kind:'prompt',provider:'codex',enabled:true,scope:'plan',repositoryIds:[],conditions:['handoff'],reuseSession:true,...role}));
+ for(const role of roles)assert.equal(planDefinitionError(role,[role.conditions],roles),'');
+ const withRoles=run([...rows,...roles]);
+ assert.deepEqual(withRoles.slice(-2).map(item=>[item.scope,item.planRole]),[['plan','coordinator'],['plan','reviewer']]);
+ const badRole=(change,message)=>{const list=structuredClone(roles);change(list[1],list);assert.throws(()=>run([...rows,...list]),message);};
+ badRole(role=>role.conditions=['commit'],/start on a handoff/);
+ badRole(role=>role.conditionSets=[['handoff'],['commit']],/start on a handoff/);
+ badRole(role=>role.repositoryIds=['p1'],/do not select projects/);
+ badRole(role=>role.includeFutureRepositories=true,/do not select projects/);
+ badRole(role=>role.kind='shell',/agent or a notification/);
+ badRole(role=>role.kind='notification',/needs an agent/);
+ badRole(role=>role.planRole='coordinator',/already the coordinator/);
+ badRole(role=>role.planRole='unknown',/planRole|plan role/i);
+ badRole(role=>{role.scope='project';role.repositoryIds=['p1'];},/belong to the Plan scope/);
+ const plan={id:'split-routing',repositoryId:'p1',title:'Split routing',text:'Task 1',flag:'plan_split_routing',reviewer:{provider:'cursor',model:'grok'}};
+ const definition={...roles[1],handoffVariables:['ready'],profile,route:'identity',accountsByRepository:{p1:{profile}}},saved=structuredClone(definition);
+ const planJob=planAutomation(definition,plan);
+ assert.deepEqual(definition,saved,'Running a plan changed its shared role');
+ assert.deepEqual(planJob.repositoryIds,['p1']);assert.deepEqual(planJob.handoffVariables,['ready','plan_split_routing']);
+ assert.deepEqual([planJob.provider,planJob.model,planJob.reasoningEffort,planJob.profile,planJob.accountsByRepository],['cursor','grok',undefined,undefined,undefined]);
+ assert(planJob.prompt.includes('Task 1')&&planJob.prompt.endsWith(definition.prompt));
+ assert.notEqual(planJob.sessionGroup,planAutomation(definition,{...plan,id:'other'}).sessionGroup);
+ const corrected=withCorrectedAction(planJob,definition.prompt,'Fixed role').prompt;
+ assert(corrected.includes('Task 1')&&corrected.endsWith('Fixed role')&&!corrected.includes(definition.prompt));
+ assert.equal(withCorrectedAction(definition,definition.prompt,'Fixed role').prompt,'Fixed role');
  console.log('Workflow configuration checks passed: create/update/delete, runtime/account preservation, malformed proposals, stale revisions and concurrent edits.');
 }finally{await rm(dir,{recursive:true,force:true});}
