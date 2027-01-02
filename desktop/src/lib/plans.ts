@@ -4,15 +4,28 @@ import type { SavedPrompt } from './automationTypes';
 import type { Provider } from './conversationCache';
 import { planAutomation } from './planAutomation';
 
-export type PlanRole = 'coordinator' | 'reviewer';
+export type PlanRole = 'coordinator' | 'implementer' | 'reviewer';
 export type PlanRoleModel = { provider: Provider; model?: string; effort?: string };
 export type PlanStatus = 'draft' | 'active' | 'paused' | 'finished';
-export type PlanCheckpoint = { id: string; revision: number; verdict: 'accept' | 'revise' | 'blocked' | null; changedAt: number };
+export type PlanTask = { id: string; title: string; work: string; dependsOn: string[]; checks: string[] };
+export type PlanTaskProgress = {
+  id: string; title: string; state: 'waiting' | 'ready' | 'working' | 'inReview' | 'accepted' | 'returned';
+  attempts: number; rounds: number; implementer?: PlanRoleModel;
+};
+/** Why a plan stopped on its own. */
+export type PlanNote = { kind: 'question' | 'complete'; text: string; branch?: string };
 export type Plan = {
   id: string; repositoryId: string; title: string; text: string; status: PlanStatus; flag: string;
-  coordinator?: PlanRoleModel; reviewer?: PlanRoleModel; createdAt: number; updatedAt: number; checkpoints: PlanCheckpoint[];
+  coordinator?: PlanRoleModel; reviewer?: PlanRoleModel; implementers: PlanRoleModel[]; tasks: PlanTask[];
+  note?: PlanNote; tip?: string; progress: PlanTaskProgress[];
+  /** The work an implementer has now. */
+  assignment: { id: string; flag: string; implementer: PlanRoleModel; commit: string } | null;
+  createdAt: number; updatedAt: number;
 };
-export type PlanInput = Pick<Plan, 'title' | 'text' | 'coordinator' | 'reviewer'> & { id?: string };
+export type PlanInput = Pick<Plan, 'title' | 'text' | 'coordinator' | 'reviewer' | 'implementers' | 'tasks'> & { id?: string };
+/** What an agent's finished run leaves behind, and who hears about it next. */
+export type PlanTurn = { plan: string; role: PlanRole; runId: string; response: string; assignment?: string; checkout?: string; blocked?: boolean };
+export type PlanTurnResult = { sent: { name: string; id: string }[]; note?: PlanNote };
 
 // The app owns every status change, so the scheduler can read this cache.
 let active: ReadonlyMap<string, Plan> = new Map();
@@ -46,7 +59,7 @@ export async function savePlan(repositoryId: string, plan: PlanInput) {
   await api.savePlan(repositoryId, plan);
   await refreshActivePlans();
 }
-export async function setPlanStatus(plan: Plan, status: PlanStatus) {
-  await api.setPlanStatus(plan.repositoryId, plan.id, status);
+export async function setPlanStatus(plan: Plan, status: PlanStatus, answer?: string) {
+  await api.setPlanStatus(plan.repositoryId, plan.id, status, answer);
   await refreshActivePlans();
 }

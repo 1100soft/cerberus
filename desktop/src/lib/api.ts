@@ -1,4 +1,4 @@
-import type { Plan, PlanInput, PlanStatus } from './plans';
+import type { Plan, PlanInput, PlanStatus, PlanTurn, PlanTurnResult } from './plans';
 import {decodeOperationFailure} from './automationRecovery';
 import { resolveScriptRuntime } from './scriptRuntime';
 import { refreshExternalIdentities } from './externalIdentities';
@@ -211,7 +211,14 @@ export const api = {
   async listPlans(repositoryId:string):Promise<Plan[]>{return inTauri()?invoke('list_plans',{repositoryId}):[];},
   async activePlans():Promise<Plan[]>{return inTauri()?invoke('active_plans'):[];},
   async savePlan(repositoryId:string,plan:PlanInput):Promise<Plan>{return invoke('save_plan',{repositoryId,plan});},
-  async setPlanStatus(repositoryId:string,id:string,status:PlanStatus):Promise<Plan>{return invoke('set_plan_status',{repositoryId,id,status});},
+  async setPlanStatus(repositoryId:string,id:string,status:PlanStatus,answer?:string):Promise<Plan>{return invoke('set_plan_status',{repositoryId,id,status,answer:answer||null});},
+  async finishPlanTurn(repositoryId:string,turn:PlanTurn,onOutput:(chunk:{stream:string;text:string})=>void):Promise<PlanTurnResult>{
+    const output=new Channel<{stream:string;text:string}>();
+    output.onmessage=onOutput;
+    return invoke('finish_plan_turn',{repositoryId,turn,output});
+  },
+  /** Where agents can read how to draft a plan, with this app's own command in it. */
+  async planGuide():Promise<string>{return inTauri()?invoke('plan_guide'):'';},
   async deletePlan(repositoryId:string,id:string):Promise<void>{return invoke('delete_plan',{repositoryId,id});},
   async listMatchingHandoffs(repositoryId:string,name:string,variables:string[]=[]):Promise<{id:string;preview:string;retained:boolean}[]>{
     if(!inTauri())return (demoHandoffs.get(`${repositoryId}:${name}`)||[]).filter(item=>!item.claimed&&!variables.length).map(item=>({id:item.id,preview:item.path,retained:false}));

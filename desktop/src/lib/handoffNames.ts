@@ -13,8 +13,8 @@ export type HandoffOutput = {
   generated?: 'reviewed' | 'repair' | 'integrate' | 'check' | 'publish';
 };
 
-/** Checkpoint submissions emit the first name, and coordination.rs sets these flags on the second. */
-const submittedHandoff = 'checkpoint-ready';
+/** coordination.rs emits these itself, and sets these flags on a verdict. */
+const submittedHandoffs = ['checkpoint-ready', 'plan-update', 'task-assigned'];
 const appFlags: Record<string, string[]> = { 'checkpoint-reviewed': ['accepted', 'revise', 'blocked'] };
 
 export function outgoingHandoffs(job: SavedPrompt, repositoryId?: string): HandoffOutput[] {
@@ -100,7 +100,7 @@ export function handoffPairWarnings(jobs: SavedPrompt[], repositories: Repositor
   for (const [key, pair] of uses) {
     const [repositoryId, name] = key.split('\u0000');
     const direction = !pair.requirements.length ? 'trigger' :
-      !pair.outputs.length ? (name === submittedHandoff ? undefined : 'emit') :
+      !pair.outputs.length ? (submittedHandoffs.includes(name) ? undefined : 'emit') :
       pair.requirements.some(flags => !pair.outputs.some(output => handoffCompatibility(output, flags) !== 'incompatible')) ? 'flags' : undefined;
     if (!direction) continue;
     const group = `${name}\u0000${direction}`;

@@ -400,11 +400,16 @@ export function replaceAutomationConfiguration(next:SavedPrompt[],expected:strin
 }
 const failureMigrationKey = 'gitcerberus.failureAutomationMigrated.v1';
 
-const planRolesKey = 'gitcerberus.planRoles.v1';
+const planRolesKey = 'gitcerberus.planRoles.v2';
 
 /** Supply the Plan roles once. They wait until the user starts a plan. */
 function installPlanRoles() {
   if (!inTauri() || localStorage.getItem(planRolesKey)) return;
+  // Roles from the first version, which had no implementer, get the new triggers and instructions once.
+  for (const job of jobs) {
+    const role = defaultPlanRoles.find(item => item.planRole === job.planRole);
+    if (job.scope === 'plan' && role) savePrompt({...job, ...role, id: job.id});
+  }
   for (const role of defaultPlanRoles) if (!jobs.some(job => job.id === role.id || job.planRole === role.planRole)) savePrompt({
     ...role, scope: 'plan', provider: (currentCerberusAccount()?.provider as Provider)||'codex', kind: 'prompt', target: 'new',
     repositoryId: '', repositoryIds: [], threadId: '', editor: 'vscode', enabled: true, reuseSession: true, resumeInterrupted: false,
@@ -922,6 +927,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         // can still resume the original provider turn and checkout.
         const retryChatId=job.architectureRole==='review'&&!retry?.interrupted?undefined:retry?.chatId;
         let agentContext=initialCheckoutContext(runId,eventSha,eventBranch,ciRun,incoming,mail,retryChatId?getAgentChat(retryChatId)?.automationContext:undefined);
+        if(job.planCommit&&!agentContext?.commit)agentContext={runId,...agentContext,commit:job.planCommit};
         if(job.kind==='prompt'&&job.reuseSession&&!agentContext&&!appContext)agentContext={runId,commit:(await api.repositoryCommitState(repositoryId)).head};
         if(job.kind==='prompt'&&agentContext&&!agentContext.commit)agentContext={...agentContext,commit:(await api.repositoryCommitState(repositoryId)).head};
         const architectureDiagnostics=job.commitContent==='architectureInvalid'&&eventSha
@@ -1110,6 +1116,20 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
                 targetRemote:remoteName,targetBranch:upstreamRef.slice('refs/heads/'.length),targetRef:upstreamRef,
                 validation:verdict.findings||'Architecture-only update passed critical review.'});
             }
+          }else if(job.planId&&job.planRole){
+            // Cerberus carries the result on: an answer, a change with its checks, or a verdict.
+            const turn=await api.finishPlanTurn(repositoryId,{plan:job.planId,role:job.planRole,assignment:job.planAssignment,runId,response:result,
+              checkout:getAgentChat(agentChatId!)?.automationContext?.runId,blocked:job.planRole==='implementer'&&reportedAutomationBlock(result)},chunk=>{
+              if(chunk.stream==='stderr')stderr=(stderr+chunk.text).slice(-2_000_000);else stdout=(stdout+chunk.text).slice(-2_000_000);
+              updateAutomationLog(log,{stdout,stderr});
+            });
+            for(const name of Object.keys(outgoing))delete outgoing[name];
+            log.emittedHandoffs!.push(...turn.sent.map(item=>item.name));
+            log.emittedHandoffIds=Object.fromEntries(turn.sent.map(item=>[item.name,item.id]));
+            // The next role picks its model and task from the plan, so read that first.
+            await refreshActivePlans().catch(reason=>console.warn('Could not refresh plans:',reason));
+            for(const {name} of turn.sent)wakeHandoff(repositoryId,name);
+            if(turn.note)addAutomationNotice({automationId:id,repositoryId,runId,title:turn.note.kind==='complete'?`Plan complete · ${repositoryLabel}`:`Plan needs an answer · ${repositoryLabel}`,message:turn.note.text.slice(0,500),status:'message'});
           }else if(reportedAutomationBlock(result)){
             if(architectureReviewEnabled(job,repositoryId)){
               log.reviewVerdictStatus='incomplete';
@@ -1162,7 +1182,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
       const architectEnabled=architectureReviewEnabled(job,repositoryId);
       const outputNames=[...new Set([...Object.keys(outgoing),...Object.keys(agentOutputs)])];
       const approvalNames=outputNames.filter(isArchitectureApprovalOutput);
-      const blockedByAgent=!!failure&&!!result&&reportedAutomationBlock(result);
+      const blockedByAgent=!!failure&&!!result&&!job.planRole&&reportedAutomationBlock(result);
       const deferred=new Set<string>();
       if(!failure&&architectEnabled){
         try{
@@ -1227,7 +1247,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         }
         if(!failure)for(const name of finalLog.emittedHandoffs||[])if(completedProducerHandoffs.has(name))wakeHandoff(handoffRepository,name);
         if(failure)correctionCandidates.push(finalLog);
-        if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext)await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
+        if(!failure&&job.kind==='prompt')try{const chat=agentChatId?getAgentChat(agentChatId):undefined;if(chat){await api.saveAgentConversation(chat);if(chat.automationContext&&job.planRole!=='implementer')await api.cleanupAutomationCheckout(repositoryId,chat.automationContext.runId);}}catch(error){console.warn('Could not finalize conversation or cleanup checkout:',error);}
       }catch(error){failure=[failure,`Log could not be saved: ${String(error)}`].filter(Boolean).join(' · ');if(!failure.includes(' · '))failures++;}
       currentLog=undefined;
       if(appContext){appContext.response=response;appError=failure;}
@@ -1672,7 +1692,14 @@ export function recordAutomationFileChange(repositoryId:string,occurredAt=Date.n
     debounceTimers.set(key,window.setTimeout(()=>void tick(),Math.max(30,job.debounceSeconds||300)*1000));
   }
 }
+/** Work in progress on a plan's task. Its own reviewer sees it, not the rules for finished commits. */
+function isPlanCheckout(branch:string){
+  const run=/^private\/automation-(.+)$/.exec(branch)?.[1];
+  const owner=run&&currentAgentChats().find(chat=>chat.automationContext?.runId===run)?.automationContext?.automationId;
+  return !!owner&&jobs.some(job=>job.scope==='plan'&&owner.startsWith(`${job.sessionGroup||job.id}:`));
+}
 async function routeLocalCommit(repositoryId:string,ref:ReturnType<typeof commitRefs>[number]){
+  if(isPlanCheckout(ref.branch))return;
   const commitChange=jobs.some(job=>job.enabled&&job.commitContent&&scopedTo(job,repositoryId))
     ?await api.inspectAutomationCommit(repositoryId,ref.head).catch(error=>{console.warn('Commit classification:',error);return undefined;})
     :undefined;

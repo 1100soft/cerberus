@@ -73,6 +73,8 @@ export const CodexHistory=memo(function CodexHistory({ active=true, repository, 
 });
 
 type Provider = import("../lib/conversationCache").Provider;
+/** Runs without a conversation that do work of their own, including Publish and Integrate. */
+const isScriptRun = (run: AutomationLogSummary) => run.kind === 'shell' || run.kind === 'git';
 const providers: Provider[] = ["codex", "cursor", "copilot", "claude"];
 
 
@@ -140,7 +142,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
     })();
     return()=>{stopped=true;};
   },[active,repository.id,revision,missingChatKey]);
-  const scriptRuns=useMemo(()=>scripts&&!archived?activity.runs.filter(run=>run.kind==='shell'):[],[scripts,archived,activity.runs]);
+  const scriptRuns=useMemo(()=>scripts&&!archived?activity.runs.filter(isScriptRun):[],[scripts,archived,activity.runs]);
   const [contextMenu,setContextMenu]=useState<{x:number;y:number;chat?:AgentChat;thread?:Thread}>();
   const [menuError,setMenuError]=useState("");
   const [relatedLog,setRelatedLog]=useState<{job:SavedPrompt;run:AutomationLogSummary}>();
@@ -529,7 +531,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
 
   const relatedRun=architectOpen?undefined:selectedScript||(appChat&&(activity.runs.find(run=>activityKey(run)===selectedRunContext&&(run.conversationId===appChat.id||run.runId===appChat.automationContext?.runId))||activity.runs.find(run=>run.conversationId===appChat.id||!!appChat.automationContext&&run.runId===appChat.automationContext.runId)));
   const selectRun=(run:AutomationLogSummary)=>{
-    if(run.kind==='shell'){if(!scripts){setMenuError('Enable Script to open this run.');return;}setArchived(false);chooseConversation(activityKey(run));return;}
+    if(isScriptRun(run)){if(!scripts){setMenuError('Enable Script to open this run.');return;}setArchived(false);chooseConversation(activityKey(run));return;}
     const chat=chats.find(chat=>chat.id===run.conversationId||chat.automationContext?.runId===run.runId);
     if(chat&&enabled.includes(chat.profile.provider as Provider)){setArchived(!!chat.archived);chooseConversation(chat.originKey||`app:${chat.id}`,run);}
     else if(run.automationId==='conversation')setMenuError('Enable the related agent provider to open its conversation.');
@@ -570,7 +572,7 @@ function ConversationBrowser({ active, repository, revision, enabled, scripts, o
         {renderedMessages.map((message, index) => <ConversationMessage repositoryId={repository.id} key={`${message.id}-${index}`} message={message} query={messageQuery} onReview={setReviewEdits} formatCursor={!!selected?.startsWith("cursor:")} finished={!selectedThread.working || index < renderedMessages.length - 1} onSavePrompt={()=>saveMessagePrompt(message)} />)}
         {selectedThread.working && <p className={`chat-status provider-${selectedThread.provider}`} role="status"><LoaderCircle className="conversation-working" size={13} aria-label="Agent working" /> Working</p>}
         </>}
-      </ConversationTranscript></>}{active&&architectOpen&&<ArchitectComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={architectChat?.id} context={architectChat?.messages||[]} initialInstruction={architect.role} onSetup={onSetup} onSelect={selectSentArchitect}/>}
+      </ConversationTranscript></>}{active&&architectOpen&&<ArchitectComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={architectChat?.id} context={architectChat?.messages||[]} initialInstruction={architect.instruction} onSetup={onSetup} onSelect={selectSentArchitect}/>}
       {showComposer&&<AgentComposer accountKey={repositoryAccountKey(repository)} repositoryId={repository.id} chatId={appChat?.id} conversationKey={selectedKey} context={appChat?.messages||messages} contextReady={!reading&&!readError} imported={!appChat&&!!selectedThread} onSelect={selectSentConversation} onSetup={onSetup} onViewArchitect={()=>onArchitectOpen(true)}/>}</div>
       {active&&!architectOpen&&createPortal(<button ref={architectToggle} className="architect-toggle architect-edge-toggle" type="button" aria-expanded={false} aria-controls="agent-conversation-reader" aria-label="Talk to architect" title="Talk to architect" onClick={()=>switchReader(true)}><ChevronsLeft size={19}/><Landmark size={16}/></button>, document.body)}
     </div>

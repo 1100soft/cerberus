@@ -1586,11 +1586,21 @@ input[type="number"] { text-align: right; }
 .plan-list { flex: 1; min-height: 0; overflow: auto; }
 .plan-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 9px 10px; border-top: 1px solid var(--border-control); }
 .plan-summary { flex: 1 1 200px; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
-.plan-summary small, .plan-checkpoints small { color: var(--text-secondary); }
+.plan-summary small, .plan-tasks small, .plan-note small, .plan-task-after small { color: var(--text-secondary); }
 .plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
-.plan-checkpoints { flex: 1 1 100%; margin: 0; padding: 0; list-style: none; }
-.plan-checkpoints li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 3px 0; overflow-wrap: anywhere; }
-.plan-dialog .saved-prompt-form > input { padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: inherit; }
+.plan-tasks { flex: 1 1 100%; margin: 0; padding: 0; list-style: none; }
+.plan-tasks li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 3px 0; overflow-wrap: anywhere; }
+.plan-dialog input { padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: inherit; }
 .plans-pane > header > button { display: inline-flex; align-items: center; gap: 5px; }
 .plan-role { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
-.plan-role > strong { min-width: 6.5em; }
+.plan-role > strong { min-width: 7.5em; }
+.plan-note { flex: 1 1 100%; min-width: 0; display: grid; gap: 4px; }
+.plan-note p { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 12em; overflow: auto; }
+.plan-note textarea { width: 100%; box-sizing: border-box; resize: vertical; padding: 8px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: var(--text-primary); font: inherit; }
+.plan-dialog .plan-add { justify-self: start; display: inline-flex; align-items: center; gap: 5px; }
+.plan-task { min-width: 0; padding: 6px 8px; border: 1px solid var(--border-control); border-radius: 6px; }
+.plan-task > summary { cursor: pointer; overflow-wrap: anywhere; }
+.plan-task > :is(input, textarea) { width: 100%; box-sizing: border-box; margin-top: 5px; }
+.plan-task-after { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; margin-top: 5px; min-width: 0; }
+.plan-task-after button { max-width: 100%; overflow-wrap: anywhere; }
+.plan-task-remove { margin-inline-start: auto; }

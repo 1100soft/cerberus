@@ -787,10 +787,24 @@ async fn save_plan(repository_id:String,plan:coordination::plans::PlanInput,stat
     }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
-async fn set_plan_status(repository_id:String,id:String,status:coordination::plans::PlanStatus,state:State<'_,AppState>)->Result<coordination::plans::Plan,String>{
+async fn set_plan_status(repository_id:String,id:String,status:coordination::plans::PlanStatus,answer:Option<String>,state:State<'_,AppState>)->Result<coordination::plans::Plan,String>{
     let (db,root)=(state.db.clone(),state.data_dir.clone());
-    tauri::async_runtime::spawn_blocking(move||coordination::plans::set_status(&root,&db.repository_path(&repository_id)?,&repository_id,&id,status))
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::set_status(&root,&db.repository_path(&repository_id)?,&repository_id,&id,status,answer))
         .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn plan_guide(state:State<'_,AppState>)->Result<String,String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::guide(&root))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn finish_plan_turn(repository_id:String,turn:coordination::tasks::Finished,output:tauri::ipc::Channel<shell_automation::ShellChunk>,state:State<'_,AppState>)->Result<coordination::tasks::Turn,String>{
+    let (db,root)=(state.db.clone(),state.data_dir.clone());
+    tauri::async_runtime::spawn_blocking(move||{
+        let _awake=awake::acquire();
+        coordination::tasks::finish(&root,&db.repository_path(&repository_id)?,&repository_id,turn,Some(output))
+    }).await.map_err(|error|error.to_string())?
 }
 #[tauri::command]
 async fn delete_plan(repository_id:String,id:String,state:State<'_,AppState>)->Result<(),String>{
@@ -2066,7 +2080,7 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![list_plans,active_plans,save_plan,set_plan_status,delete_plan,workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
+        .invoke_handler(tauri::generate_handler![list_plans,active_plans,save_plan,finish_plan_turn,plan_guide,set_plan_status,delete_plan,workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
             provider_setup_status, set_provider_path,
             chatgpt_settings, assign_chatgpt_account, begin_chatgpt_login, poll_chatgpt_login, cancel_chatgpt_login, disconnect_chatgpt,
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,

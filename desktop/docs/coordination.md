@@ -1,11 +1,12 @@
 # Agent coordination
 
-An implementer submits a checkpoint once. A reviewer automation receives the
-exact change, and a coordinator automation receives the verdict. Checkpoints
-are recorded per project, separately from automation history.
+A **plan** lets several agents carry out one large piece of work. A coordinator
+assigns its tasks, an implementer does each one, and a reviewer checks every
+change. The roles are set up once for every project.
 
-A **plan** runs this for one large piece of work, with roles that are set up
-once for every project.
+A **checkpoint** is one change submitted for review. Plans create theirs
+automatically. You can also submit one by hand, without a plan. Both are
+recorded per project, separately from automation history.
 
 [coordination.rs](../src-tauri/src/coordination.rs) owns the record.
 [Handoffs](handoffs.md) carry each step, and the scheduler dispatches them like
@@ -14,45 +15,58 @@ stay with their current owners.
 
 ## Run a plan
 
-1. Open **Automation → Plan**, choose the project and select **New plan**.
-2. Write the plan: the goal, the tasks in order, what each depends on and the
-   checks each must pass. Choose the coordinator's and the reviewer's model.
-3. Select **Start**. From then on, each checkpoint submitted in that project
-   goes to the reviewer, and each verdict to the coordinator.
+1. Discuss the work with the project's Architect and ask for a plan. It saves a
+   draft by following [Write a plan](plans.md). You can also write one yourself:
+   open **Automation → Plan**, choose the project and select **New plan**.
+2. Review the draft: the text, the tasks, what each depends on and the commands
+   that check it. Cerberus runs those commands on your machine.
+3. Choose one model each for the coordinator and the reviewer. List the models
+   implementers may use. Leave reasoning on **Any** to let the coordinator
+   choose it for each task.
+4. Select **Start**. The plan begins at the project's current commit.
 
-The two roles are the automations listed on the same tab. Edit their prompts
-there. A change applies to every plan. Each plan keeps its own conversation per
-role, and both agents receive the plan's text with their first prompt.
+Cerberus then repeats these steps, one task at a time:
 
-Cerberus does not start implementers yet. The coordinator names the next task,
-its scope, checks, model and effort, and you start the work.
+1. The coordinator picks a ready task, a listed model and an effort, and adds
+   instructions. Cerberus refuses a task whose dependencies are not accepted
+   and a model that is not listed.
+2. A new implementer works in its own worktree, starting from all accepted work.
+3. Cerberus commits the result and runs the task's checks on exactly that
+   commit. Failed checks go back to the implementer.
+4. The reviewer judges the change. Findings go straight back to the
+   implementer, which keeps its conversation until the task is settled.
+5. The coordinator hears about accepted work, and about anything the
+   implementer cannot settle: a blocked task or review, no change at all, or
+   four rounds without approval.
+
+The plan pauses and notifies you when the coordinator has a question or reports
+that the work is complete. Write your answer on the plan and select **Resume**.
+Three unusable answers in a row from the coordinator also pause it.
+
+Completed work is on a new branch, `plan/PLAN_ID`. Your own branches are never
+changed. Merge it when you are satisfied:
+
+```bash
+git merge --no-ff plan/PLAN_ID
+```
+
+`--no-ff` makes a merge commit, which starts the project's own commit
+automations, such as Review and Publish. They ignore the commits inside a plan.
 
 | State | What happens |
 | --- | --- |
 | Draft | Nothing runs. Only a draft can be deleted. |
-| Running | Both roles work. A project runs one plan at a time. |
-| Paused | Runs in progress finish. Checkpoints and verdicts wait. You can change the text and the models. |
-| Finished | Waiting checkpoints and verdicts are withdrawn. The plan stays as a record and cannot be reopened. |
+| Running | The roles work. A project runs one plan at a time. |
+| Paused | Runs in progress finish, and the next step waits. You can change the text, tasks and models. |
+| Finished | Waiting steps are withdrawn. The plan stays as a record and cannot be reopened. |
 
-A checkpoint belongs to the plan that is running when it is first submitted, or
-to the project's only paused plan. It keeps that plan for all its revisions.
-With no such plan, it belongs to none and the plan roles ignore it.
+The roles are the automations listed on the same tab. Edit their prompts there.
+A change applies to every plan. The coordinator and the reviewer keep one
+conversation per plan. The plan's record holds the tasks, assignments and
+results, so an agent that starts over can continue from it.
 
-An agent can write the plan for you. It can create and revise drafts through the
-command below, but only you can start, pause, change or finish a plan:
-
-```bash
-gitcerberus --cerberus-checkpoint APP_DATA_DIRECTORY <<'JSON'
-{"action": "draftPlan", "plan": {
-  "title": "Split routing",
-  "text": "Goal, tasks, dependencies and checks",
-  "coordinator": {"provider": "claude", "model": "opus", "effort": "high"}}}
-JSON
-```
-
-It prints the plan with its `id`. Send that `id` to revise the draft; models you
-already chose are kept. `coordinator` and `reviewer` are optional here, but a
-plan needs both to start. `{"action": "listPlans"}` prints the project's plans.
+An agent can draft and revise a plan, but only you can start, pause, answer or
+finish one.
 
 ## Submit a checkpoint
 
@@ -83,7 +97,8 @@ Run it from the worktree that holds the change, or name that folder in
 
 `{"action": "show", "id": "a4-routing"}` prints one checkpoint and
 `{"action": "list"}` prints all of them, most recently changed first. A change
-can hold up to 1 MB of UTF-8 text.
+can hold up to 1 MB of UTF-8 text. A checkpoint submitted this way never belongs
+to a plan, and the plan roles ignore it.
 
 ## Set up project roles without a plan
 

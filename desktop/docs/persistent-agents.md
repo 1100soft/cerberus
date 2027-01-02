@@ -23,9 +23,10 @@ changes the required `schemaVersion`.
 
 - **Project** automations keep one conversation in each project they serve. An
   automation that serves ten projects has ten conversations.
-- **Plan** automations (`scope: "plan"`) keep one per plan. The plan's title and
-  text come before `prompt`. Changing them counts as editing `prompt`, so the
-  conversation receives the new plan once.
+- **Plan** automations (`scope: "plan"`) keep one per plan, and the implementer
+  keeps one per assigned task. The plan's title, text and task list come before
+  `prompt`. Changing them counts as editing `prompt`, so the conversation
+  receives the new plan once.
 - **App** automations (`scope: "app"`) keep one for the whole app, whichever
   project an event comes from. Today an App automation can only start on
   `automationFailed`.
@@ -83,7 +84,7 @@ judged alone.
 | Coordinator working through one plan | Persist. Its decisions build on each other. |
 | Reviewer of successive revisions of one plan | Persist, in a group separate from the implementer and coordinator |
 | General reviewer of unrelated commits | Fresh. Earlier approvals can bias later ones. |
-| Implementer, correction, CI fix | Fresh per task. Retry and **Resume after interruption** already return to an unfinished task. |
+| Implementer, correction, CI fix | Fresh per task. The plan's implementer keeps its conversation through the revisions of its task. Retry and **Resume after interruption** already return to an unfinished task. |
 | Publish, integrate, release | Fresh. Act only on the current approval. |
 | Agent that reads email | Fresh. One message's untrusted text would stay in context for later customers. |
 | Failure diagnosis | Either. Persist to recognise repeated causes. Corrections must still fit every project. |

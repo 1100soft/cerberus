@@ -13,10 +13,13 @@ Omitted `scope` means Project.
 Plan automations use `scope: "plan"`, an empty `repositoryIds` array and
 `handoff` as the only condition. They run only for projects with a running
 plan, which the user starts on the Plan tab. Agent and Notification actions are
-supported. `planRole` is `coordinator` or `reviewer`: the agent then uses the
-provider, model and effort each plan chose for that role, and the automation's
-own choice is only the default for new plans. One automation can hold each
-role. Plans themselves are not part of this file.
+supported. `planRole` is `coordinator`, `implementer` or `reviewer`: the agent
+then uses the provider, model and effort each plan chose for that role, and the
+automation's own choice is only the default for new plans. One automation can
+hold each role. Each role needs `reuseSession: true` and its own `handoffName`:
+`plan-update` for the coordinator, `task-assigned` for the implementer and
+`checkpoint-ready` for the reviewer. Cerberus sends these itself. Plans
+themselves are not part of this file.
 
 App correction rules use `scope: "app"`, an empty
 `repositoryIds` array and the `automationFailed` condition. Agent, Script,

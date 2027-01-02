@@ -95,7 +95,11 @@ script = r"""
  const scriptLabel=[...document.querySelectorAll('.provider-controls label')].find(label=>label.textContent==='Script');
  scriptLabel.click();await wait(()=>![...document.querySelectorAll('.codex-thread-list > button')].some(button=>button.textContent.includes('Revision script fixture')));
  assert(localStorage.getItem('gitcerberus.showScripts')==='false','Script preference not saved');
+ const publish={automationId:'publish-job',repositoryId:repo.id,runId:'publish-run',title:'Publish fixture',createdAt:now-1000,kind:'git',status:'completed',command:'publish',stdout:'Pushed wip',stderr:'',response:'',activity:''};
+ await beginAutomationLog(publish);await finishAutomationLog(publish);
  scriptLabel.click();await wait(()=>[...document.querySelectorAll('.codex-thread-list > button')].some(button=>button.textContent.includes('Revision script fixture')));
+ (await wait(()=>[...document.querySelectorAll('.codex-thread-list > button')].find(button=>button.textContent.includes('Publish fixture')))).click();
+ await wait(()=>document.querySelector('.script-run-view')?.textContent.includes('Pushed wip'));
  const button=[...document.querySelectorAll('.codex-thread-list > button')].find(button=>button.textContent.includes('Revision script fixture'));button.click();await wait(()=>document.querySelector('.script-run-view'));
  for(const zoom of [1,1.4,1.5]){document.documentElement.style.setProperty('--ui-zoom',zoom);await pause();const node=document.querySelector('.codex-panel'),rect=node.getBoundingClientRect();assert(rect.bottom<=innerHeight+2,'Pane overflow '+zoom);assert(node.scrollWidth<=node.clientWidth+2,'Horizontal overflow '+zoom);}
  const originalNow=Date.now;

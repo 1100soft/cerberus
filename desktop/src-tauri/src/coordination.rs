@@ -13,6 +13,7 @@ use std::{
 };
 
 pub mod plans;
+pub mod tasks;
 
 pub const READY: &str = "checkpoint-ready";
 pub const REVIEWED: &str = "checkpoint-reviewed";
@@ -75,7 +76,7 @@ pub struct Checkpoint {
     pub schema: u32,
     pub id: String,
     pub repository_id: String,
-    /// The project's current plan when this checkpoint was first submitted.
+    /// The plan whose task this change is for. Cerberus submits those itself.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub plan: Option<String>,
     pub revisions: Vec<Revision>,
@@ -106,8 +107,11 @@ pub struct Submission {
     pub run_id: Option<String>,
 }
 
+/// A plan's checkpoint is named after the plan, the task and the attempt.
+const MAX_ID: usize = 100;
+
 fn valid_id(id: &str) -> bool {
-    id.len() <= 64
+    id.len() <= MAX_ID
         && id.bytes().next().is_some_and(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit())
         && id.bytes().all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'-')
 }
@@ -274,7 +278,8 @@ fn ready_payload(checkpoint: &Checkpoint, revision: &Revision, patch: &str) -> S
              the patch does what was asked but the request itself rests on a mistake. \
              Write the {REVIEWED} handoff as JSON: {{\"checkpoint\": <copy the checkpoint object above unchanged>, \
              \"verdict\": \"accept\" | \"revise\" | \"blocked\", \"findings\": [\"…\"]}}. \
-             A revise or blocked verdict needs at least one finding."
+             A revise or blocked verdict needs at least one finding.{}",
+            if checkpoint.plan.is_some() { " Your worktree is at the commit under review." } else { "" }
         ),
     })
     .to_string()
@@ -316,7 +321,7 @@ pub fn submit(
     repository_id: &str,
     submission: Submission,
 ) -> Result<Checkpoint, String> {
-    if !valid_id(&submission.id) {
+    if !valid_id(&submission.id) || submission.id.len() > 64 {
         return Err("A checkpoint ID has 1–64 lowercase letters, digits or hyphens and starts with a letter or digit.".into());
     }
     if submission.brief.trim().is_empty() || submission.checks.trim().is_empty() {
@@ -325,19 +330,31 @@ pub fn submit(
     if submission.brief.len() > MAX_TEXT || submission.checks.len() > MAX_TEXT {
         return Err("The brief and checks can each hold 20,000 bytes.".into());
     }
-    let (base, head, patch) = snapshot(workspace, &submission)?;
-    let sha256 = format!("{:x}", Sha256::digest(&patch));
+    let change = snapshot(workspace, &submission)?;
     let directory = directory(root, repository_id)?;
     let _lock = lock(&directory)?;
-    let mut checkpoint = read(&directory, &submission.id)?.unwrap_or(Checkpoint {
+    record(&directory, repository, repository_id, None, submission, change)
+}
+
+/// Save and queue a resolved change. The caller holds the project's lock.
+fn record(
+    directory: &Path,
+    repository: &Path,
+    repository_id: &str,
+    plan: Option<&str>,
+    submission: Submission,
+    (base, head, patch): (String, Option<String>, String),
+) -> Result<Checkpoint, String> {
+    let sha256 = format!("{:x}", Sha256::digest(&patch));
+    let mut checkpoint = read(directory, &submission.id)?.unwrap_or(Checkpoint {
         schema: 1,
         id: submission.id.clone(),
         repository_id: repository_id.into(),
-        plan: plans::current(root, repository_id)?.map(|plan| plan.id),
+        plan: plan.map(str::to_owned),
         revisions: Vec::new(),
     });
-    if plans::ended(root, repository_id, checkpoint.plan.as_deref())? {
-        return Err("This checkpoint belongs to a finished plan. Use a new checkpoint ID.".into());
+    if checkpoint.plan.as_deref() != plan {
+        return Err("This checkpoint ID is taken by a plan. Use another one.".into());
     }
     let duplicate = checkpoint
         .current()
@@ -360,14 +377,14 @@ pub fn submit(
         if ready_payload(&checkpoint, &revision, &patch).len() > 2_000_000 {
             return Err("The change is too large to review in one handoff.".into());
         }
-        write(&patch_path(&directory, &checkpoint.id, revision.number), patch.as_bytes())?;
+        write(&patch_path(directory, &checkpoint.id, revision.number), patch.as_bytes())?;
         checkpoint.revisions.push(revision);
-        save(&directory, &checkpoint)?;
+        save(directory, &checkpoint)?;
         if let Some(number) = replaced {
             handoffs::withdraw(repository, READY, &emission(&checkpoint.id, number))?;
         }
     }
-    dispatch(&directory, repository, &mut checkpoint)?;
+    dispatch(directory, repository, &mut checkpoint)?;
     Ok(checkpoint)
 }
 
@@ -394,10 +411,28 @@ pub fn publish_review(
     repository_id: &str,
     run_id: &str,
 ) -> Result<bool, String> {
+    Ok(record_review(root, repository, repository_id, run_id)? == Recorded::Forwarded)
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Recorded {
+    /// The reviewer wrote no verdict.
+    Missing,
+    /// Recorded before, or given for a change that has since been replaced.
+    Kept,
+    Forwarded,
+}
+
+fn record_review(
+    root: &Path,
+    repository: &Path,
+    repository_id: &str,
+    run_id: &str,
+) -> Result<Recorded, String> {
     let source = PathBuf::from(handoffs::output_path(repository, REVIEWED, run_id)?);
     let bytes = match fs::read(&source) {
         Ok(bytes) => bytes,
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(Recorded::Missing),
         Err(error) => return Err(error.to_string()),
     };
     let payload: ReviewPayload = serde_json::from_slice(&bytes)
@@ -432,7 +467,7 @@ pub fn publish_review(
     if let Some(review) = &revision.review {
         let sent = review.forwarded || handoffs::emitted(repository, REVIEWED, &review.run_id)?;
         if sent && (review.run_id == run_id || review.verdict != Verdict::Blocked) {
-            return Ok(false);
+            return Ok(Recorded::Kept);
         }
     }
     let current = latest == Some(revision.number) && !plans::ended(root, repository_id, checkpoint.plan.as_deref())?;
@@ -446,10 +481,10 @@ pub fn publish_review(
     save(&directory, &checkpoint)?;
     if !current {
         fs::remove_file(source).map_err(|error| error.to_string())?;
-        return Ok(false);
+        return Ok(Recorded::Kept);
     }
     forward(&directory, repository, &mut checkpoint)?;
-    Ok(true)
+    Ok(Recorded::Forwarded)
 }
 
 /// Emit the coordinator's handoff once, like `dispatch` does for the reviewer.
@@ -462,7 +497,11 @@ fn forward(
     let Some(review) = revision.review.as_ref().filter(|review| !review.forwarded) else {
         return Ok(());
     };
-    if !handoffs::emitted(repository, REVIEWED, &review.run_id)? {
+    if let Some(plan) = &checkpoint.plan {
+        // The plan decides who hears about it: the implementer or the coordinator.
+        tasks::settle(directory, repository, plan, checkpoint, revision, review)?;
+        remove_output(repository, &review.run_id)?;
+    } else if !handoffs::emitted(repository, REVIEWED, &review.run_id)? {
         let payload = reviewed_payload(checkpoint, revision, review);
         handoffs::replace_payload(repository, REVIEWED, &review.run_id, &payload)?;
         handoffs::publish(repository, REVIEWED, &review.run_id)?;
@@ -471,6 +510,14 @@ fn forward(
         review.forwarded = true;
     }
     save(directory, checkpoint)
+}
+
+/// A plan's verdict goes on as the plan's own message, so its file is done.
+fn remove_output(repository: &Path, run_id: &str) -> Result<(), String> {
+    match fs::remove_file(handoffs::output_path(repository, REVIEWED, run_id)?) {
+        Err(error) if error.kind() != std::io::ErrorKind::NotFound => Err(error.to_string()),
+        _ => Ok(()),
+    }
 }
 
 /// The coordinator reads the recorded verdict, not the reviewer's raw output.
@@ -533,7 +580,7 @@ pub fn reconcile(root: &Path, repository: &Path, repository_id: &str) -> Result<
         dispatch(&directory, repository, &mut checkpoint)?;
         forward(&directory, repository, &mut checkpoint)?;
     }
-    Ok(())
+    tasks::reconcile(&directory, repository)
 }
 
 #[derive(Deserialize)]

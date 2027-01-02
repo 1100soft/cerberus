@@ -249,118 +249,317 @@ fn the_command_line_finds_the_project_from_a_linked_worktree() {
 
 mod plans {
     use super::*;
-    use crate::coordination::plans::{self, Author, PlanInput, PlanStatus, RoleModel};
+    use crate::coordination::{
+        plans::{self, Author, NoteKind, Plan, PlanInput, PlanStatus, RoleModel},
+        tasks::{self, Finished, Role, Task, TaskState, Turn, ASSIGNED, UPDATE},
+    };
 
-    fn role(model: &str) -> Option<RoleModel> {
-        Some(RoleModel { provider: "codex".into(), model: Some(model.into()), effort: None })
+    fn model(name: &str, effort: Option<&str>) -> RoleModel {
+        RoleModel { provider: "codex".into(), model: Some(name.into()), effort: effort.map(str::to_owned) }
+    }
+    fn task(id: &str, depends_on: &[&str], checks: &[&str]) -> Task {
+        let list = |items: &[&str]| items.iter().map(|item| item.to_string()).collect();
+        Task { id: id.into(), title: format!("Do {id}"), work: "Change file.txt".into(), depends_on: list(depends_on), checks: list(checks) }
     }
     fn input(id: Option<&str>, title: &str) -> PlanInput {
         PlanInput {
             id: id.map(str::to_owned),
             title: title.into(),
             text: "Split routing, then tests.".into(),
-            coordinator: role("planner"),
-            reviewer: role("critic"),
+            coordinator: Some(model("planner", None)),
+            reviewer: Some(model("critic", None)),
+            implementers: vec![model("fast", None), model("deep", Some("high"))],
+            tasks: vec![task("split", &[], &["grep -q good file.txt"]), task("test", &["split"], &[])],
         }
     }
     impl Fixture {
-        fn plan(&self, title: &str) -> String {
-            plans::save(self.data.path(), "project", input(None, title), Author::User).unwrap().id
+        fn save(&self, input: PlanInput, author: Author) -> Result<Plan, String> {
+            plans::save(self.data.path(), "project", input, author)
         }
-        fn status(&self, id: &str, status: PlanStatus) -> Result<plans::Plan, String> {
-            plans::set_status(self.data.path(), self.repo.path(), "project", id, status)
+        fn status(&self, id: &str, status: PlanStatus) -> Result<Plan, String> {
+            plans::set_status(self.data.path(), self.repo.path(), "project", id, status, None)
         }
-        fn pending(&self, name: &str, flag: &str) -> bool {
-            handoffs::has_pending_matching(self.repo.path(), name, &[flag.to_owned()]).unwrap()
+        fn started(&self) -> String {
+            let id = self.save(input(None, "Split routing"), Author::User).unwrap().id;
+            self.status(&id, PlanStatus::Active).unwrap();
+            id
+        }
+        fn plan(&self, id: &str) -> Plan {
+            plans::find(self.data.path(), "project", id).unwrap().unwrap()
+        }
+        fn states(&self, id: &str) -> Vec<TaskState> {
+            tasks::progress(&self.plan(id)).into_iter().map(|item| item.state).collect()
+        }
+        /// The newest message of one kind, as its agent receives it.
+        fn message(&self, name: &str) -> serde_json::Value {
+            let ids = self.queued(name);
+            let plans = plans::list(self.data.path(), "project").unwrap();
+            let plan = self.plan(&plans[0].plan.id);
+            let message = plan.messages.iter().rev().find(|item| item.name == name).unwrap();
+            assert!(message.sent && ids.contains(&message.id), "{name} is not waiting");
+            message.payload.clone()
+        }
+        fn turn(&self, role: Role, run: &str, response: &str) -> Finished {
+            let plan = plans::list(self.data.path(), "project").unwrap().remove(0);
+            Finished {
+                plan: plan.plan.id, role, run_id: run.into(), response: response.into(),
+                assignment: plan.assignment.map(|item| item.id), checkout: Some("worker".into()), blocked: false,
+            }
+        }
+        fn finish(&self, turn: Finished) -> Result<Turn, String> {
+            tasks::finish(self.data.path(), self.repo.path(), "project", turn, None)
+        }
+        fn decide(&self, answer: &str) -> Turn {
+            self.finish(self.turn(Role::Coordinator, "decision", answer)).unwrap()
+        }
+        fn assign(&self, task: &str) -> Turn {
+            self.decide(&format!("Next {{not json}}.\n```json\n{{\"assign\":{{\"task\":\"{task}\",\"provider\":\"codex\",\"model\":\"fast\",\"effort\":\"low\",\"instructions\":\"Keep {{braces}}.\"}}}}\n```"))
+        }
+        /// Edit the implementer's worktree and finish its run.
+        fn implement(&self, text: &str) -> Turn {
+            let plan = plans::list(self.data.path(), "project").unwrap().remove(0);
+            let commit = plan.assignment.unwrap().commit;
+            let checkout = crate::automation_worktrees::prepare(self.data.path(), self.repo.path(), "project", "worker", Some(&commit)).unwrap();
+            crate::automation_worktrees::advance_session_checkout(&checkout, &commit).unwrap();
+            fs::write(checkout.join("file.txt"), text).unwrap();
+            self.finish(self.turn(Role::Implementer, "work", "Changed the file.")).unwrap()
+        }
+        fn judge(&self, run: &str, verdict: &str) -> Result<Turn, String> {
+            let checkpoint = list(self.data.path(), "project").unwrap().remove(0);
+            let revision = checkpoint.current().unwrap();
+            let findings = if verdict == "accept" { vec![] } else { vec!["Fix the order"] };
+            handoffs::write_payload(self.repo.path(), REVIEWED, run, &serde_json::json!({
+                "checkpoint": {"id": checkpoint.id, "revision": revision.number, "sha256": revision.sha256},
+                "verdict": verdict, "findings": findings,
+            }).to_string()).unwrap();
+            self.finish(self.turn(Role::Reviewer, run, ""))
         }
     }
 
     #[test]
-    fn a_checkpoint_stays_with_the_plan_it_was_submitted_under() {
+    fn a_plan_runs_from_its_first_task_to_a_branch() {
         let fixture = Fixture::new();
-        let (first, second) = (fixture.plan("Split routing"), fixture.plan("Split routing"));
-        assert_eq!((first.as_str(), second.as_str()), ("split-routing", "split-routing-2"));
-        fixture.status(&first, PlanStatus::Active).unwrap();
-        assert!(fixture.status(&second, PlanStatus::Active).unwrap_err().contains("one plan at a time"));
-        let checkpoint = fixture.submit(&fixture.change("two\n"));
-        assert_eq!(checkpoint.plan.as_deref(), Some("split-routing"));
+        let plan = fixture.started();
+        let update = fixture.message(UPDATE);
+        assert_eq!((update["reason"].as_str(), update["variables"]["plan_split_routing"].as_bool()), (Some("started"), Some(true)));
+        assert_eq!(fixture.states(&plan), [TaskState::Ready, TaskState::Waiting]);
 
-        // Another plan's roles must not pick up a waiting checkpoint.
-        fixture.status(&first, PlanStatus::Paused).unwrap();
-        fixture.status(&second, PlanStatus::Active).unwrap();
-        assert!(fixture.pending(READY, "plan_split_routing"));
-        assert!(!fixture.pending(READY, "plan_split_routing_2"));
-        assert!(fixture.review("run", &checkpoint, 1, "accept").unwrap());
-        assert!(fixture.pending(REVIEWED, "plan_split_routing") && fixture.pending(REVIEWED, "accepted"));
-        assert!(!fixture.pending(REVIEWED, "plan_split_routing_2"));
+        let turn = fixture.assign("split");
+        assert_eq!(turn.sent[0].name, ASSIGNED);
+        let assigned = fixture.message(ASSIGNED);
+        assert_eq!(assigned["variables"]["task_split_routing__split__1"], true);
+        assert_eq!((assigned["instructions"].as_str(), assigned["base"].as_str()), (Some("Keep {braces}."), Some(fixture.base.as_str())));
+        assert_eq!(fixture.plan(&plan).assignments[0].implementer, model("fast", Some("low")));
 
-        let shown = plans::list(fixture.data.path(), "project").unwrap();
-        let first = shown.iter().find(|view| view.plan.id == first).unwrap();
-        assert_eq!((first.flag.as_str(), first.checkpoints.len()), ("plan_split_routing", 1));
-        assert_eq!(first.checkpoints[0].verdict, Some(Verdict::Accept));
-        let active = plans::active(fixture.data.path()).unwrap();
-        assert_eq!(active.iter().map(|view| view.plan.id.as_str()).collect::<Vec<_>>(), ["split-routing-2"]);
+        let turn = fixture.implement("good\n");
+        assert_eq!(turn.sent[0].name, READY);
+        let stored = list(fixture.data.path(), "project").unwrap().remove(0);
+        assert_eq!(stored.plan.as_deref(), Some(plan.as_str()));
+        assert!(stored.revisions[0].checks.contains("`grep -q good file.txt`: passed") && stored.revisions[0].checks.contains("Changed the file."));
+        assert_eq!(fixture.states(&plan), [TaskState::InReview, TaskState::Waiting]);
+
+        // The same kind of work, based on what was accepted.
+        assert_eq!(fixture.judge("review-1", "accept").unwrap().sent[0].name, UPDATE);
+        assert!(!fixture.repo.path().join(".git/cerberus-handoffs/outgoing/checkpoint-reviewed/review-1.txt").exists());
+        let first = fixture.plan(&plan).tip.unwrap();
+        assert_eq!(fixture.message(UPDATE)["detail"]["commit"], first.as_str());
+        fixture.assign("test");
+        assert_eq!(fixture.message(ASSIGNED)["base"], first.as_str());
+        fixture.implement("good\nbetter\n");
+        fixture.judge("review-2", "accept").unwrap();
+        assert_eq!(fixture.message(UPDATE)["allTasksAccepted"], true);
+
+        let note = fixture.decide(r#"{"complete": "All done."}"#).note.unwrap();
+        assert_eq!((note.kind, note.branch.as_deref()), (NoteKind::Complete, Some("plan/split-routing")));
+        assert_eq!(fixture.plan(&plan).status, PlanStatus::Paused);
+        assert_eq!(run(fixture.repo.path(), &["show", "plan/split-routing:file.txt"]), "good\nbetter");
+        assert_eq!(run(fixture.repo.path(), &["rev-parse", "plan/split-routing~2"]), fixture.base);
+        // The project folder itself never changed.
+        assert_eq!(fs::read_to_string(fixture.repo.path().join("file.txt")).unwrap(), "one\n");
+        assert!(run(fixture.repo.path(), &["status", "--porcelain"]).is_empty());
     }
 
     #[test]
-    fn work_finished_during_a_pause_waits_for_its_plan() {
+    fn failed_checks_and_findings_return_to_the_same_implementer() {
         let fixture = Fixture::new();
-        let plan = fixture.plan("Split routing");
-        fixture.status(&plan, PlanStatus::Active).unwrap();
-        fixture.status(&plan, PlanStatus::Paused).unwrap();
-        assert_eq!(fixture.submit(&fixture.change("two\n")).plan, Some(plan.clone()));
-        assert!(fixture.pending(READY, "plan_split_routing"));
+        let plan = fixture.started();
+        fixture.assign("split");
+        assert_eq!(fixture.implement("bad\n").sent[0].name, ASSIGNED);
+        let again = fixture.message(ASSIGNED);
+        assert_eq!(again["round"], 2);
+        assert!(again["findings"][0].as_str().unwrap().contains("`grep -q good file.txt` failed"));
+        assert!(list(fixture.data.path(), "project").unwrap().is_empty(), "a failed check must not cost a review");
 
-        // With two paused plans, Cerberus does not guess.
-        let other = fixture.plan("Other");
-        fixture.status(&other, PlanStatus::Active).unwrap();
-        assert_eq!(plans::current(fixture.data.path(), "project").unwrap().map(|plan| plan.id), Some(other.clone()));
-        fixture.status(&other, PlanStatus::Paused).unwrap();
-        assert!(plans::current(fixture.data.path(), "project").unwrap().is_none());
+        fixture.implement("good\n");
+        assert_eq!(fixture.judge("review-1", "revise").unwrap().sent[0].name, ASSIGNED);
+        assert_eq!(fixture.message(ASSIGNED)["findings"][0], "Fix the order");
+        fixture.implement("good 2\n");
+        // The coordinator has heard nothing since it assigned the task.
+        assert_eq!(fixture.plan(&plan).messages.iter().filter(|item| item.name == UPDATE).count(), 1);
+        fixture.judge("review-2", "revise").unwrap();
+        fixture.implement("good 3\n");
+        assert_eq!(fixture.judge("review-3", "revise").unwrap().sent[0].name, UPDATE);
+        let update = fixture.message(UPDATE);
+        assert_eq!((update["reason"].as_str(), update["tasks"][0]["state"].as_str()), (Some("tooManyRevisions"), Some("returned")));
+
+        // A new implementer starts over from accepted work.
+        fixture.assign("split");
+        let assignment = fixture.plan(&plan).assignments[1].clone();
+        assert_eq!((assignment.id.as_str(), assignment.base.as_str()), ("split-routing--split--2", fixture.base.as_str()));
     }
 
     #[test]
-    fn a_finished_plan_starts_nothing_more() {
+    fn work_that_cannot_be_reviewed_goes_to_the_coordinator() {
         let fixture = Fixture::new();
-        let plan = fixture.plan("Split routing");
-        fixture.status(&plan, PlanStatus::Active).unwrap();
-        let checkpoint = fixture.submit(&fixture.change("two\n"));
-        fixture.status(&plan, PlanStatus::Finished).unwrap();
-        assert!(!fixture.pending(READY, "plan_split_routing"));
+        fixture.started();
+        let reason = |fixture: &Fixture| fixture.message(UPDATE)["reason"].as_str().unwrap().to_owned();
+        fixture.assign("split");
+        fixture.implement("one\n");
+        assert_eq!(reason(&fixture), "noChange");
+        fixture.assign("split");
+        fixture.finish(Finished { blocked: true, ..fixture.turn(Role::Implementer, "work", "BLOCKED: no access") }).unwrap();
+        assert_eq!((reason(&fixture).as_str(), fixture.message(UPDATE)["detail"]["result"]["explanation"].as_str()), ("blocked", Some("BLOCKED: no access")));
+        fixture.assign("split");
+        fixture.implement("good\n");
+        fixture.judge("review-1", "revise").unwrap();
+        fixture.implement("good\n");
+        assert_eq!(reason(&fixture), "unchangedRevision");
+        fixture.assign("split");
+        fixture.implement("good\n");
+        fixture.judge("review-2", "blocked").unwrap();
+        assert_eq!(reason(&fixture), "reviewBlocked");
+        fixture.assign("split");
+        fixture.implement(&"good\n".repeat(300_000));
+        assert_eq!(reason(&fixture), "notReviewable");
+        let turn = fixture.turn(Role::Reviewer, "silent", "Looks fine");
+        assert!(fixture.finish(turn).unwrap_err().contains("did not write its verdict"));
+    }
+
+    #[test]
+    fn the_coordinator_cannot_leave_the_plan() {
+        let fixture = Fixture::new();
+        let plan = fixture.started();
+        let problem = |answer: &str| {
+            let turn = fixture.decide(answer);
+            turn.note.map_or_else(|| fixture.message(UPDATE)["detail"]["problem"].as_str().unwrap().to_owned(), |note| note.text)
+        };
+        assert!(problem("Let us begin.").contains("no JSON object"));
+        assert!(problem(r#"{"assign":{"task":"test","provider":"codex","model":"fast"}}"#).contains("depends on split"));
+        let note = problem(r#"{"assign":{"task":"split","provider":"codex","model":"deep","effort":"low"}}"#);
+        assert!(note.contains("3 unusable answers") && note.contains("does not allow that model"));
+        assert_eq!(fixture.plan(&plan).status, PlanStatus::Paused);
+
+        plans::set_status(fixture.data.path(), fixture.repo.path(), "project", &plan, PlanStatus::Active, Some("Use fast".into())).unwrap();
+        let update = fixture.message(UPDATE);
+        assert_eq!((update["reason"].as_str(), update["detail"]["answer"].as_str()), (Some("resumed"), Some("Use fast")));
+        assert!(problem(r#"{"complete":"Done"}"#).contains("not accepted yet"));
+        assert!(problem(r#"{"assign":{"task":"other","provider":"codex","model":"fast"}}"#).contains("no task other"));
+        // A fixed effort is filled in, and one usable answer clears the count.
+        fixture.decide(r#"{"assign":{"task":"split","provider":"codex","model":"deep"}}"#);
+        assert_eq!(fixture.plan(&plan).assignments[0].implementer, model("deep", Some("high")));
+        // Nobody asked, so a second answer changes nothing.
+        fixture.decide(r#"{"ask":"Which one?"}"#);
+        assert_eq!((fixture.plan(&plan).status, fixture.plan(&plan).rejected), (PlanStatus::Active, 0));
+    }
+
+    #[test]
+    fn interrupted_messages_are_sent_later_and_finishing_withdraws_them() {
+        let fixture = Fixture::new();
+        let plan = fixture.started();
+        let folder = fixture.data.path().join("coordination/project/plans");
+        let mut stored = fixture.plan(&plan);
+        for area in ["pending", "outgoing"] {
+            let _ = fs::remove_dir_all(fixture.repo.path().join(".git/cerberus-handoffs").join(area));
+        }
+        stored.messages[0].sent = false;
+        plans::store(&folder, &stored).unwrap();
         reconcile(fixture.data.path(), fixture.repo.path(), "project").unwrap();
-        assert!(!fixture.pending(READY, "plan_split_routing"));
-        // A review that was already running is recorded, and goes no further.
-        assert!(!fixture.review("late", &checkpoint, 1, "accept").unwrap());
-        assert!(fixture.stored().revisions[0].review.is_some() && !fixture.pending(REVIEWED, "accepted"));
-        let change = fixture.change("three\n");
-        assert!(submit(fixture.data.path(), fixture.repo.path(), fixture.repo.path(), "project", fixture.submission(&change))
-            .unwrap_err().contains("finished plan"));
+        reconcile(fixture.data.path(), fixture.repo.path(), "project").unwrap();
+        assert_eq!(fixture.queued(UPDATE), ["plan-split-routing-1"]);
+
+        // Work that ends during a pause is kept and waits.
+        fixture.assign("split");
+        fixture.status(&plan, PlanStatus::Paused).unwrap();
+        fixture.implement("good\n");
+        assert_eq!(fixture.queued(READY).len(), 1);
+        fixture.status(&plan, PlanStatus::Active).unwrap();
+        assert_eq!(fixture.plan(&plan).messages.iter().filter(|item| item.name == UPDATE).count(), 1);
+
+        let late = fixture.turn(Role::Implementer, "late", "More");
+        fixture.status(&plan, PlanStatus::Finished).unwrap();
+        for name in [UPDATE, ASSIGNED, READY] {
+            assert!(fixture.queued(name).is_empty(), "{name} is still waiting");
+        }
+        assert!(fixture.finish(late).unwrap().sent.is_empty());
+        fixture.judge("late", "accept").unwrap();
+        assert!(fixture.queued(UPDATE).is_empty() && fixture.plan(&plan).tip == Some(fixture.base.clone()));
         assert!(fixture.status(&plan, PlanStatus::Active).is_err());
         assert!(plans::delete(fixture.data.path(), "project", &plan).is_err());
     }
 
     #[test]
+    fn submitted_checkpoints_stay_out_of_a_plan() {
+        let fixture = Fixture::new();
+        fixture.started();
+        let checkpoint = fixture.submit(&fixture.change("two\n"));
+        assert_eq!(checkpoint.plan, None);
+        assert!(fixture.review("run", &checkpoint, 1, "accept").unwrap());
+        assert_eq!(fixture.queued(REVIEWED).len(), 1);
+    }
+
+    #[test]
     fn agents_draft_and_the_user_decides() {
         let fixture = Fixture::new();
-        let save = |input, author| plans::save(fixture.data.path(), "project", input, author);
-        let bare = PlanInput { coordinator: None, reviewer: None, ..input(None, "Drafted") };
-        let draft = save(bare, Author::Agent).unwrap();
-        assert!(fixture.status(&draft.id, PlanStatus::Active).unwrap_err().contains("Choose a coordinator"));
-        save(input(Some(&draft.id), "Drafted"), Author::User).unwrap();
-        let other = PlanInput { reviewer: role("other"), ..input(Some(&draft.id), "Drafted again") };
-        let revised = save(other, Author::Agent).unwrap();
-        assert_eq!((revised.title.as_str(), revised.reviewer), ("Drafted again", role("critic")));
+        let bare = PlanInput { coordinator: None, reviewer: None, implementers: vec![], tasks: vec![], ..input(None, "Drafted") };
+        let draft = fixture.save(bare, Author::Agent).unwrap();
+        let start = || fixture.status(&draft.id, PlanStatus::Active);
+        assert!(start().unwrap_err().contains("Choose a coordinator"));
+        fixture.save(PlanInput { implementers: vec![], ..input(Some(&draft.id), "Drafted") }, Author::User).unwrap();
+        assert!(start().unwrap_err().contains("implementers"));
+        fixture.save(PlanInput { tasks: vec![], ..input(Some(&draft.id), "Drafted") }, Author::User).unwrap();
+        assert!(start().unwrap_err().contains("at least one task"));
+        // An agent may revise the work, but not the models the user chose.
+        let other = PlanInput { reviewer: Some(model("other", None)), implementers: vec![model("costly", None)], ..input(Some(&draft.id), "Drafted again") };
+        let revised = fixture.save(other, Author::Agent).unwrap();
+        assert_eq!((revised.title.as_str(), revised.reviewer, revised.implementers.len()), ("Drafted again", Some(model("critic", None)), 2));
+        assert_eq!(revised.tasks.len(), 2);
 
-        fixture.status(&draft.id, PlanStatus::Active).unwrap();
-        assert!(save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
-        assert!(save(input(Some(&draft.id), "Changed"), Author::User).unwrap_err().contains("Pause"));
+        start().unwrap();
+        let second = fixture.save(input(None, "Other"), Author::User).unwrap().id;
+        assert!(fixture.status(&second, PlanStatus::Active).unwrap_err().contains("one plan at a time"));
+        plans::delete(fixture.data.path(), "project", &second).unwrap();
+        assert!(fixture.save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
+        assert!(fixture.save(input(Some(&draft.id), "Changed"), Author::User).unwrap_err().contains("Pause"));
+        fixture.assign("split");
         fixture.status(&draft.id, PlanStatus::Paused).unwrap();
-        assert!(save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
-        save(input(Some(&draft.id), "Changed"), Author::User).unwrap();
-        let unused = fixture.plan("Unused");
-        plans::delete(fixture.data.path(), "project", &unused).unwrap();
+        assert!(fixture.save(input(Some(&draft.id), "Changed"), Author::Agent).is_err());
+        let removed = PlanInput { tasks: vec![task("test", &[], &[])], ..input(Some(&draft.id), "Changed") };
+        assert!(fixture.save(removed, Author::User).unwrap_err().contains("already started"));
+        fixture.save(input(Some(&draft.id), "Changed"), Author::User).unwrap();
+        assert_eq!(fixture.plan(&draft.id).assignments.len(), 1);
         assert_eq!(plans::list(fixture.data.path(), "project").unwrap().len(), 1);
         assert!(plans::list(fixture.data.path(), "untouched").unwrap().is_empty());
         assert!(!fixture.data.path().join("coordination/untouched").exists());
+    }
+
+    #[test]
+    fn the_guide_for_agents_holds_a_working_command() {
+        let f = Fixture::new();
+        let guide = fs::read_to_string(plans::guide(f.data.path()).unwrap()).unwrap();
+        let command = guide.split("```bash\n").nth(1).unwrap().split("\nJSON").next().unwrap();
+        let (line, request) = command.split_once('\n').unwrap();
+        assert!(line.contains(&format!("\" --cerberus-checkpoint \"{}\" <<", f.data.path().display())), "{line}");
+        let CliRequest::DraftPlan { plan, .. } = serde_json::from_str(request).unwrap() else { panic!("{request}") };
+        let plan = f.save(plan, Author::Agent).unwrap();
+        assert_eq!((plan.status, plan.tasks.len()), (PlanStatus::Draft, 2));
+    }
+    #[test]
+    fn a_plan_rejects_tasks_that_could_never_run() {
+        let error = |tasks: Vec<Task>| tasks::checked(tasks).unwrap_err();
+        assert!(error(vec![task("a", &["b"], &[]), task("b", &["a"], &[])]).contains("circle"));
+        assert!(error(vec![task("a", &["missing"], &[])]).contains("not in the plan"));
+        assert!(error(vec![task("a", &[], &[]), task("a", &[], &[])]).contains("Two tasks"));
+        assert!(error(vec![task("Bad id", &[], &[])]).contains("lowercase"));
+        assert!(error(vec![task("a", &[], &["one\ntwo"])]).contains("one line"));
     }
 }

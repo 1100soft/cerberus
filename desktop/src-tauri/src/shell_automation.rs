@@ -24,6 +24,16 @@ pub fn run_stream_with_context(repository:&Path,script:&str,channel:Option<Chann
     run_stream_with_runtime(repository,script,channel,input,outgoing,context,&crate::script_runtime::Runtime{preset:"bash".into(),..Default::default()})
 }
 pub fn run_stream_with_runtime(repository:&Path,script:&str,channel:Option<Channel<ShellChunk>>,input:Option<&str>,outgoing:&std::collections::HashMap<String,String>,context:&std::collections::HashMap<String,String>,runtime:&crate::script_runtime::Runtime)->Result<ShellRun,String>{
+    let ended=execute(repository,script,channel,input,outgoing,context,runtime,15)?;
+    let (output,errors)=(ended.stdout,ended.stderr);
+    if !ended.status.success(){return Err(format!("Script exited with {}. {}",ended.status,if errors.is_empty(){output.trim()}else{errors.trim()}));}
+    let result=if output.trim().is_empty(){"Script completed.".into()}else{output.trim().to_owned()};
+    Ok(ShellRun{result,stdout:output,stderr:errors})
+}
+/// A script that ran to its end, whatever its exit status.
+pub struct Ended { pub status:std::process::ExitStatus,pub stdout:String,pub stderr:String }
+#[allow(clippy::too_many_arguments)]
+pub fn execute(repository:&Path,script:&str,channel:Option<Channel<ShellChunk>>,input:Option<&str>,outgoing:&std::collections::HashMap<String,String>,context:&std::collections::HashMap<String,String>,runtime:&crate::script_runtime::Runtime,minutes:u64)->Result<Ended,String>{
     if script.trim().is_empty()||script.len()>100_000{return Err("Enter a script of at most 100,000 characters.".into());}
     if !repository.is_dir(){return Err("The repository folder is unavailable.".into());}
     let (executable,args,extension)=crate::script_runtime::resolve(repository,runtime)?;
@@ -61,20 +71,17 @@ pub fn run_stream_with_runtime(repository:&Path,script:&str,channel:Option<Chann
     let mut child=command.spawn().map_err(|error|format!("Could not start script interpreter {}: {error}",executable.display()))?;
     let stdout=drain(child.stdout.take().ok_or("Script output unavailable")?,1_900_000,"stdout",channel.clone());
     let stderr=drain(child.stderr.take().ok_or("Script error output unavailable")?,1_900_000,"stderr",channel);
-    let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(900));
+    let mut deadline=crate::awake::ActiveDeadline::new(Duration::from_secs(minutes*60));
     let status=loop{
         if let Some(status)=child.try_wait().map_err(|error|error.to_string())?{break status;}
         if deadline.expired(){
             #[cfg(unix)] unsafe{libc::killpg(child.id() as i32,libc::SIGKILL);}
             crate::setup_terminal::stop_process_tree(&mut child);let _=child.wait();let _=stdout.join();let _=stderr.join();
-            return Err("Script timed out after 15 minutes.".into());
+            return Err(format!("Script timed out after {minutes} minutes."));
         }
         std::thread::sleep(Duration::from_millis(100));
     };
-    let output=stdout.join().unwrap_or_default();let errors=stderr.join().unwrap_or_default();
-    if !status.success(){return Err(format!("Script exited with {status}. {}",if errors.is_empty(){output.trim()}else{errors.trim()}));}
-    let result=if output.trim().is_empty(){"Script completed.".into()}else{output.trim().to_owned()};
-    Ok(ShellRun{result,stdout:output,stderr:errors})
+    Ok(Ended{status,stdout:stdout.join().unwrap_or_default(),stderr:stderr.join().unwrap_or_default()})
 }
 
 #[cfg(test)] mod tests {

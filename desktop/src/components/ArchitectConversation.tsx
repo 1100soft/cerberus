@@ -1,4 +1,5 @@
-import {useState, type ComponentProps} from 'react';
+import {useEffect, useState, type ComponentProps} from 'react';
+import {api} from '../lib/api';
 import {useArchitectSession,selectArchitectSession} from '../lib/architectQueue';
 import {AgentComposer} from './AgentComposer';
 import {useExternalIdentities} from '../lib/externalIdentities';
@@ -9,8 +10,12 @@ export function useArchitectConversation(repositoryId:string) {
   const key = `gitcerberus.architect:${repositoryId}`;
   const session=useArchitectSession(repositoryId);
   const [role,setRole] = useState(() => localStorage.getItem(`${key}:role`) || defaultRole);
+  const [guide,setGuide]=useState('');
+  useEffect(()=>{void api.planGuide().then(setGuide).catch(reason=>console.warn('Plan guide:',reason));},[]);
   return {
     session,role,
+    // Kept out of the editable role, because the path belongs to this installation.
+    instruction:guide?`${role}\n\nWhen the user wants several agents to carry out a large piece of work, agree on the plan with them first. Then read ${guide} and save it as a draft with the command it gives. The user reviews and starts it.`:role,
     select(id:string) {
       void selectArchitectSession(repositoryId,id).catch(error=>window.dispatchEvent(new CustomEvent('automation-storage-error',{detail:String(error)})));
     },

@@ -276,8 +276,13 @@ pub fn advance_session_checkout(checkout: &Path, revision: &str) -> Result<(), S
     if git(checkout, &["merge-base", "--is-ancestor", &head, &target]).is_ok() {
         git(checkout, &["merge", "--ff-only", "--no-edit", &target])?;
     } else {
-        let retained = format!("refs/heads/private/automation-checkpoint-{head}");
-        git(checkout, &["update-ref", &retained, &head])?;
+        // Work another ref already holds needs no branch of its own.
+        let own = format!("refs/heads/private/automation-{run_id}");
+        let holders = git(checkout, &["for-each-ref", "--format=%(refname)", &format!("--contains={head}")])?;
+        if !holders.lines().any(|name| name != own) {
+            let retained = format!("refs/heads/private/automation-checkpoint-{head}");
+            git(checkout, &["update-ref", &retained, &head])?;
+        }
         git(checkout, &["reset", "--keep", &target])?;
     }
     Ok(())

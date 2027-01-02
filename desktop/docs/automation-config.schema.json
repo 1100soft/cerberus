@@ -69,7 +69,7 @@
           "scope": { "enum": ["project", "plan", "app"] },
           "planRole": {
             "description": "The plan model this agent uses. Requires scope plan. One automation per role.",
-            "enum": ["coordinator", "reviewer"]
+            "enum": ["coordinator", "implementer", "reviewer"]
           },
           "approval": { "enum": ["required", "unattended"] },
           "title": {

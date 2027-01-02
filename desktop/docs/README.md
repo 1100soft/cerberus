@@ -21,6 +21,8 @@
 - [Local operations and verification](agent-operations.md)
 - [Project creation and GitHub accounts](projects.md)
 - [Automation](saved-prompts.md)
+- [Agent coordination and plans](coordination.md)
+- [Write a plan: guide for agents](plans.md)
 - [Automation topology decision](automation-topology.md)
 - [Automation efficiency implementation programme](automation-efficiency/README.md)
 - [Editable workflow configuration and AI drafting](automation-config.md)
