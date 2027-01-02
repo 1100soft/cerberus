@@ -32,7 +32,7 @@ script = r"""
    queries.push(args);if(failing===args.provider)throw Error('Catalog fixture offline');
    return catalogs[args.provider];
   }
-  if(command==='run_cerberus_agent'){runs.push(args);return JSON.stringify({response:'Done'});}
+  if(command==='run_cerberus_agent'){runs.push(args);return {text:JSON.stringify({response:'Done'}),sessionId:null};}
   return answers[command]??null;
  }};
  const React=(await import('/node_modules/.vite/deps/react.js')).default;

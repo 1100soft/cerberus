@@ -85,6 +85,40 @@ export function prepareAutomationSession(input:AutomationSessionInput) {
   };
 }
 
+/** Sent to a continued conversation when the automation has no follow-up prompt. */
+export const defaultFollowUpPrompt='Continue the established automation using this event.';
+
+function continuedBy(chat:AgentChat,repositoryId:string,sessionGroup:string) {
+  return chat.repositoryId===repositoryId&&chat.automationContext?.automationId===sessionGroup;
+}
+export function hasAutomationConversation(repositoryId:string,sessionGroup:string) {
+  return chats.some(chat=>continuedBy(chat,repositoryId,sessionGroup)&&chat.session);
+}
+/** Save a finished turn of a conversation whose provider call is owned elsewhere. */
+export function recordAutomationTurn(turn:Pick<AgentChat,'repositoryId'|'profile'|'name'|'mode'|'model'|'externalAutomation'|'automationContext'>&{
+  previous?:AgentChat;sessionId:string;prompt:string;reply:string;
+}) {
+  const {previous,sessionId,prompt,reply,...record}=turn;
+  const at=Date.now();
+  const message=(role:'user'|'assistant',text:string):CodexMessage=>({id:crypto.randomUUID(),role,text,createdAt:at});
+  const chat:AgentChat={...previous,...record,id:previous?.id||crypto.randomUUID(),name:previous?.name||record.name,
+    session:{sessionId,provider:record.profile.provider,source:'app'},
+    messages:[...previous?.messages||[],message('user',prompt),message('assistant',reply)],
+    status:'Completed',running:false,activity:'',updatedAt:at};
+  chats=[chat,...chats.filter(item=>item.id!==chat.id)];
+  persist(chat.id);emit();
+  return chat;
+}
+/** Let the next run start a new conversation. The earlier one stays in history. */
+export function endAutomationConversation(repositoryId:string,sessionGroup:string) {
+  const ending=chats.filter(chat=>continuedBy(chat,repositoryId,sessionGroup));
+  if(ending.some(chat=>chat.running))throw Error('Wait for the current run to finish before starting over.');
+  const ids=new Set(ending.map(chat=>chat.id));
+  chats=chats.map(chat=>ids.has(chat.id)?{...chat,automationContext:{...chat.automationContext!,automationId:undefined}}:chat);
+  for(const id of ids)persist(id);
+  if(ids.size)emit();
+}
+
 const architectAutomation = new Set<string>();
 export function architectProjectBusy(repositoryId:string) {
   return architectAutomation.has(repositoryId)||chats.some(chat=>chat.repositoryId===repositoryId&&chat.running&&

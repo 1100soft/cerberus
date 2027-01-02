@@ -1,3 +1,4 @@
+import type { ApprovedReconciliation } from './api';
 export type ArchitectureTarget = {remoteName:string; upstreamRef:string; localOnly?:false} | {localOnly:true};
 export type ArchitectureDelivery = {
   route:'publish'|'integrate';
@@ -30,6 +31,12 @@ export function reviewApprovalRoute(approval:ArchitectureApproval, changedPaths:
 
 export function reviewApprovalInstructions(runId:string,reviewedSha:string) {
   return `Required Review approval field (schema 1): include this in the approved handoff JSON itself, not only in your response. Use top-level reviewRun ${JSON.stringify(runId)} and exact reviewedSha ${JSON.stringify(reviewedSha)} at top level and in reviewVerdict. Add reviewVerdict:{"schema":1,"reviewedSha":${JSON.stringify(reviewedSha)},"disposition":"approved","architecture":"none","justification":"short evidence-based reason","approval":{"runId":${JSON.stringify(runId)},"route":"publish"}}; replace architecture and route with the actual decisions. Use none for routine work or a decision already documented, needed for a material undocumented/changed decision or invariant, and uncertain only when the consequence or existing record is ambiguous. Every architecture value needs a nonempty justification. For architecture-local-approved, omit approval. For revise, use disposition revise plus nonempty findings and omit approval. For blocked, return a single-line JSON verdict with schema 1, exact reviewedSha, disposition blocked and nonempty findings, plus CERBERUS_DISPOSITION: BLOCKED; emit no approval. Never infer a verdict from a missing field.\n\n`;
+}
+
+/** Cerberus holds the destination's authorization, so Review only decides on the merge. */
+export function reconciliationInstructions(sha:string,branch:string,merge:ApprovedReconciliation) {
+  const approval={sourceBranch:branch,remoteName:merge.remoteName,remoteUrl:merge.remoteUrl,upstreamRef:merge.destinationRef,upstreamSha:merge.targetSha,authorizationType:'trackedPublication'};
+  return `Verified reconciliation: ${sha} merges ${merge.deliverySha}, approved by Review run ${merge.approvalRun} on branch ${merge.originalSource}, with ${merge.targetSha} from ${merge.remoteName} ${merge.destinationRef}. Cerberus checked this against its delivery receipt. Review the merge against ${merge.targetSha}, including how conflicts were resolved. The destination is already authorized, so a missing upstream or correction contract on ${branch} is not a finding. If you approve it, emit publish, not integrate, with these fields: ${JSON.stringify(approval)}. For this commit, this replaces any rule against publishing from a temporary branch.\n\n`;
 }
 
 /** A blocked Review has no handoff, so its verdict lives in the run log. */

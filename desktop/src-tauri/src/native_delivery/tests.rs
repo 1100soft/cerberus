@@ -1046,3 +1046,104 @@ fn release_forwarded_by_verified_native_integration_fallback_preserves_original_
     assert_eq!(ready["releasePlan"], plan);
     assert_eq!(ready["publishedSha"], fixture.reviewed);
 }
+
+/// An approved commit whose destination moved, and the merge an agent made of both.
+fn reconciled_fixture() -> (Fixture, String, String) {
+    let fixture = Fixture::new();
+    let run = |args: &[&str]| fixture.git.text(&fixture.repo, args).unwrap();
+    run(&["checkout", "--detach", &fixture.base]);
+    run(&["commit", "--allow-empty", "-qm", "Other development"]);
+    run(&["push", "origin", "HEAD:refs/heads/development"]);
+    let target = fixture.tip();
+    fixture.claim(&fixture.approval());
+    assert_eq!(fixture.deliver().unwrap().disposition, "fallback");
+    run(&["checkout", "-b", "reconcile/fallback-run", &target]);
+    run(&["merge", "--no-ff", "--no-edit", &fixture.reviewed]);
+    let merge = run(&["rev-parse", "HEAD"]);
+    (fixture, target, merge)
+}
+fn approve_merge(fixture: &Fixture, branch: &str, commit: &str, target: &str, changes: Value) -> Result<DeliveryResult, String> {
+    let log = serde_json::json!({
+        "automationId":"review-job","repositoryId":"project","runId":"second-review",
+        "createdAt":3,"kind":"agent","status":"completed","command":"review","stdout":"","stderr":"",
+        "response":"approved","activity":"","branch":branch,"commitSha":commit,"emittedHandoffs":["publish"]
+    });
+    automation_logs::write(&fixture.data, &serde_json::from_value(log).unwrap()).unwrap();
+    let mut approval = serde_json::json!({"reviewRun":"second-review","reviewedSha":commit,"sourceBranch":branch,
+        "remoteName":"origin","remoteUrl":fixture.remote,"upstreamRef":"refs/heads/development","upstreamSha":target});
+    for (key, value) in changes.as_object().unwrap() {
+        approval[key] = value.clone();
+    }
+    handoffs::write_payload(&fixture.repo, "publish", "second-review", &approval.to_string()).unwrap();
+    handoffs::publish(&fixture.repo, "publish", "second-review").unwrap();
+    handoffs::claim_selected(&fixture.repo, "publish", "second-review", &[]).unwrap();
+    deliver(&fixture.git, &fixture.repo, &fixture.data, "project", "publish", "second-review", "second-delivery",
+        &["delivery-fallback".into()], false, None)
+}
+
+#[test]
+fn a_reviewed_reconciliation_reaches_the_originally_approved_destination() {
+    let (fixture, target, merge) = reconciled_fixture();
+    // Work continues on the source branch while its approved commit is delivered.
+    let run = |args: &[&str]| fixture.git.text(&fixture.repo, args).unwrap();
+    run(&["checkout", "development"]);
+    run(&["commit", "--allow-empty", "-qm", "Later work"]);
+    let original = reconciled::find(&fixture.git, &fixture.repo, &fixture.data, "project", &merge).unwrap().unwrap();
+    assert_eq!((original.original_source.as_str(), original.delivery_sha.as_str(), original.target_sha.as_str()),
+        ("development", fixture.reviewed.as_str(), target.as_str()));
+    assert_eq!(reconciled::find(&fixture.git, &fixture.repo, &fixture.data, "other", &merge).unwrap(), None);
+    let result = approve_merge(&fixture, "reconcile/fallback-run", &merge, &target, serde_json::json!({})).unwrap();
+    assert_eq!(result.disposition, "delivered");
+    assert_eq!(fixture.tip(), merge);
+}
+
+#[test]
+fn a_reconciliation_can_follow_a_destination_that_moves_again() {
+    let (fixture, target, merge) = reconciled_fixture();
+    let run = |args: &[&str]| fixture.git.text(&fixture.repo, args).unwrap();
+    run(&["checkout", "--detach", &target]);
+    run(&["commit", "--allow-empty", "-qm", "Moved again"]);
+    run(&["push", "origin", "HEAD:refs/heads/development"]);
+    let moved = fixture.tip();
+    let result = approve_merge(&fixture, "reconcile/fallback-run", &merge, &target, serde_json::json!({})).unwrap();
+    assert_eq!(result.disposition, "fallback");
+    assert_eq!(fixture.tip(), moved);
+    run(&["merge", "--no-ff", "--no-edit", &merge]);
+    let second = run(&["rev-parse", "HEAD"]);
+    let original = reconciled::find(&fixture.git, &fixture.repo, &fixture.data, "project", &second).unwrap().unwrap();
+    assert_eq!((original.original_source.as_str(), original.target_sha.as_str()), ("development", moved.as_str()));
+}
+
+#[test]
+fn a_reconciliation_cannot_choose_its_destination_or_add_unapproved_work() {
+    let other = serde_json::json!({"upstreamRef":"refs/heads/release"});
+    let (fixture, target, merge) = reconciled_fixture();
+    assert_eq!(approve_merge(&fixture, "reconcile/fallback-run", &merge, &target, other).err().unwrap(),
+        "Reconciliation changed the originally approved destination.");
+    assert_eq!(fixture.tip(), target);
+
+    // A merge of a later, unapproved commit has no receipt.
+    let (fixture, target, _) = reconciled_fixture();
+    let run = |args: &[&str]| fixture.git.text(&fixture.repo, args).unwrap();
+    run(&["checkout", "development"]);
+    run(&["commit", "--allow-empty", "-qm", "Unapproved"]);
+    let unapproved = run(&["rev-parse", "HEAD"]);
+    run(&["checkout", "-b", "reconcile/unapproved", &target]);
+    run(&["merge", "--no-ff", "--no-edit", &unapproved]);
+    let merge = run(&["rev-parse", "HEAD"]);
+    assert_eq!(approve_merge(&fixture, "reconcile/unapproved", &merge, &target, serde_json::json!({})).err().unwrap(),
+        "Correction branch requires integration authorization.");
+
+    // Work added on top of the merge is not the merge.
+    let (fixture, target, _) = reconciled_fixture();
+    fixture.git.text(&fixture.repo, &["commit", "--allow-empty", "-qm", "Extra"]).unwrap();
+    let extra = fixture.git.text(&fixture.repo, &["rev-parse", "HEAD"]).unwrap();
+    assert!(approve_merge(&fixture, "reconcile/fallback-run", &extra, &target, serde_json::json!({})).is_err());
+    assert_eq!(fixture.tip(), target);
+
+    // The source branch no longer publishes to that destination.
+    let (fixture, target, merge) = reconciled_fixture();
+    fixture.git.text(&fixture.repo, &["config", "branch.development.merge", "refs/heads/elsewhere"]).unwrap();
+    assert!(approve_merge(&fixture, "reconcile/fallback-run", &merge, &target, serde_json::json!({})).is_err());
+    assert_eq!(fixture.tip(), target);
+}

@@ -93,6 +93,10 @@ pub fn sync(root: &Path, automations: Value, catalog: Value) -> Result<Workspace
         &dir.join("handoffs.md"),
         include_str!("../../docs/handoffs.md"),
     )?;
+    write(
+        &dir.join("persistent-agents.md"),
+        include_str!("../../docs/persistent-agents.md"),
+    )?;
     // Bound snapshot history to the latest twenty revisions.
     if let Ok(entries) = std::fs::read_dir(dir.join("backups")) {
         let mut entries = entries
@@ -197,9 +201,10 @@ pub fn read(root: &Path) -> Result<Workspace, String> {
         current,
         draft,
         guide: format!(
-            "{}\n\n{}",
+            "{}\n\n{}\n\n{}",
             include_str!("../../docs/automation-config.md"),
-            include_str!("../../docs/handoffs.md")
+            include_str!("../../docs/handoffs.md"),
+            include_str!("../../docs/persistent-agents.md")
         ),
         schema: serde_json::from_str(include_str!("../../docs/automation-config.schema.json"))
             .map_err(|e| e.to_string())?,
@@ -263,6 +268,8 @@ mod tests {
         assert_eq!(receipt["requestId"], "request");
         assert_eq!(pending_update(dir.path()).unwrap(), None);
         assert!(workspace.join("workflows.json").exists());
+        // The README links to these guides, so they must sit beside it.
+        assert!(workspace.join("handoffs.md").exists() && workspace.join("persistent-agents.md").exists());
     }
 
     #[test]

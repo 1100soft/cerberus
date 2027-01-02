@@ -372,13 +372,20 @@
             "type": "boolean"
           },
           "reuseSession": {
+            "description": "Continue one conversation per project, or one for an App agent, instead of starting fresh for each run.",
             "type": "boolean"
+          },
+          "followUpPrompt": {
+            "description": "Prompt for later runs in a continued conversation. Requires reuseSession. The first run uses prompt.",
+            "type": "string",
+            "pattern": "\\S"
           },
           "architectureReview": {
             "description": "Route approved implementations through architecture maintenance, with a validated Review verdict allowing eligible ordinary fast-forward publication to proceed directly.",
             "type": "boolean"
           },
           "sessionGroup": {
+            "description": "Conversation name for reuseSession. Defaults to the automation ID. Automations with the same value share a conversation.",
             "type": "string"
           },
           "architectureProducerId": {

@@ -135,6 +135,33 @@ Codex model discovery uses the configured CLI’s model/list catalog, independen
 
 Right-click an automation card, or focus it and press Shift+F10, for Open log, Edit, Run once, Enable/Disable, and Remove. Opening its log clears the card’s unread error indicator while retaining the error details. Previous/Next buttons in Edit, or Alt+Left/Alt+Right, save before switching to the adjacent automation without closing the dialog; validation errors block navigation. Only explicit user actions disable automations, including after migration or clearing pending state. Handoff retention defaults to 24 hours and is configurable in the Automation header; see [handoffs.md](handoffs.md).
 
+## Agents that keep one conversation
+
+An agent automation starts a new conversation for each run. Turn on **Keep one
+conversation** to continue the same one instead. Each project keeps its own. An
+App automation has one for the whole app.
+
+- The first run sends the prompt. Later runs send **Follow-up prompt**, or a
+  short default if it is empty. Event details and handoffs accompany both.
+- After you edit the prompt, the next run sends it once in the same conversation.
+- Runs in the same project wait for each other. Different projects run side by side.
+- A different account starts a new conversation with the prompt, since a provider
+  session belongs to its account.
+- To begin again, choose the project under **Graph project**, open the
+  automation's context menu and choose **Start over in** that project. The
+  earlier conversation stays in history. For an App automation, choose **Start
+  over**. Its earlier replies stay in the run logs.
+
+In workflow files the settings are `reuseSession` and `followUpPrompt`.
+[Persistent agents](persistent-agents.md) explains when to use them, how to write
+both prompts, and how to change and tune a live configuration.
+
+**Failure corrections are general.** The failure agent edits configuration that
+many projects and runs share. Cerberus rejects a replacement that names the
+failed run or commit, or the failed project when the automation serves others.
+The agent gets one chance to generalize it. A cause that belongs to one project
+is reported in the diagnosis, and the action stays as it was.
+
 ## Concurrent execution contexts
 
 An automation card contains its definition and a Runs section. Each active context has its own status, project, branch/commit or handoff, timestamp, and log button. Completed contexts appear only in the log dialog. Blocked contexts appear separately on the card with the exact project, commit or handoff, time, and their own retry button. Run once stays available while other contexts execute. An identical active context cannot be started twice. Opening a specific run pins its log selection; another run starting does not steal focus. Interrupted runs are labeled separately from active executions.
