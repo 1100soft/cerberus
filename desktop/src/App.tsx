@@ -30,7 +30,7 @@ import { listen } from '@tauri-apps/api/event';
 import { useCardReorder } from './lib/cardReorder';
 import { watchCursorCompletion, watchWorkingRepositories } from "./lib/conversationCache";
 import { startSavedPromptScheduler } from './lib/savedPrompts';
-import type { AutomationDraft } from './lib/automationTypes';
+import type { AutomationDraft, AutomationScope } from './lib/automationTypes';
 import { useChatgptAccounts } from "./lib/chatgptAccounts";
 import { useExternalIdentities } from "./lib/externalIdentities";
 import type { GithubRepository, Identity, ImportResult, Repository, RepositoryUpdate } from "./types";
@@ -151,7 +151,7 @@ export function App() {
   const [showIssues,setShowIssues]=useState(false);
   const [emailVisited,setEmailVisited]=useState(false);
   useEffect(()=>{if(showFeedback)setEmailVisited(true);},[showFeedback]);
-  const [automationScope, setAutomationScope] = useState<'project' | 'app'>('project');
+  const [automationScope, setAutomationScope] = useState<AutomationScope>('project');
   const [showAgents, setShowAgents] = useState(false);
   const [selectedAutomation,setSelectedAutomation]=useState('');
   const [showAutomation, setShowAutomation] = useState(false);
@@ -561,6 +561,7 @@ export function App() {
       <IssueFeedbackPage repositories={repositories} identities={identities} active={showIssues} initialRepositoryId={sharedProjectId} onProjectChange={selectPageProject}/>
       {showAutomation && <section className="automation-page" aria-label="Automation"><div className="automation-scope-controls" aria-label="Automation scope">
         <button type="button" aria-pressed={automationScope === 'project'} onClick={() => setAutomationScope('project')}>Project</button>
+        <button type="button" aria-pressed={automationScope === 'plan'} onClick={() => setAutomationScope('plan')}>Plan</button>
         <button type="button" aria-pressed={automationScope === 'app'} onClick={() => setAutomationScope('app')}>App</button>
       </div><SavedPromptsPanel key={automationScope} scope={automationScope} graphCache={graphCache} selectedAutomation={selectedAutomation} setSelectedAutomation={setSelectedAutomation} onProjectChange={selectPageProject} initialRepositoryId={sharedProjectId} repositories={repositories} profiles={chatgptAccounts.profiles} chatgptSettings={chatgptAccounts.settings} external={externalAccounts} identities={identities} draft={automationDraft}/></section>}
       {showIdentities && <IdentitiesPanel identities={identities} inferredOwner={identityPrompt?.owner} pendingRepositoryId={identityPrompt?.repositoryId} startGithubLogin={startGithubLogin} startExternalLogin={startExternalLogin} onClose={() => { setShowIdentities(false); setIdentityPrompt(undefined); setStartGithubLogin(false); setStartExternalLogin(undefined); }} onChanged={reload} />}

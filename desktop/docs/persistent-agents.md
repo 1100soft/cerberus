@@ -17,12 +17,15 @@ for the general editing rules and `handoffs.md` for handoffs.
 | `followUpPrompt` | **Follow-up prompt** | Sent on every later run. Must not be blank. If omitted: "Continue the established automation using this event." |
 | `sessionGroup` | None | Conversation name. Default: the automation's `id`. Automations with the same value share a conversation. |
 
-`reuseSession` works for `kind: "prompt"` in both scopes. `followUpPrompt`
+`reuseSession` works for `kind: "prompt"` in every scope. `followUpPrompt`
 requires `reuseSession: true`; validation rejects it otherwise. Neither field
 changes the required `schemaVersion`.
 
 - **Project** automations keep one conversation in each project they serve. An
   automation that serves ten projects has ten conversations.
+- **Plan** automations (`scope: "plan"`) keep one per plan. The plan's title and
+  text come before `prompt`. Changing them counts as editing `prompt`, so the
+  conversation receives the new plan once.
 - **App** automations (`scope: "app"`) keep one for the whole app, whichever
   project an event comes from. Today an App automation can only start on
   `automationFailed`.
@@ -63,7 +66,7 @@ files.
 | Change provider or account | New conversation. Changing back continues the earlier one. |
 | Change `sessionGroup` | New conversation in every project. Changing back continues the earlier one. |
 | Turn `reuseSession` off and on again | Continues the earlier conversation |
-| **Start over** in the automation's context menu | New conversation, only in the project chosen under **Graph project**. For App, the whole app. |
+| **Start over** in the automation's context menu | New conversation, only in the project chosen under **Graph project**. For Plan, only that project's running plan. For App, the whole app. |
 
 **Start over** has no file or command-line form. To restart everywhere from a
 file, set a new `sessionGroup`, such as `release-notes-2`. If several automations

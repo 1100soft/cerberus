@@ -24,6 +24,8 @@ import {feedback,mailKey,mailReference,type MailRef} from './feedback';
 import { resolveScriptRuntime, type ScriptRuntime } from './scriptRuntime';
 import { appAutomationRepository, selectRunTargets, runLogSnapshot, runRetrySnapshot, initialCheckoutContext, shellRunEnvironment } from './automationRunPreparation';
 import { createsLocalCommit } from './commitEvents';
+import { defaultPlanRoles, withCorrectedAction } from './planAutomation';
+import { activePlan, activePlanProjects, forProject, refreshActivePlans } from './plans';
 import { startAutomationMaintenance } from './automationMaintenance';
 import { resolveInputValues, resolveRunInputValues, type AutomationInputValues } from './automationInputs';
 import { conversationFromLog } from './conversationRecovery';
@@ -272,7 +274,7 @@ function architectureSessionBusy(job:SavedPrompt,repositoryId:string) {
   ));
 }
 function composite(job:SavedPrompt){const conditions=automationConditions(job);return serialSession(job)||!!job.commitContent||conditions.includes('feedback')||conditions.includes('handoff')||triggerCompetitors(job,jobs).length>0||!!job.conditionSets?.length||!!job.conditions?.length&&(conditions.length>1||conditions.some(condition=>condition==='fileChange'||condition==='changeCount'||condition==='idleTime'||condition==='push'||condition==='pullRequest'));}
-function scopedTo(job:SavedPrompt,repositoryId:string){return targetsProject(job,repositoryId,id=>watchedRepositoryIds.has(id)||!inTauri());}
+function scopedTo(job:SavedPrompt,repositoryId:string){return job.scope==='plan'?!!activePlan(repositoryId):targetsProject(job,repositoryId,id=>watchedRepositoryIds.has(id)||!inTauri());}
 function commitContentMatches(job:SavedPrompt,change?:ReviewedCommitChange){
   if(change?.stagedArchitecture&&(job.architectureReview||job.architectureRole))return false;
   return !job.commitContent||job.commitContent===classifyCommit(change,job.architecturePaths,job.architectureProducerId);
@@ -398,6 +400,19 @@ export function replaceAutomationConfiguration(next:SavedPrompt[],expected:strin
 }
 const failureMigrationKey = 'gitcerberus.failureAutomationMigrated.v1';
 
+const planRolesKey = 'gitcerberus.planRoles.v1';
+
+/** Supply the Plan roles once. They wait until the user starts a plan. */
+function installPlanRoles() {
+  if (!inTauri() || localStorage.getItem(planRolesKey)) return;
+  for (const role of defaultPlanRoles) if (!jobs.some(job => job.id === role.id || job.planRole === role.planRole)) savePrompt({
+    ...role, scope: 'plan', provider: (currentCerberusAccount()?.provider as Provider)||'codex', kind: 'prompt', target: 'new',
+    repositoryId: '', repositoryIds: [], threadId: '', editor: 'vscode', enabled: true, reuseSession: true, resumeInterrupted: false,
+    trigger: 'handoff', conditions: ['handoff'], minutes: 60, nextAt: 0,
+  });
+  localStorage.setItem(planRolesKey, 'true');
+}
+
 function migrateFailureAutomation() {
   if (!inTauri() || localStorage.getItem(failureMigrationKey)) return;
   const id = 'correct-failed-automation';
@@ -441,8 +456,8 @@ async function markFailureKept(failure: AutomationLog, diagnosis: string){
 
 /** A correction edits configuration. Names from one failure do not belong in an action shared by several projects. */
 async function failureSpecifics(failure:AutomationLog,failed?:SavedPrompt){
- const specifics=[failure.runId,failure.commitSha];
- if(!failed||failed.includeFutureRepositories||failed.runtimeTarget||(failed.repositoryIds?.length||0)>1){
+ const specifics=[failure.runId,failure.commitSha,failure.retry?.job.planId];
+ if(!failed||failed.includeFutureRepositories||failed.runtimeTarget||failed.scope==='plan'||(failed.repositoryIds?.length||0)>1){
    const project=(await api.repositories()).find(item=>item.id===failure.repositoryId);
    specifics.push(failure.repositoryId,project?.localPath,project?.displayName);
  }
@@ -463,8 +478,10 @@ async function startAppFailureWorkflow(workflow:SavedPrompt, failure:AutomationL
    return;
  }
  const failed=jobs.find(job=>job.id===failure.automationId);
- const action=failure.command;
- const revision=failure.definitionRevision??(failed?.prompt===action?automationConfigurationRevision([failed]):'');
+ // A plan's text belongs to its run. Only the shared action can be corrected.
+ const plan=failed?.scope==='plan';
+ const action=plan?failed.prompt:failure.command;
+ const revision=plan?automationConfigurationRevision([failed]):failure.definitionRevision??(failed?.prompt===action?automationConfigurationRevision([failed]):'');
  const group=manual?undefined:diagnosisGroup(failure,revision);
  if(group){
    const summaries=await api.listAutomationLogs(failure.automationId);
@@ -565,11 +582,11 @@ export async function applyCerberusCorrection(correction:AutomationCorrection,re
  const updated={...current,prompt:replacement};
  savePrompt(updated);
  if(retry&&blocked){
-   try{await retryBlockedAutomation(blocked,false,{...blocked.retry!.job,prompt:replacement},true);}
+   try{await retryBlockedAutomation(blocked,false,withCorrectedAction(blocked.retry!.job,correction.before,replacement),true);}
    catch(error){return `Action updated. Retry could not start: ${String(error)}`;}
    for(const entry of related){
      if(entry.retry?.job.mode!=='analyze'||entry.feedback||entry.emittedHandoffs?.length||expiredRuns.has(retryKey(entry)))continue;
-     try{await retryBlockedAutomation(entry,false,{...entry.retry.job,prompt:replacement},true);}
+     try{await retryBlockedAutomation(entry,false,withCorrectedAction(entry.retry.job,correction.before,replacement),true);}
      catch(error){console.warn('Related recovery:',error);}
    }
  }
@@ -661,8 +678,15 @@ async function producerEligible(job:SavedPrompt,repositoryId:string,name:string,
 export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?:string,incoming?:HandoffClaim,ciRun?:GithubCiRun,eventBranch?:string,eventSha?:string,matchedConditions?:Trigger[],retry?:AutomationRetry,manualInputValues?:AutomationInputValues,feedbackInput?:MailRef,appContext?:AppFailureContext,outcome?:{completed:boolean;runId?:string},coordinated?:AutomaticTurn):Promise<void>{
   const originalMail=retry?.feedback||feedbackInput;
   const mail=originalMail?mailReference(originalMail):undefined;
-  const job=retry?.job||jobs.find(item=>item.id===id);if(!job||(job.scope==='app')!==!!appContext||job.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
-  if(!manual&&(!job.enabled||triggerConflict(job,jobs))){if(incoming)await releaseIncomingHandoff(incoming);return;}
+  const definition=retry?.job||jobs.find(item=>item.id===id);if(!definition||(definition.scope==='app')!==!!appContext||definition.handoffOnly){if(incoming)await releaseIncomingHandoff(incoming);return;}
+  // A retry already carries the plan it ran for. Any other plan run takes the current one.
+  const job=retry?definition:forProject(definition,runtimeRepositoryId||'');
+  if(!job||definition.scope==='plan'&&activePlan(job.repositoryId)?.id!==job.planId){
+    if(incoming)await releaseIncomingHandoff(incoming);
+    if(manual)throw new AutomationOperationError('configuration',retry?'Resume this run’s plan before retrying it.':'Start a plan in this project first.');
+    return;
+  }
+  if(!manual&&(!definition.enabled||triggerConflict(definition,jobs))){if(incoming)await releaseIncomingHandoff(incoming);return;}
   if(sharedArchitect(job)&&!coordinated){
     try{await initializeArchitectState();}
     catch(error){if(incoming)await releaseIncomingHandoff(incoming);throw error;}
@@ -722,7 +746,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
   }
   if(!retry){
     const current=jobs.find(item=>item.id===id);
-    if(!current||(!manual&&!current.enabled)||!sameAutomationDefinition(current,job)){
+    if(!current||(!manual&&!current.enabled)||!sameAutomationDefinition(current,definition)){
       if(incoming)await releaseIncomingHandoff(incoming);
       if(manual)throw Error('The automation changed before the run could start. Try again.');
       return;
@@ -898,7 +922,7 @@ export async function runSavedPrompt(id:string,manual=false,runtimeRepositoryId?
         // can still resume the original provider turn and checkout.
         const retryChatId=job.architectureRole==='review'&&!retry?.interrupted?undefined:retry?.chatId;
         let agentContext=initialCheckoutContext(runId,eventSha,eventBranch,ciRun,incoming,mail,retryChatId?getAgentChat(retryChatId)?.automationContext:undefined);
-        if(job.kind==='prompt'&&job.reuseSession&&!agentContext)agentContext={runId,commit:(await api.repositoryCommitState(repositoryId)).head};
+        if(job.kind==='prompt'&&job.reuseSession&&!agentContext&&!appContext)agentContext={runId,commit:(await api.repositoryCommitState(repositoryId)).head};
         if(job.kind==='prompt'&&agentContext&&!agentContext.commit)agentContext={...agentContext,commit:(await api.repositoryCommitState(repositoryId)).head};
         const architectureDiagnostics=job.commitContent==='architectureInvalid'&&eventSha
           ?(await api.inspectAutomationCommit(repositoryId,eventSha)).diagnostics:'';
@@ -1364,8 +1388,9 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
   const projectCatalog=()=>catalog??=api.repositories();
   const probes=new Map<string,Promise<boolean>>();
   const selections=new Map<string,ReturnType<typeof api.listMatchingHandoffs>>();
-  const scopeFor=(job:SavedPrompt)=>job.includeFutureRepositories?projectCatalog().then(repositories=>projectTargets(job,repositories)):explicitProjectIds(job);
-  const handoffKey=(job:SavedPrompt,repositoryId:string)=>JSON.stringify([repositoryId,job.handoffName,[...(job.handoffVariables||[])].sort()]);
+  const scopeFor=(job:SavedPrompt)=>job.scope==='plan'?activePlanProjects():job.includeFutureRepositories?projectCatalog().then(repositories=>projectTargets(job,repositories)):explicitProjectIds(job);
+  const flagsFor=(job:SavedPrompt,repositoryId:string)=>forProject(job,repositoryId)?.handoffVariables;
+  const handoffKey=(job:SavedPrompt,repositoryId:string)=>JSON.stringify([repositoryId,job.handoffName,[...(flagsFor(job,repositoryId)||[])].sort()]);
   const stillCurrent=(job:SavedPrompt)=>jobs.some(current=>current.id===job.id&&current.enabled&&sameAutomationDefinition(current,job));
   try{
     const fileJobs=jobs.filter(job=>job.enabled&&!composite(job)&&(job.trigger==='fileChange'||job.trigger==='changeCount'));
@@ -1432,7 +1457,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
             try{
               const key=handoffKey(job,repositoryId);
               let probe=probes.get(key);
-              if(!probe){probe=api.hasPendingHandoff(repositoryId,job.handoffName!,job.handoffVariables);probes.set(key,probe);}
+              if(!probe){probe=api.hasPendingHandoff(repositoryId,job.handoffName!,flagsFor(job,repositoryId));probes.set(key,probe);}
               if(await probe&&stillCurrent(job))await queueConditionEvent(job,repositoryId,'handoff',now);
             }catch(error){console.warn('Could not inspect handoff:',error);}
           }
@@ -1446,7 +1471,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
         }
       }
       for(const [key,pending] of pendingConditionEvents){
-        if(pending.jobId!==job.id||serialSession(job)&&!sharedArchitect(job)&&architectureSessionBusy(job,pending.repositoryId))continue;
+        if(pending.jobId!==job.id||!scopedTo(job,pending.repositoryId)&&job.scope==='plan'||serialSession(job)&&!sharedArchitect(job)&&architectureSessionBusy(job,pending.repositoryId))continue;
         if(!await scheduledMailboxEligible(job,pending.repositoryId))continue;
         const candidate = selectPendingConditionCandidate(job, pending, now);
         if (!candidate) continue;
@@ -1464,7 +1489,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
           try{
             const key=handoffKey(job,pending.repositoryId);
             let list=selections.get(key);
-            if(!list){list=api.listMatchingHandoffs(pending.repositoryId,job.handoffName||'',job.handoffVariables);selections.set(key,list);}
+            if(!list){list=api.listMatchingHandoffs(pending.repositoryId,job.handoffName||'',flagsFor(job,pending.repositoryId));selections.set(key,list);}
             const selected=[];
             for(const item of (await list).filter(item=>!item.retained&&(!sharedArchitect(job)||!architectHandoffQueued(job.id,pending.repositoryId,job.handoffName||'',item.id)))){
               if(await producerEligible(job,pending.repositoryId,job.handoffName||'',item.id))selected.push(item);
@@ -1553,7 +1578,7 @@ async function tick(now=Date.now(),handoffTargets?:Map<string,Set<string>>){
         try{
           const original=claimed.get(claimKey);
           const found=original?await api.forkHandoffClaim(pending.repositoryId,name,original.id):
-            await api.claimSelectedHandoff(pending.repositoryId,name,handoffId,job.handoffVariables);
+            await api.claimSelectedHandoff(pending.repositoryId,name,handoffId,flagsFor(job,pending.repositoryId));
           claim={...found,name,repositoryId:pending.repositoryId,retained:!!original};
         }catch(error){console.warn('Could not claim handoff:',error);continue;}
       }
@@ -1824,6 +1849,8 @@ export function startSavedPromptScheduler(){
       localStorage.setItem(marker,'true');
     }
   }catch(error){console.warn('App automation migration:',error);}
+  try{installPlanRoles();}catch(error){console.warn('Plan roles:',error);}
+  void refreshActivePlans().then(()=>tick()).catch(error=>console.warn('Could not read running plans:',error));
   installInboxTriage();
   const unregisterArchitect=startArchitectDispatch();
   void startAutomationMaintenance(()=>recoverPreparedRuns(checkpointRuntime).then(recoverFeedbackRuns).then(recoverNotificationAutomations).then(()=>recoverNativeDeliveryRuns(checkpointRuntime)).then(()=>recoverUncertainOperations(checkpointRuntime)).then(recoverAutomationConversations).then(refreshBlockedAutomations).then(resumeInterruptedAutomations),cleanupRetainedAutomationCheckouts,error=>console.warn('Automation recovery/cleanup:',error));

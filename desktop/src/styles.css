@@ -1582,3 +1582,15 @@ input[type="number"] { text-align: right; }
 .automation-scope-controls, .feedback-page > header, .issue-feedback-page > header { padding-inline-end: 46px; }
 .shell:not(.sidebar-open) :is(.automation-scope-controls, .feedback-page > header, .issue-feedback-page > header) { padding-inline-start: 46px; }
 .automation-panes.app-automation-panes { grid-template-columns: minmax(0, 1fr); }
+.plans-pane > header h3 { margin-inline-end: auto; }
+.plan-list { flex: 1; min-height: 0; overflow: auto; }
+.plan-row { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; padding: 9px 10px; border-top: 1px solid var(--border-control); }
+.plan-summary { flex: 1 1 200px; min-width: 0; display: grid; gap: 3px; overflow-wrap: anywhere; }
+.plan-summary small, .plan-checkpoints small { color: var(--text-secondary); }
+.plan-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 6px; }
+.plan-checkpoints { flex: 1 1 100%; margin: 0; padding: 0; list-style: none; }
+.plan-checkpoints li { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 2px 12px; padding: 3px 0; overflow-wrap: anywhere; }
+.plan-dialog .saved-prompt-form > input { padding: 7px 9px; border: 1px solid var(--border-control); border-radius: 6px; background: var(--surface-control); color: inherit; }
+.plans-pane > header > button { display: inline-flex; align-items: center; gap: 5px; }
+.plan-role { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 8px; min-width: 0; }
+.plan-role > strong { min-width: 6.5em; }

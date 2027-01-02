@@ -1,3 +1,4 @@
+import type { Plan, PlanInput, PlanStatus } from './plans';
 import {decodeOperationFailure} from './automationRecovery';
 import { resolveScriptRuntime } from './scriptRuntime';
 import { refreshExternalIdentities } from './externalIdentities';
@@ -207,6 +208,11 @@ export const api = {
   },
   async handoffSettings():Promise<{retentionHours:number}>{if(!inTauri())return {retentionHours:Number(localStorage.getItem('gitcerberus.handoffRetentionHours'))||24};return invoke('handoff_settings');},
   async saveHandoffSettings(retentionHours:number):Promise<void>{if(!Number.isInteger(retentionHours)||retentionHours<1||retentionHours>8760)throw new Error('Retention must be 1–8760 hours.');if(!inTauri()){localStorage.setItem('gitcerberus.handoffRetentionHours',String(retentionHours));return;}return invoke('save_handoff_settings',{retentionHours});},
+  async listPlans(repositoryId:string):Promise<Plan[]>{return inTauri()?invoke('list_plans',{repositoryId}):[];},
+  async activePlans():Promise<Plan[]>{return inTauri()?invoke('active_plans'):[];},
+  async savePlan(repositoryId:string,plan:PlanInput):Promise<Plan>{return invoke('save_plan',{repositoryId,plan});},
+  async setPlanStatus(repositoryId:string,id:string,status:PlanStatus):Promise<Plan>{return invoke('set_plan_status',{repositoryId,id,status});},
+  async deletePlan(repositoryId:string,id:string):Promise<void>{return invoke('delete_plan',{repositoryId,id});},
   async listMatchingHandoffs(repositoryId:string,name:string,variables:string[]=[]):Promise<{id:string;preview:string;retained:boolean}[]>{
     if(!inTauri())return (demoHandoffs.get(`${repositoryId}:${name}`)||[]).filter(item=>!item.claimed&&!variables.length).map(item=>({id:item.id,preview:item.path,retained:false}));
     return invoke('list_matching_handoffs',{repositoryId,name,variables});

@@ -767,6 +767,38 @@ async fn repository_commit_states_batch(repository_ids:Vec<String>,state:State<'
     }).collect()).await.map_err(|error|error.to_string())
 }
 #[tauri::command]
+async fn list_plans(repository_id:String,state:State<'_,AppState>)->Result<Vec<coordination::plans::PlanView>,String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::list(&root,&repository_id))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn active_plans(state:State<'_,AppState>)->Result<Vec<coordination::plans::PlanView>,String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::active(&root))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn save_plan(repository_id:String,plan:coordination::plans::PlanInput,state:State<'_,AppState>)->Result<coordination::plans::Plan,String>{
+    let (db,root)=(state.db.clone(),state.data_dir.clone());
+    tauri::async_runtime::spawn_blocking(move||{
+        db.repository_path(&repository_id)?;
+        coordination::plans::save(&root,&repository_id,plan,coordination::plans::Author::User)
+    }).await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn set_plan_status(repository_id:String,id:String,status:coordination::plans::PlanStatus,state:State<'_,AppState>)->Result<coordination::plans::Plan,String>{
+    let (db,root)=(state.db.clone(),state.data_dir.clone());
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::set_status(&root,&db.repository_path(&repository_id)?,&repository_id,&id,status))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
+async fn delete_plan(repository_id:String,id:String,state:State<'_,AppState>)->Result<(),String>{
+    let root=state.data_dir.clone();
+    tauri::async_runtime::spawn_blocking(move||coordination::plans::delete(&root,&repository_id,&id))
+        .await.map_err(|error|error.to_string())?
+}
+#[tauri::command]
 async fn handoff_output_path(repository_id:String,name:String,run_id:String,state:State<'_,AppState>)->Result<String,String>{
     let db = state.db.clone();
     tauri::async_runtime::spawn_blocking(move || { handoffs::output_path(&db.repository_path(&repository_id)?,&name,&run_id) })
@@ -2034,7 +2066,7 @@ pub fn run() {
                 let _ = window.hide();
             }
         })
-        .invoke_handler(tauri::generate_handler![workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
+        .invoke_handler(tauri::generate_handler![list_plans,active_plans,save_plan,set_plan_status,delete_plan,workflow_config_sync,workflow_config_read,workflow_config_open, workflow_config_pending_update, workflow_config_acknowledge_update,
             provider_setup_status, set_provider_path,
             chatgpt_settings, assign_chatgpt_account, begin_chatgpt_login, poll_chatgpt_login, cancel_chatgpt_login, disconnect_chatgpt,
             external_identities, external_identity_snapshot, external_identity_settings, assign_external_identity, default_external_identity, login_external_identity, logout_external_identity,

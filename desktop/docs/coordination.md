@@ -4,10 +4,55 @@ An implementer submits a checkpoint once. A reviewer automation receives the
 exact change, and a coordinator automation receives the verdict. Checkpoints
 are recorded per project, separately from automation history.
 
+A **plan** runs this for one large piece of work, with roles that are set up
+once for every project.
+
 [coordination.rs](../src-tauri/src/coordination.rs) owns the record.
 [Handoffs](handoffs.md) carry each step, and the scheduler dispatches them like
 any other handoff. Accounts, models, conversations, retries and usage limits
 stay with their current owners.
+
+## Run a plan
+
+1. Open **Automation → Plan**, choose the project and select **New plan**.
+2. Write the plan: the goal, the tasks in order, what each depends on and the
+   checks each must pass. Choose the coordinator's and the reviewer's model.
+3. Select **Start**. From then on, each checkpoint submitted in that project
+   goes to the reviewer, and each verdict to the coordinator.
+
+The two roles are the automations listed on the same tab. Edit their prompts
+there. A change applies to every plan. Each plan keeps its own conversation per
+role, and both agents receive the plan's text with their first prompt.
+
+Cerberus does not start implementers yet. The coordinator names the next task,
+its scope, checks, model and effort, and you start the work.
+
+| State | What happens |
+| --- | --- |
+| Draft | Nothing runs. Only a draft can be deleted. |
+| Running | Both roles work. A project runs one plan at a time. |
+| Paused | Runs in progress finish. Checkpoints and verdicts wait. You can change the text and the models. |
+| Finished | Waiting checkpoints and verdicts are withdrawn. The plan stays as a record and cannot be reopened. |
+
+A checkpoint belongs to the plan that is running when it is first submitted, or
+to the project's only paused plan. It keeps that plan for all its revisions.
+With no such plan, it belongs to none and the plan roles ignore it.
+
+An agent can write the plan for you. It can create and revise drafts through the
+command below, but only you can start, pause, change or finish a plan:
+
+```bash
+gitcerberus --cerberus-checkpoint APP_DATA_DIRECTORY <<'JSON'
+{"action": "draftPlan", "plan": {
+  "title": "Split routing",
+  "text": "Goal, tasks, dependencies and checks",
+  "coordinator": {"provider": "claude", "model": "opus", "effort": "high"}}}
+JSON
+```
+
+It prints the plan with its `id`. Send that `id` to revise the draft; models you
+already chose are kept. `coordinator` and `reviewer` are optional here, but a
+plan needs both to start. `{"action": "listPlans"}` prints the project's plans.
 
 ## Submit a checkpoint
 
@@ -40,7 +85,11 @@ Run it from the worktree that holds the change, or name that folder in
 `{"action": "list"}` prints all of them, most recently changed first. A change
 can hold up to 1 MB of UTF-8 text.
 
-## Set up the roles
+## Set up project roles without a plan
+
+Plans need no setup. Use this only for a project that should review every
+checkpoint the same way. These automations also receive the checkpoints of a
+running plan, so do not use both in one project.
 
 Create two ordinary automations for the project, each with the model and
 account that suits its role:
@@ -91,5 +140,5 @@ while the worktree existed.
   are final for their revision.
 - A verdict grants no authority to integrate or publish.
 
-Records are in `coordination/PROJECT_ID` in the app data directory and have no
-expiry. Run the `coordination` tests in `src-tauri` after changing them.
+Records are in `coordination/PROJECT_ID` in the app data directory, with plans in
+its `plans` folder, and have no expiry. Run the `coordination` tests in `src-tauri` after changing them.

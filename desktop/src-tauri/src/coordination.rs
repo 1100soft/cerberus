@@ -12,10 +12,13 @@ use std::{
     process::Command,
 };
 
+pub mod plans;
+
 pub const READY: &str = "checkpoint-ready";
 pub const REVIEWED: &str = "checkpoint-reviewed";
 const MAX_PATCH: u64 = 1_000_000;
 const MAX_TEXT: usize = 20_000;
+const MAX_REQUEST: u64 = 200_000;
 
 #[derive(Clone, Copy, Debug, Deserialize, Serialize, PartialEq)]
 #[serde(rename_all = "camelCase")]
@@ -72,10 +75,17 @@ pub struct Checkpoint {
     pub schema: u32,
     pub id: String,
     pub repository_id: String,
+    /// The project's current plan when this checkpoint was first submitted.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub plan: Option<String>,
     pub revisions: Vec<Revision>,
 }
 
 impl Checkpoint {
+    /// Flags for its handoffs. A plan's roles claim only their own checkpoints.
+    fn flags(&self) -> serde_json::Map<String, serde_json::Value> {
+        self.plan.iter().map(|plan| (plans::flag(plan), true.into())).collect()
+    }
     fn current(&self) -> Option<&Revision> {
         self.revisions.last()
     }
@@ -250,6 +260,8 @@ fn ready_payload(checkpoint: &Checkpoint, revision: &Revision, patch: &str) -> S
     serde_json::json!({
         "schema": 1,
         "checkpoint": {"id":checkpoint.id,"revision":revision.number,"sha256":revision.sha256},
+        "plan": checkpoint.plan,
+        "variables": checkpoint.flags(),
         "base": revision.base,
         "commit": revision.commit,
         "brief": revision.brief,
@@ -321,8 +333,12 @@ pub fn submit(
         schema: 1,
         id: submission.id.clone(),
         repository_id: repository_id.into(),
+        plan: plans::current(root, repository_id)?.map(|plan| plan.id),
         revisions: Vec::new(),
     });
+    if plans::ended(root, repository_id, checkpoint.plan.as_deref())? {
+        return Err("This checkpoint belongs to a finished plan. Use a new checkpoint ID.".into());
+    }
     let duplicate = checkpoint
         .current()
         .is_some_and(|current| current.base == base && current.commit == head && current.sha256 == sha256);
@@ -419,7 +435,7 @@ pub fn publish_review(
             return Ok(false);
         }
     }
-    let current = latest == Some(revision.number);
+    let current = latest == Some(revision.number) && !plans::ended(root, repository_id, checkpoint.plan.as_deref())?;
     revision.review = Some(Review {
         verdict: payload.verdict,
         findings,
@@ -447,7 +463,7 @@ fn forward(
         return Ok(());
     };
     if !handoffs::emitted(repository, REVIEWED, &review.run_id)? {
-        let payload = reviewed_payload(&checkpoint.id, revision, review);
+        let payload = reviewed_payload(checkpoint, revision, review);
         handoffs::replace_payload(repository, REVIEWED, &review.run_id, &payload)?;
         handoffs::publish(repository, REVIEWED, &review.run_id)?;
     }
@@ -459,10 +475,15 @@ fn forward(
 
 /// The coordinator reads the recorded verdict, not the reviewer's raw output.
 /// The flags let a rule listen for one outcome.
-fn reviewed_payload(id: &str, revision: &Revision, review: &Review) -> String {
+fn reviewed_payload(checkpoint: &Checkpoint, revision: &Revision, review: &Review) -> String {
+    let mut flags = checkpoint.flags();
+    flags.insert("accepted".into(), (review.verdict == Verdict::Accept).into());
+    flags.insert("revise".into(), (review.verdict == Verdict::Revise).into());
+    flags.insert("blocked".into(), (review.verdict == Verdict::Blocked).into());
     serde_json::json!({
         "schema": 1,
-        "checkpoint": {"id":id,"revision":revision.number,"sha256":revision.sha256},
+        "plan": checkpoint.plan,
+        "checkpoint": {"id":checkpoint.id,"revision":revision.number,"sha256":revision.sha256},
         "base": revision.base,
         "commit": revision.commit,
         "brief": revision.brief,
@@ -470,11 +491,7 @@ fn reviewed_payload(id: &str, revision: &Revision, review: &Review) -> String {
         "verdict": review.verdict,
         "findings": review.findings,
         "reviewRunId": review.run_id,
-        "variables": {
-            "accepted": review.verdict == Verdict::Accept,
-            "revise": review.verdict == Verdict::Revise,
-            "blocked": review.verdict == Verdict::Blocked,
-        },
+        "variables": flags,
     })
     .to_string()
 }
@@ -510,6 +527,9 @@ pub fn reconcile(root: &Path, repository: &Path, repository_id: &str) -> Result<
     let directory = directory(root, repository_id)?;
     let _lock = lock(&directory)?;
     for mut checkpoint in list(root, repository_id)? {
+        if plans::ended(root, repository_id, checkpoint.plan.as_deref())? {
+            continue;
+        }
         dispatch(&directory, repository, &mut checkpoint)?;
         forward(&directory, repository, &mut checkpoint)?;
     }
@@ -528,6 +548,13 @@ enum CliRequest {
         id: String,
     },
     List {
+        workspace: Option<PathBuf>,
+    },
+    DraftPlan {
+        workspace: Option<PathBuf>,
+        plan: plans::PlanInput,
+    },
+    ListPlans {
         workspace: Option<PathBuf>,
     },
 }
@@ -596,6 +623,14 @@ fn run_cli(root: &Path, input: &str, caller: Option<Conversation>) -> Result<ser
             let (project, _) = project(&db, &folder(workspace)?)?;
             serde_json::to_value(list(root, &project)?)
         }
+        CliRequest::DraftPlan { workspace, plan } => {
+            let (project, _) = project(&db, &folder(workspace)?)?;
+            serde_json::to_value(plans::save(root, &project, plan, plans::Author::Agent)?)
+        }
+        CliRequest::ListPlans { workspace } => {
+            let (project, _) = project(&db, &folder(workspace)?)?;
+            serde_json::to_value(plans::list(root, &project)?)
+        }
     }
     .map_err(|error| error.to_string())
 }
@@ -614,10 +649,10 @@ pub fn cli_main() -> Option<i32> {
             .ok_or("Usage: gitcerberus --cerberus-checkpoint APP_DATA_DIRECTORY < request.json")?;
         let mut input = String::new();
         std::io::stdin()
-            .take(65_537)
+            .take(MAX_REQUEST + 1)
             .read_to_string(&mut input)
             .map_err(|error| error.to_string())?;
-        if input.len() > 65_536 {
+        if input.len() as u64 > MAX_REQUEST {
             return Err("The checkpoint command is too large.".into());
         }
         run_cli(Path::new(&root), &input, calling_conversation(|name| std::env::var(name).ok()))
