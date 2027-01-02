@@ -372,7 +372,7 @@
             "type": "boolean"
           },
           "reuseSession": {
-            "description": "Continue one conversation per project and account instead of starting fresh for each run.",
+            "description": "Continue one conversation per project, or one for an App agent, instead of starting fresh for each run.",
             "type": "boolean"
           },
           "followUpPrompt": {
@@ -385,6 +385,7 @@
             "type": "boolean"
           },
           "sessionGroup": {
+            "description": "Conversation name for reuseSession. Defaults to the automation ID. Automations with the same value share a conversation.",
             "type": "string"
           },
           "architectureProducerId": {

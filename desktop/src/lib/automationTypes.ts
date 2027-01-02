@@ -19,6 +19,6 @@ export type AutomationRunContext={feedback?:MailRef;id:string;automationId:strin
 
 export type AppFailureContext = {
   failure: AutomationLog;
-  performAgent?: () => Promise<string>;
+  performAgent?: (runId: string) => Promise<string>;
   response?: string;
 };

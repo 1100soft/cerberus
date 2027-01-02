@@ -14,6 +14,18 @@ use std::{
 };
 use tauri::ipc::Channel;
 
+/// Providers tie a session to its directory, so a continued App conversation keeps one.
+pub fn app_workspace(root: &Path, conversation: &str) -> Result<PathBuf, String> {
+    use sha2::{Digest, Sha256};
+    if conversation.trim().is_empty() {
+        return Err("The App conversation has no identifier.".into());
+    }
+    let path = root.join("app-agents").join(format!("{:x}", Sha256::digest(conversation)));
+    std::fs::create_dir_all(&path)
+        .map_err(|error| format!("Could not create Cerberus agent workspace: {error}"))?;
+    Ok(path)
+}
+
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Profile {
@@ -29,7 +41,8 @@ pub struct Profile {
 }
 pub enum AgentWorkspace<'a> {
     Repository(&'a Repository),
-    App(&'a Path),
+    /// A Cerberus-owned directory without project files. A kept session can be resumed there.
+    App { path: &'a Path, keep_session: bool },
 }
 
 struct ActiveRun {
@@ -148,9 +161,9 @@ impl Agents {
         if prompt.trim().is_empty() || prompt.len() > 100_000 {
             return Err(refuse("configuration","Enter a task of at most 100,000 bytes".into()));
         }
-        let (repo, workspace) = match workspace {
-            AgentWorkspace::Repository(repo) => (Some(repo), Path::new(&repo.local_path)),
-            AgentWorkspace::App(path) => (None, path),
+        let (repo, workspace, save_session) = match workspace {
+            AgentWorkspace::Repository(repo) => (Some(repo), Path::new(&repo.local_path), true),
+            AgentWorkspace::App { path, keep_session } => (None, path, keep_session),
         };
         let mut tool_instructions=String::new();
         let issue_env = if let Some(repo) = repo {
@@ -249,7 +262,6 @@ impl Agents {
             let template = crate::agent_sessions::SessionRecord {session_id:String::new(), provider:profile.provider.clone(), profile_id:profile.id.clone(), repository:path.clone(), home:if resume.is_some() {source_home.clone()} else {home.clone()}};
             let expected = resume.map(|target| target.session_id.clone());
             let session_cancel = cancel.clone();
-            let save_session = repo.is_some();
             let output = Channel::new(move |body| {
                 if let tauri::ipc::InvokeResponseBody::Json(body) = body {
                     if let Ok(value) = serde_json::from_str::<serde_json::Value>(&body) {
@@ -407,7 +419,7 @@ fn command(
         }
         "cursor" => {
             let prompt = crate::provider_paths::configure_cursor_print(&mut command, prompt);
-            // App runs use a fresh, empty directory created by Cerberus.
+            // App runs use a directory created by Cerberus that holds no project files.
             if app_workspace { command.arg("--trust"); }
             if let Some(model) = model.filter(|value| !value.is_empty()) { command.args(["--model", model]); }
             if let Some(id) = session_id { command.args(["--resume", id]); }
@@ -579,6 +591,16 @@ fn execute(
 }
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_kept_app_conversation_returns_to_its_own_directory() {
+        let root = tempfile::tempdir().unwrap();
+        let first = super::app_workspace(root.path(), "correct-failed-automation").unwrap();
+        assert!(first.is_dir() && first.starts_with(root.path().join("app-agents")));
+        assert_eq!(super::app_workspace(root.path(), "correct-failed-automation").unwrap(), first);
+        assert_ne!(super::app_workspace(root.path(), "another").unwrap(), first);
+        assert!(super::app_workspace(root.path(), "../outside").unwrap().starts_with(root.path().join("app-agents")));
+        assert!(super::app_workspace(root.path(), " ").is_err());
+    }
     #[test]
     fn cursor_models_are_read_from_both_listing_formats(){
         let ids=|text:&str|super::parse_cursor_models(text).iter().map(|item|format!("{}={}",item["model"].as_str().unwrap(),item["displayName"].as_str().unwrap())).collect::<Vec<_>>();

@@ -29,6 +29,7 @@ class ReviewContractReporting(unittest.TestCase):
                                   "approval": {"runId": "run-1", "route": "publish"}},
                 "architectureMaintenanceBypassed": True,
                 "emittedHandoffs": ["publish"], "emittedHandoffIds": {"publish": "run-1"},
+                "conversation": {"id": "chat-1"},
             }
             (folder / "run-1.json").write_text(json.dumps(entry), encoding="utf-8")
             row = next(history_cli.history(root))
@@ -37,6 +38,7 @@ class ReviewContractReporting(unittest.TestCase):
             self.assertEqual(row["reviewVerdict"]["approval"]["runId"], row["runId"])
             self.assertEqual(row["emittedHandoffIds"]["publish"], row["runId"])
             self.assertTrue(row["architectureMaintenanceBypassed"])
+            self.assertEqual(row["conversationId"], "chat-1")
 
     def test_legacy_logs_remain_unobserved_not_missing(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -49,6 +51,7 @@ class ReviewContractReporting(unittest.TestCase):
             row = next(history_cli.history(root))
             self.assertIsNone(row["reviewVerdictStatus"])
             self.assertIsNone(row["reviewVerdict"])
+            self.assertIsNone(row["conversationId"])
 
 
 if __name__ == "__main__":

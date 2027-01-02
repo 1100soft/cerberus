@@ -94,6 +94,21 @@ function continuedBy(chat:AgentChat,repositoryId:string,sessionGroup:string) {
 export function hasAutomationConversation(repositoryId:string,sessionGroup:string) {
   return chats.some(chat=>continuedBy(chat,repositoryId,sessionGroup)&&chat.session);
 }
+/** Save a finished turn of a conversation whose provider call is owned elsewhere. */
+export function recordAutomationTurn(turn:Pick<AgentChat,'repositoryId'|'profile'|'name'|'mode'|'model'|'externalAutomation'|'automationContext'>&{
+  previous?:AgentChat;sessionId:string;prompt:string;reply:string;
+}) {
+  const {previous,sessionId,prompt,reply,...record}=turn;
+  const at=Date.now();
+  const message=(role:'user'|'assistant',text:string):CodexMessage=>({id:crypto.randomUUID(),role,text,createdAt:at});
+  const chat:AgentChat={...previous,...record,id:previous?.id||crypto.randomUUID(),name:previous?.name||record.name,
+    session:{sessionId,provider:record.profile.provider,source:'app'},
+    messages:[...previous?.messages||[],message('user',prompt),message('assistant',reply)],
+    status:'Completed',running:false,activity:'',updatedAt:at};
+  chats=[chat,...chats.filter(item=>item.id!==chat.id)];
+  persist(chat.id);emit();
+  return chat;
+}
 /** Let the next run start a new conversation. The earlier one stays in history. */
 export function endAutomationConversation(repositoryId:string,sessionGroup:string) {
   const ending=chats.filter(chat=>continuedBy(chat,repositoryId,sessionGroup));

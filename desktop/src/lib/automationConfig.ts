@@ -102,7 +102,7 @@ export function parseWorkflowProposal(text:string,current:WorkflowDocument,jobs:
  if(row.architectureRole!==undefined&&(row.kind!=='prompt'||!['maintain','review','repair'].includes(String(row.architectureRole))))fail('Architecture roles require an agent workflow.');
  if(row.emailPriority!==undefined&&(!Number.isSafeInteger(row.emailPriority)||Number(row.emailPriority)<1))fail('emailPriority must be a positive integer.');
  if(row.followUpPrompt!==undefined&&(typeof row.followUpPrompt!=='string'||!row.followUpPrompt.trim()))fail('followUpPrompt must be nonempty text.');
- if(row.followUpPrompt!==undefined&&(app||row.kind!=='prompt'||row.reuseSession!==true))fail('followUpPrompt requires a project agent with reuseSession.');
+ if(row.followUpPrompt!==undefined&&(row.kind!=='prompt'||row.reuseSession!==true))fail('followUpPrompt requires an agent with reuseSession.');
  if(row.mode!==undefined&&!['analyze','edit'].includes(String(row.mode)))fail('mode must be analyze or edit.');
  if(row.gitAction!==undefined&&!['fetch','pull','push','stage','unstage','commit','deliver'].includes(String(row.gitAction)))fail('unsupported gitAction.');
  if(row.kind==='git'&&!row.gitAction)fail('gitAction is required for Git actions.');

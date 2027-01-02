@@ -138,7 +138,8 @@ Right-click an automation card, or focus it and press Shift+F10, for Open log, E
 ## Agents that keep one conversation
 
 An agent automation starts a new conversation for each run. Turn on **Keep one
-conversation** to continue the same one instead. Each project keeps its own.
+conversation** to continue the same one instead. Each project keeps its own. An
+App automation has one for the whole app.
 
 - The first run sends the prompt. Later runs send **Follow-up prompt**, or a
   short default if it is empty. Event details and handoffs accompany both.
@@ -148,12 +149,18 @@ conversation** to continue the same one instead. Each project keeps its own.
   session belongs to its account.
 - To begin again, choose the project under **Graph project**, open the
   automation's context menu and choose **Start over in** that project. The
-  earlier conversation stays in history.
-
-App automations always start fresh. They diagnose one failure at a time, and
-text from one failure must not influence the next.
+  earlier conversation stays in history. For an App automation, choose **Start
+  over**. Its earlier replies stay in the run logs.
 
 In workflow files the settings are `reuseSession` and `followUpPrompt`.
+[Persistent agents](persistent-agents.md) explains when to use them, how to write
+both prompts, and how to change and tune a live configuration.
+
+**Failure corrections are general.** The failure agent edits configuration that
+many projects and runs share. Cerberus rejects a replacement that names the
+failed run or commit, or the failed project when the automation serves others.
+The agent gets one chance to generalize it. A cause that belongs to one project
+is reported in the diagnosis, and the action stays as it was.
 
 ## Concurrent execution contexts
 

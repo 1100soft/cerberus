@@ -46,6 +46,13 @@ assert.throws(()=>parseCorrectionResponse(JSON.stringify(reply),[],'old old'));
 assert.throws(()=>parseCorrectionResponse(JSON.stringify({...reply,handoffs:{undeclared:'bad'}}),[],'old'));
 assert.throws(()=>parseCorrectionResponse(JSON.stringify({...reply,disposition:'keep'}),[],'old'));
 assert.equal(parseCorrectionResponse('{"diagnosis":"Legacy","replacement":"Complete replacement"}',[]).disposition,'retry');
+const failedRun={sha:'0123456789abcdef0123456789abcdef01234567',project:'floating-desk',path:'/work/floating-desk'};
+const correct=(before,replacement)=>parseCorrectionResponse(JSON.stringify({diagnosis:'Fix',disposition:'retry',replacement}),[],before,Object.values(failedRun)).replacement;
+for(const overfitted of ['Skip Floating-Desk.','Use /work/floating-desk.','Ignore commit 0123456789.'])
+  assert.throws(()=>correct('Review the commit.',overfitted),/holds for every project/,overfitted);
+assert.equal(correct('Review the commit.','Review the supplied commit, and stop if it is missing.'),'Review the supplied commit, and stop if it is missing.');
+assert.equal(correct('Review floating-desk.','Review floating-desk carefully.'),'Review floating-desk carefully.','an action may keep a name it already used');
+assert.equal(correct('Review.','Check floating-desktop and deadbeef01.'),'Check floating-desktop and deadbeef01.','a longer word or another commit is not a match');
 console.log('Recovery policy: persisted backoff, typed boundaries, account groups, immutable inputs, exact CI evidence and bounded correction format passed.');
 
 const refusal=decodeOperationFailure({version:1,category:'usageLimit',diagnostic:'quota',phase:'preTurn',retryAfterSeconds:360});

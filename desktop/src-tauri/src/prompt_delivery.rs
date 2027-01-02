@@ -219,7 +219,7 @@ fn new_cli_conversation_inner(
         // Cursor does not list which effort levels a model supports, so none is offered.
         command.args(model_args(model, None));
         if repository_key.is_none() {
-            // The App agent uses a fresh, empty Cerberus-owned directory.
+            // The App agent uses a Cerberus-owned directory that holds no project files.
             command
                 .env_remove("CURSOR_API_KEY")
                 .args(["--trust", "--sandbox", "enabled"]);

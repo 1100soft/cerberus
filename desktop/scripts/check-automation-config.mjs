@@ -47,6 +47,12 @@ try{
  assert.equal(parseAgent({reuseSession:true})[0].followUpPrompt,undefined);
  for(const changes of [{followUpPrompt:'Next event'},{reuseSession:true,followUpPrompt:' '},{reuseSession:true,followUpPrompt:1},{kind:'shell',reuseSession:true,followUpPrompt:'Next event'}])
    assert.throws(()=>parseAgent(changes),/followUpPrompt/);
+ const appAgent={scope:'app',conditions:['automationFailed'],repositoryIds:[],mode:'edit',commitBranch:undefined,includeFutureRepositories:undefined,runtimeTarget:undefined};
+ assert.equal(parseAgent({...appAgent,reuseSession:true,followUpPrompt:'Next failure'})[0].followUpPrompt,'Next failure','App agents can keep a conversation');
+ const persistentGuide=await readFile(new URL('../docs/persistent-agents.md',import.meta.url),'utf8');
+ const guideExample=JSON.parse(persistentGuide.match(/```json\n([\s\S]*?)```/)[1]);
+ const [guided]=run([{...guideExample,repositoryIds:['p1']}]);
+ assert(guided.reuseSession&&guided.followUpPrompt&&!guided.enabled,'the persistent agent guide has a valid, disabled example');
  const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
  const parseOutputs=(doc,prior=legacyOutputDoc,jobs=[legacyOutputJob])=>parse(JSON.stringify(doc),prior,jobs,['p1'],[profile]);
  const [withOutput]=parseOutputs(version2);

@@ -36,7 +36,8 @@ def history(root):
             path.parent.parent.name, path.parent.name, path.stem
         ):
             continue
-        yield {**{key: entry.get(key) for key in fields}, "hasRetryContext": bool(entry.get("retry"))}
+        yield {**{key: entry.get(key) for key in fields}, "hasRetryContext": bool(entry.get("retry")),
+               "conversationId": (entry.get("conversation") or {}).get("id")}
 
 
 def submit(queue, action, run):

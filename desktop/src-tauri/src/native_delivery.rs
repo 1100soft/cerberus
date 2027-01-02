@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{fs, io::Write, path::Path};
 
+pub mod reconciled;
 mod reconciliation;
 mod staged_approval;
 
@@ -13,6 +14,9 @@ struct DeliveryInput {
     schema: u32,
     repository_id: String,
     source_branch: String,
+    /// The original source branch when this delivery reconciles an earlier approval.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    reconciles: Option<String>,
     reviewed_sha: String,
     delivery_sha: String,
     remote_name: String,
@@ -338,6 +342,7 @@ fn execute(
         return Err("Architecture child lacks staged approval provenance.".into());
     }
 
+    let mut reconciles = None;
     // Ordinary revision integration is authorized by the original saved
     // Review and the persistent source's unchanged tracking configuration.
     let (source_for_tracking, remote, reference, url, observed) = if route == "integrate" {
@@ -493,7 +498,20 @@ fn execute(
         if crate::branch_listing::temporary(source)
             || config_value(service, repo, &format!("branch.{source}.cerberus-target"))?.is_some()
         {
-            return Err("Correction branch requires integration authorization.".into());
+            let original = if release {
+                None
+            } else {
+                reconciled::find(service, repo, data, repository_id, reviewed)?
+            }
+            .ok_or("Correction branch requires integration authorization.")?;
+            if field(&approval, "remoteName")? != original.remote_name
+                || field(&approval, "remoteUrl")? != original.remote_url
+                || field(&approval, "upstreamRef")? != original.destination_ref
+                || !approval["upstreamSha"].is_string()
+            {
+                return Err("Reconciliation changed the originally approved destination.".into());
+            }
+            reconciles = Some(original.original_source);
         }
         if approval
             .get("targetRemote")
@@ -512,7 +530,7 @@ fn execute(
             return Err("Missing branch creation authorization.".into());
         }
         (
-            source.to_owned(),
+            reconciles.clone().unwrap_or_else(|| source.to_owned()),
             field(&approval, "remoteName")?.to_owned(),
             field(&approval, "upstreamRef")?.to_owned(),
             field(&approval, "remoteUrl")?.to_owned(),
@@ -549,6 +567,7 @@ fn execute(
         schema: 1,
         repository_id: repository_id.into(),
         source_branch: source.into(),
+        reconciles,
         reviewed_sha: reviewed.into(),
         delivery_sha: delivery_sha.into(),
         remote_name: remote.into(),

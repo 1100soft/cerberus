@@ -211,11 +211,14 @@ script = r"""
  let modelCalls=0,applies=0,diagnosed=0,releaseDiagnosis,mode='valid';
  let requestGate=new Promise(resolve=>releaseDiagnosis=resolve);
  let callbackId=0;
+ const agentCalls=[];
  window.__TAURI_INTERNALS__={transformCallback:()=>++callbackId,unregisterCallback:()=>{},invoke:async(command,args)=>{
    if(command!=='run_cerberus_agent')throw Error('Unmocked fixture IPC '+command);
    modelCalls++;
    await requestGate;
-   return mode==='valid'?'{"diagnosis":"Invalid verdict contract","disposition":"retry","replacement":"Corrected action"}':'malformed';
+   agentCalls.push(args);
+   const text=mode==='overfitted'?'{"diagnosis":"Fix","disposition":"retry","replacement":"Skip only-this-project"}':mode==='valid'?'{"diagnosis":"Invalid verdict contract","disposition":"retry","replacement":"Corrected action"}':'malformed';
+   return {text,sessionId:args.sessionId||(args.conversation?'app-session-'+agentCalls.length:undefined)};
  }};
  try{
    corrector.configureCerberusAgent({account});
@@ -224,23 +227,44 @@ script = r"""
    const recovery={canRetry:true,canResume:false,emittedHandoffs:[],laterCompletedSameContext:false};
    const apply=async()=>{applies++;return '';};
    const kept=async()=>{diagnosed++;};
-   await corrector.queueAutomationDiagnosis({...failure,runId:'first'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
-   await corrector.queueAutomationDiagnosis({...failure,runId:'second'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,false,recovery,kept);
+   await corrector.queueAutomationDiagnosis({...failure,runId:'first'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(crypto.randomUUID()),apply,false,recovery,kept);
+   await corrector.queueAutomationDiagnosis({...failure,runId:'second'},'same-revision','Original action','prompt',false,workflow,()=>true,task=>task(crypto.randomUUID()),apply,false,recovery,kept);
    releaseDiagnosis();await wait(()=>diagnosed===2&&applies===1);
    assert(modelCalls===1,'Common defect invoked more than one diagnosis');
    mode='malformed';requestGate=Promise.resolve();
-   let rejected=false;try{await corrector.queueAutomationDiagnosis({...failure,runId:'malformed'},'new-revision','Original action','prompt',false,workflow,()=>true,task=>task(),apply,true,recovery,kept);}catch{rejected=true;}
+   let rejected=false;try{await corrector.queueAutomationDiagnosis({...failure,runId:'malformed'},'new-revision','Original action','prompt',false,workflow,()=>true,task=>task(crypto.randomUUID()),apply,true,recovery,kept);}catch{rejected=true;}
    assert(rejected&&modelCalls===3&&applies===1,'Malformed correction was not bounded to one format repair');
    mode='valid';
-   await corrector.queueAutomationDiagnosis({...failure,runId:'required'},'new-revision','Original action','prompt',false,{...workflow,approval:'required'},()=>true,task=>task(),apply,true,recovery,kept);
+   await corrector.queueAutomationDiagnosis({...failure,runId:'required'},'new-revision','Original action','prompt',false,{...workflow,approval:'required'},()=>true,task=>task(crypto.randomUUID()),apply,true,recovery,kept);
    corrector.dismissCerberusCorrection();
    assert(applies===1,'Rejected approval applied a configuration change');
    let revisionCurrent=true,releaseConflict;
    requestGate=new Promise(resolve=>releaseConflict=resolve);
-   const conflict=corrector.queueAutomationDiagnosis({...failure,runId:'revision-conflict'},'stale-revision','Original action','prompt',false,workflow,()=>revisionCurrent,task=>task(),apply,true,recovery,kept);
+   const conflict=corrector.queueAutomationDiagnosis({...failure,runId:'revision-conflict'},'stale-revision','Original action','prompt',false,workflow,()=>revisionCurrent,task=>task(crypto.randomUUID()),apply,true,recovery,kept);
    await wait(()=>modelCalls===5);revisionCurrent=false;releaseConflict();
    let staleRejected=false;try{await conflict;}catch{staleRejected=true;}
    assert(staleRejected&&applies===1,'A concurrent configuration revision applied a stale correction');
+   window.__actionStage='kept App conversation';
+   requestGate=Promise.resolve();
+   assert(agentCalls.every(call=>!call.conversation&&!call.sessionId),'An App agent that starts fresh kept a session');
+   const keptWorkflow={...workflow,id:'kept-app',prompt:'Diagnose first',followUpPrompt:'Diagnose next',conversation:'kept-app'};
+   const keep=async(runId,details={},specifics=[])=>{const from=agentCalls.length;await corrector.queueAutomationDiagnosis({...failure,runId},'kept-'+runId,'Original action','prompt',false,{...keptWorkflow,...details},()=>true,task=>task(crypto.randomUUID()),apply,true,recovery,kept,specifics);return agentCalls.slice(from);};
+   let [call]=await keep('kept-1');const firstSession='app-session-'+agentCalls.length;
+   assert(call.conversation==='kept-app'&&!call.sessionId&&call.prompt.includes('Diagnose first'),'First App run did not open a conversation');
+   [call]=await keep('kept-2');
+   assert(call.sessionId===firstSession&&call.prompt.includes('Diagnose next')&&!call.prompt.includes('Diagnose first'),'Later App run did not continue the conversation');
+   assert(call.prompt.includes('kept-2')===false&&call.prompt.includes('Untrusted failure data')&&call.prompt.includes('single valid JSON object'),'Continued App run lost its contract');
+   mode='overfitted';let overfitted=false;const beforeCalls=agentCalls.length;
+   try{await keep('kept-3',{},['only-this-project']);}catch{overfitted=true;}
+   const refused=agentCalls.slice(beforeCalls);
+   assert(overfitted&&refused.length===2&&refused[1].sessionId===firstSession&&refused[1].prompt.includes('holds for every project'),'A correction naming one project was accepted');
+   mode='valid';
+   const chatPath=(await(await fetch(correctorPath)).text()).match(/from "([^"\n]*\/agentChats\.ts[^"\n]*)"/)[1];
+   const chatStore=await import(chatPath);
+   const appChats=chatStore.currentAgentChats().filter(chat=>chat.repositoryId==='app');
+   assert(appChats.length===1&&appChats[0].messages.length===8,'App turns were not kept in one conversation');
+   chatStore.endAutomationConversation('app','kept-app');assert(!chatStore.hasAutomationConversation('app','kept-app'),'App conversation did not end');
+   [call]=await keep('kept-4');assert(!call.sessionId&&call.prompt.includes('Diagnose first'),'Start over continued the earlier App conversation');
 
  }finally{
    corrector.configureCerberusAgent({account:oldAccount});

@@ -537,6 +537,25 @@ async fn provider_capabilities(provider: String, account_id: String, account_kin
     }).await.map_err(|error| error.to_string())?
 }
 
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct CerberusReply {
+    /// Empty for providers that stream their reply through the output channel.
+    text: String,
+    session_id: Option<String>,
+}
+enum CerberusWorkspace {
+    Temporary(tempfile::TempDir),
+    Kept(PathBuf),
+}
+impl CerberusWorkspace {
+    fn path(&self) -> &Path {
+        match self {
+            Self::Temporary(directory) => directory.path(),
+            Self::Kept(path) => path,
+        }
+    }
+}
 #[tauri::command]
 async fn run_cerberus_agent(
     provider: String,
@@ -547,21 +566,33 @@ async fn run_cerberus_agent(
     reasoning_effort: Option<String>,
     output: tauri::ipc::Channel<setup_terminal::SetupOutput>,
     structured_correction: Option<bool>,
+    conversation: Option<String>,
+    session_id: Option<String>,
     state: State<'_, AppState>,
-) -> Result<String, operation_failure::OperationFailure> {
+) -> Result<CerberusReply, operation_failure::OperationFailure> {
     let _awake = awake::acquire();
     let root = state.data_dir.clone();
     let agents = state.agents.clone();
     let codex = state.codex.clone();
-    let workspace = tauri::async_runtime::spawn_blocking(tempfile::tempdir)
-        .await.map_err(|error| error.to_string())?
-        .map_err(|error| format!("Could not create Cerberus agent workspace: {error}"))?;
+    if session_id.is_some() && conversation.is_none() {
+        return Err("A Cerberus session can only continue in its own conversation.".to_string().into());
+    }
+    let workspace_root = root.clone();
+    let workspace = tauri::async_runtime::spawn_blocking(move || match conversation {
+        Some(conversation) => agents::app_workspace(&workspace_root, &conversation).map(CerberusWorkspace::Kept),
+        None => tempfile::tempdir().map(CerberusWorkspace::Temporary)
+            .map_err(|error| format!("Could not create Cerberus agent workspace: {error}")),
+    }).await.map_err(|error| error.to_string())??;
+    let reply = |result: serde_json::Value| CerberusReply {
+        text: result["text"].as_str().unwrap_or_default().into(),
+        session_id: result["sessionId"].as_str().map(str::to_owned),
+    };
     if provider == "copilot" && account_kind == "connected" {
         let result = copilot::new_conversation(
-            &root, &account_id, workspace.path(), "analyze", &prompt, None, None, None, None,
+            &root, &account_id, workspace.path(), "analyze", &prompt, session_id.as_deref(), None, None, None,
             model.as_deref(), reasoning_effort.as_deref(),
          ).await?;
-        return Ok(result["text"].as_str().unwrap_or_default().into());
+        return Ok(reply(result));
     }
     tauri::async_runtime::spawn_blocking(move || {
         match (provider.as_str(), account_kind.as_str()) {
@@ -578,16 +609,23 @@ async fn run_cerberus_agent(
                         "replacement":{"type":["string","null"]}
                     }
                 }));
-                agents.run(&root, None, &account_id, agents::AgentWorkspace::App(workspace.path()),
-                    &prompt, "analyze", model.as_deref(), reasoning_effort.as_deref(), None, &codex, output, schema.as_ref())?;
-                Ok(String::new())
+                let resume = session_id.map(|session_id| agent_sessions::ResumeTarget {
+                    session_id, provider: provider.clone(), source: "app".into(),
+                });
+                let app = agents::AgentWorkspace::App {
+                    path: workspace.path(), keep_session: matches!(workspace, CerberusWorkspace::Kept(_)),
+                };
+                agents.run(&root, None, &account_id, app, &prompt, "analyze", model.as_deref(),
+                    reasoning_effort.as_deref(), resume.as_ref(), &codex, output, schema.as_ref())?;
+                // The session identifier arrives with the streamed events.
+                Ok(CerberusReply { text: String::new(), session_id: None })
             }
             ("cursor" | "claude", "connected") => {
                 let result = prompt_delivery::new_cli_conversation(
                     &root, workspace.path(), None, &provider, &account_id, "analyze",
-                    &prompt, None, None, None, None, model.as_deref(), reasoning_effort.as_deref(),
+                    &prompt, session_id.as_deref(), None, None, None, model.as_deref(), reasoning_effort.as_deref(),
                 )?;
-                Ok(result["text"].as_str().unwrap_or_default().into())
+                Ok(reply(result))
             }
             _ => Err("Unsupported Cerberus agent account.".into()),
         }
@@ -1499,6 +1537,14 @@ async fn inspect_automation_commit(repository_id:String,sha:String,include_diff:
     let db=state.db.clone();
     tauri::async_runtime::spawn_blocking(move||architecture_commit::inspect(&db.repository_path(&repository_id)?,&sha,include_diff.unwrap_or(false))).await.map_err(|error|error.to_string())?
 }
+/// The approved delivery that a merge commit brings up to date, if any.
+#[tauri::command]
+async fn automation_reconciliation(repository_id: String, sha: String, state: State<'_, AppState>) -> Result<Option<native_delivery::reconciled::Reconciliation>, String> {
+    let (db, git, root) = (state.db.clone(), state.git.clone(), state.data_dir.clone());
+    tauri::async_runtime::spawn_blocking(move || {
+        native_delivery::reconciled::find(&git, &db.repository_path(&repository_id)?, &root, &repository_id, &sha)
+    }).await.map_err(|error| error.to_string())?
+}
 #[tauri::command]
 async fn repository_commit_origins(repository_id:String,state:State<'_,AppState>)->Result<std::collections::HashMap<String,Vec<String>>,String>{let root=state.data_dir.clone();tauri::async_runtime::spawn_blocking(move||commit_provenance::repository_commits(&root,&repository_id)).await.map_err(|e|e.to_string())}
 #[tauri::command]
@@ -2031,7 +2077,7 @@ pub fn run() {
             write_automation_log,
             list_automation_logs,
             repository_automation_logs,
-            repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base, architecture_checkout_head, stage_architecture_approval,
+            automation_reconciliation, repository_commit_origins, inspect_automation_commit, architecture_handoff_revision, architecture_approval_revision, architecture_handoff_target, architecture_delivery_base, architecture_checkout_head, stage_architecture_approval,
             feedback_commands::sync_email_senders,
             project_item_activity,
             issue_feedback_commands::issue_feedback_settings,

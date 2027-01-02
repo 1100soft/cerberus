@@ -24,6 +24,7 @@
 - [Automation topology decision](automation-topology.md)
 - [Automation efficiency implementation programme](automation-efficiency/README.md)
 - [Editable workflow configuration and AI drafting](automation-config.md)
+- [Persistent agents: configuration guide](persistent-agents.md)
 - [Project email and automation](email.md)
 - [Current handoff](../../HANDOFF.md)
 - [Desktop UI conventions](../AGENTS.md)

@@ -47,6 +47,7 @@ export type BranchRemovalPlan={branch:string;head:string;merged:boolean;worktree
 export type BranchRemovalResult={completed:boolean;steps:string[];error:string|null};
 export type RepositoryCommitState={head:string;branch:string;reflog:string;refs?:{key:string;head:string;branch:string;reflog:string}[]};
 
+export type ApprovedReconciliation={originalSource:string;approvalRun:string;deliverySha:string;targetSha:string;remoteName:string;remoteUrl:string;destinationRef:string};
 export const api = {
   async workflowConfigSync(automations:Record<string,unknown>[],catalog:unknown):Promise<import('./automationConfig').WorkflowWorkspace>{return invoke('workflow_config_sync',{automations,catalog});},
   async workflowConfigRead():Promise<import('./automationConfig').WorkflowWorkspace>{return invoke('workflow_config_read');},
@@ -262,6 +263,8 @@ export const api = {
   async architectureCheckoutHead(repositoryId:string,runId:string):Promise<string>{return invoke('architecture_checkout_head',{repositoryId,runId});},
   async architectureHandoffTarget(repositoryId:string,name:string,id:string):Promise<import('./architectureWorkflow').ArchitectureApproval>{return invoke('architecture_handoff_target',{repositoryId,name,id});},
   async architectureHandoffRevision(repositoryId:string,name:string,id:string):Promise<string>{return invoke('architecture_handoff_revision',{repositoryId,name,id});},
+  /** The approved delivery that a merge commit brings up to date, if Cerberus has its receipt. */
+  async automationReconciliation(repositoryId:string,sha:string):Promise<ApprovedReconciliation|null>{return inTauri()?invoke('automation_reconciliation',{repositoryId,sha}):null;},
   async inspectAutomationCommit(repositoryId:string,sha:string,includeDiff=false):Promise<{paths:string[];diagnostics:string;parentSha?:string;diff?:string;mechanicalReview?:string}>{return invoke('inspect_automation_commit',{repositoryId,sha,includeDiff});},
   async repositoryCommitOrigins(repositoryId:string):Promise<Record<string,string[]>>{return inTauri()?invoke('repository_commit_origins',{repositoryId}):{};},
   async repositoryAutomationLogs(repositoryId:string):Promise<AutomationLogSummary[]>{

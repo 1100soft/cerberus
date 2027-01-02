@@ -11,8 +11,18 @@ export class CorrectionResponseError extends Error {
   }
 }
 
+/** Details of one failure that a shared action must not pick up from its correction. */
+function addedSpecific(before: string, replacement: string, specifics: string[]) {
+  return specifics.find(detail => {
+    const mentions = (text: string) => /^[0-9a-f]{40}$/.test(detail)
+      ? [...text.matchAll(/\b[0-9a-f]{7,40}\b/g)].some(([commit]) => detail.startsWith(commit))
+      : new RegExp(`(?<![\\w-])${detail.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')}(?![\\w-])`, 'i').test(text);
+    return mentions(replacement) && !mentions(before);
+  });
+}
+
 /** Accept a complete JSON answer or one unambiguous JSON code block. */
-export function parseCorrectionResponse(reply: string, outputs: {name: string}[], before?: string): CorrectionResponse {
+export function parseCorrectionResponse(reply: string, outputs: {name: string}[], before?: string, specifics: string[] = []): CorrectionResponse {
   function invalid(reason: string): never {
     throw new CorrectionResponseError(reply, reason);
   }
@@ -52,6 +62,8 @@ export function parseCorrectionResponse(reply: string, outputs: {name: string}[]
   if (replacement !== null && (!replacement.trim() || new TextEncoder().encode(replacement).length > 60_000)) {
     return invalid('The proposed action is empty or exceeds the size limit.');
   }
+  const specific = replacement !== null && before ? addedSpecific(before, replacement, specifics) : undefined;
+  if (specific) return invalid(`The proposed action names ${specific}, which belongs to this one failure. Propose a change that holds for every project and run, or keep the action.`);
 
   const disposition = 'disposition' in parsed ? parsed.disposition : replacement === null ? 'keep' : 'retry';
   if (disposition !== 'retry' && disposition !== 'delete' && disposition !== 'keep') {

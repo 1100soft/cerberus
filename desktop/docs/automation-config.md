@@ -14,6 +14,9 @@ and Notification actions are supported.
 `approval` defaults to `required`. Enable unattended corrections in the editor
 after reviewing the risks.
 
+To make an agent continue one conversation across runs, or to tune one that
+does, read [persistent-agents.md](persistent-agents.md) in this folder.
+
 ## Edit, validate, review, apply
 
 1. Read current.json (latest exported configuration), catalog.json (available
@@ -212,7 +215,9 @@ The following workflow fields are available in the JSON editor:
   current. Instruct it to commit only substantive changes to these files.
 - `reuseSession: true` keeps the automation conversation per project and
   configured account with a resumable provider session. Later runs send the
-  optional `followUpPrompt` instead of `prompt`. Optional `sessionGroup` lets the architect and
+  optional `followUpPrompt` instead of `prompt`. See
+  [persistent agents](persistent-agents.md). An App agent keeps one
+  conversation for the whole app. Optional `sessionGroup` lets the architect and
   repair rule use the same conversation. Maintenance and repair roles also
   share the project's durable Architect queue and turn lease with interactive messages. Existing
   account assignments and isolated checkout guards still determine execution.
@@ -252,7 +257,7 @@ second update. Cerberus compares each affected definition against its expected
 value and applies the patch atomically using the same validation as the editor.
 The separate `workflows.json` file remains an editable proposal.
 
-The submission is a JSON object with `schemaVersion: 1`, `2`, `3`, or `4`, a unique string `id`,
+The submission is a JSON object with `schemaVersion` from 1 to 5, a unique string `id`,
 `apply: true`, and a `changes` array. Each entry has the workflow `id` and the
 complete exported `before` and `after` definitions. Use the highest version
 required by the affected definitions. Version 1 requests can still update
@@ -382,6 +387,14 @@ remain saved and enabled but cannot run until repaired. A migration enabling
 release-capable Delivery rules must include enabled release-ready consumers
 covering all their projects and requiring both release and releaseReady.
 
+
+**Reconciled deliveries.** When the destination has moved, an agent merges it
+with the approved commit on a temporary branch, and the merge gets its own
+Review. Publish accepts that merge without extra settings on the branch. One
+parent must be the exact commit from a saved delivery receipt, the other must
+come from the destination, and the remote, URL and branch must match the first
+approval. Review receives this context with the commit. Any other temporary
+branch still needs integration authorization.
 
 Receipt retention remains deferred. A receipt may still authorize replay
 reconciliation while its original approval or any fork/retained claim,

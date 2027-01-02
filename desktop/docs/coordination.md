@@ -53,7 +53,8 @@ account that suits its role:
 
 Turn on **Keep one conversation** to keep one conversation per project for a
 role, and describe what to do at each later event in **Follow-up prompt**.
-Those conversations appear in conversation history.
+Those conversations appear in conversation history. See
+[persistent agents](persistent-agents.md) for the details.
 
 The reviewer writes its verdict to a handoff file, so its automation needs edit
 access. Grok works as a reviewer through Cursor in edit mode. Cursor's read-only
