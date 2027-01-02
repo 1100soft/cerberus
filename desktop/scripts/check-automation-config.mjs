@@ -50,7 +50,9 @@ try{
  const appAgent={scope:'app',conditions:['automationFailed'],repositoryIds:[],mode:'edit',commitBranch:undefined,includeFutureRepositories:undefined,runtimeTarget:undefined};
  assert.equal(parseAgent({...appAgent,reuseSession:true,followUpPrompt:'Next failure'})[0].followUpPrompt,'Next failure','App agents can keep a conversation');
  const persistentGuide=await readFile(new URL('../docs/persistent-agents.md',import.meta.url),'utf8');
- const guideExample=JSON.parse(persistentGuide.match(/```json\n([\s\S]*?)```/)[1]);
+ const guideFence=persistentGuide.match(/```json\r?\n([\s\S]*?)```/);
+ assert(guideFence,'the persistent agent guide has a JSON example');
+ const guideExample=JSON.parse(guideFence[1]);
  const [guided]=run([{...guideExample,repositoryIds:['p1']}]);
  assert(guided.reuseSession&&guided.followUpPrompt&&!guided.enabled,'the persistent agent guide has a valid, disabled example');
  const version2={...legacyOutputDoc,schemaVersion:2,automations:[{...legacyOutputDoc.automations[0],declaredOutputs:[declared]}]};
